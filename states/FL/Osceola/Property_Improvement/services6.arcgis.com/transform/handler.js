@@ -2,7 +2,8 @@ function address(row) {
   const fields = row.Full_Address?.trim().toUpperCase().split(/\s*,\s*/)
   if (!fields || fields.length < 3) throw Error('Missing permit address')
   const zip = fields.pop().match(/^FL\s+(\d{5})(?:-(\d{4}))?$/)
-  const city = fields.pop().replace(/\./g, '')
+  // Use the appraiser's spelling so the permit and parcel share an address.
+  const city = fields.pop().replace(/\./g, '').replace(/^ST CLOUD$/, 'SAINT CLOUD')
   const parts = fields.shift().split(/\s+/)
   const number = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/

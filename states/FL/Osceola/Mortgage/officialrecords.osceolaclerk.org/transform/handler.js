@@ -1000,6 +1000,9 @@ function toAddress(printed, place) {
     }
   }
   while (tokens.at(-1) === ',') tokens.pop();
+  // In an unpunctuated address, the city abbreviation is not a street suffix.
+  if (/^ST\.?$/.test(tokens.at(-2)) && tokens.at(-1) === 'CLOUD')
+    tokens[tokens.length - 2] = 'SAINT';
   const comma = tokens.lastIndexOf(',');
   let street = comma > 0 ? tokens.slice(0, comma) : tokens;
   let city = comma > 0 ? tokens.slice(comma + 1) : [];
@@ -1211,6 +1214,17 @@ function record(pages, recordDate) {
   return { ...finish(reading, recordDate, all), pages: used };
 }
 
+// Some forms repeat the collateral after the summary on the first page.
+// OCR can drop leading digits there. Prefer the legal clause when it pairs
+// the street address with a Florida ZIP and a full Osceola property ID.
+function collateral(pages) {
+  for (const text of Object.values(textsOf(pages))) {
+    const match = /\bMortgaged Property\b.{0,400}?\bcommonly known\s*as:\s*(\d[^:\n]{5,140}?\b(?:Florida|FL)\s+\d{5}(?:-\d{4})?)\s+Property ID No\.?:\s*R?(\d{6}-?\d{12})\b/is.exec(text);
+    if (match) return { property_address: match[1], parcel_id: match[2] };
+  }
+  return null;
+}
+
 // Osceola Clerk document and image captures.
 var config = { timeoutMs: 3e5 };
 async function handler({ readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
@@ -1227,6 +1241,8 @@ async function handler({ readCapture, readCaptureBytes, ocr, writeJson, writeRel
   const pages = ocr(readCaptureBytes('document'), { engines: true, pages: pagesToRead });
   const texts = pages.map((p) => (p.tesseract ? { vision: p.tesseract } : p));
   const { fields } = record(texts, recordDate);
+  const secured = collateral(texts);
+  if (secured) Object.assign(fields, secured);
   if (!fields.property_address) throw Error('Mortgage has no readable property address');
   const address = toAddress(fields.property_address, { state: 'FL', county: 'Osceola' });
   if (!address.street_name || !address.street_number || address.state_code !== 'FL')
