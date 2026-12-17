@@ -1,12 +1,14 @@
 async function situs(readCapture, id) {
   const { features } = JSON.parse(await readCapture('situs'))
-  if (features?.length !== 1 || features[0].attributes.apn !== id) throw Error('Mismatched situs parcel')
+  if (features?.length !== 1 || features[0].attributes.apn !== id)
+    throw Error('Mismatched situs parcel')
   const a = features[0].attributes
   const clean = (value) =>
     String(value ?? '')
       .trim()
       .toUpperCase() || null
-  const direction = (value) => (/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(clean(value)) ? clean(value) : null)
+  const direction = (value) =>
+    /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(clean(value)) ? clean(value) : null
   const zip = clean(a.zip_code)?.match(/^(\d{5})(?:-?(\d{4}))?$/)
   const suffix = clean(a.street_type)
   const types =
@@ -56,29 +58,46 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
   }
 
-  // A single existing dwelling on the roll is evidence of residential
-  // construction. Year Built is distinct from Effective Year Built.
-  const buildings = row.imprv
-  if (!Array.isArray(buildings) || buildings.length !== 1 || !Array.isArray(buildings[0].details))
-    throw Error('Expected one assessed building')
+  const legal = row.LegalDescription?.trim() || null
+  // Restrict extraction to an unambiguous single-lot tract description.
+  const plat =
+    /^(?:[.\d]+ ACRES (?:M\/L )?IN )?LOT (\d+) MB \d+\/\d+ TR (\d+(?:-\d+)?)(?: & INT IN COMMON AREAS)?$/i.exec(
+      legal,
+    )
+  const buildings = Array.isArray(row.imprv) ? row.imprv : []
+  const building = buildings.length === 1 ? buildings[0] : null
   const detail = (label) => {
-    const matches = buildings[0].details.filter((item) => item.label === label)
+    if (!Array.isArray(building?.details)) return null
+    const matches = building.details.filter((item) => item.label === label)
     return matches.length === 1 ? matches[0].value : null
   }
   const built = detail('Year Built')
   const type = detail('Building Type')
   const manufactured = /Manufactured Home/i.test(type)
-  if (!/^\d{4}$/.test(built) || !(manufactured || /Single Family Residence/i.test(type)))
-    throw Error('Expected an assessed dwelling with a construction year')
+  const dwelling = manufactured || /Single Family Residence/i.test(type)
+  const property = {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: legal,
+  }
+  if (plat) property.subdivision = 'TR ' + plat[2]
+  if (dwelling) {
+    property.property_type = manufactured ? 'ManufacturedHome' : 'SingleFamily'
+    property.property_usage_type = 'Residential'
+    if (/Double-Wide Manufactured Home/i.test(type))
+      property.structure_form = 'ManufacturedHousingMultiWide'
+    if (/^[1-9]\d{3}$/.test(built)) {
+      property.property_structure_built_year = Number(built)
+      property.build_status = 'Improved'
+    }
+  }
 
+  if (!building || !Array.isArray(building.details)) throw Error('Expected one assessed building')
+  if (!property.property_structure_built_year)
+    throw Error('Expected an assessed dwelling with a construction year')
   await writeJson('parcel', { parcel_identifier: id })
   await link('parcel_has_source_http_request', 'parcel', 'source_http_request')
-  await writeJson('property', {
-    parcel_identifier: id,
-    property_type: manufactured ? 'ManufacturedHome' : 'Building',
-    property_legal_description_text: row.LegalDescription?.trim() || null,
-    property_structure_built_year: Number(built),
-  })
+  await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
   await writeJson('normalized_address', await situs(readCapture, id))
   await link(
@@ -101,4 +120,137 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     'property_improvement',
     'source_http_request',
   )
+
+  const positiveInteger = (value) => {
+    const raw = String(value ?? '').trim()
+    if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(raw)) return null
+    const n = Number(raw.replace(/,/g, ''))
+    return Number.isSafeInteger(n) && n > 0 ? n : null
+  }
+  const buildingNumber = positiveInteger(/^Building (\d+)$/i.exec(building.BuildingName)?.[1])
+  // The roll describes an existing residence with finished living space.
+  const living = positiveInteger(detail('Living Area sqft'))
+  if (living) {
+    const layout = {
+      flooring_material_type: null,
+      size_square_feet: null,
+      has_windows: null,
+      window_design_type: null,
+      window_material_type: null,
+      window_treatment_type: null,
+      furnished: null,
+      paint_condition: null,
+      flooring_wear: null,
+      clutter_level: null,
+      visible_damage: null,
+      countertop_material: null,
+      cabinet_style: null,
+      fixture_finish_quality: null,
+      design_style: null,
+      natural_light_quality: null,
+      decor_elements: null,
+      pool_type: null,
+      pool_equipment: null,
+      spa_type: null,
+      safety_features: null,
+      view_type: null,
+      lighting_features: null,
+      condition_issues: null,
+      pool_condition: null,
+      pool_surface_type: null,
+      pool_water_quality: null,
+      is_exterior: false,
+      is_finished: true,
+      building_number: buildingNumber,
+    }
+    await writeJson('layout', {
+      ...layout,
+      space_type: 'Building',
+      space_type_index: '1',
+      built_year: Number(built),
+      livable_area_sq_ft: living,
+      total_area_sq_ft: positiveInteger(detail('Actual Area sqft')),
+    })
+    await link('property_improvement_has_layout', 'property_improvement', 'layout')
+    await link('layout_has_source_http_request', 'layout', 'source_http_request')
+  }
+
+  const structure = {
+    number_of_buildings: buildings.length,
+    architectural_style_type: null,
+    attachment_type: null,
+    exterior_wall_material_primary: null,
+    exterior_wall_material_secondary: null,
+    exterior_wall_condition: null,
+    exterior_wall_insulation_type: null,
+    flooring_material_primary: null,
+    flooring_material_secondary: null,
+    subfloor_material: null,
+    flooring_condition: null,
+    interior_wall_structure_material: null,
+    interior_wall_surface_material_primary: null,
+    interior_wall_surface_material_secondary: null,
+    interior_wall_finish_primary: null,
+    interior_wall_finish_secondary: null,
+    interior_wall_condition: null,
+    roof_covering_material: null,
+    roof_underlayment_type: null,
+    roof_structure_material: null,
+    roof_design_type: null,
+    roof_condition: null,
+    roof_age_years: null,
+    gutters_material: null,
+    gutters_condition: null,
+    roof_material_type: null,
+    foundation_type: null,
+    foundation_material: null,
+    foundation_waterproofing: null,
+    foundation_condition: null,
+    ceiling_structure_material: null,
+    ceiling_surface_material: null,
+    ceiling_insulation_type: null,
+    ceiling_height_average: null,
+    ceiling_condition: null,
+    exterior_door_material: null,
+    interior_door_material: null,
+    window_frame_material: null,
+    window_glazing_type: null,
+    window_operation_type: null,
+    window_screen_material: null,
+    primary_framing_material: null,
+    secondary_framing_material: null,
+    structural_damage_indicators: null,
+  }
+  await writeJson('structure', structure)
+  await link('property_improvement_has_structure', 'property_improvement', 'structure')
+  await link('structure_has_source_http_request', 'structure', 'source_http_request')
+
+  const utility = {
+    cooling_system_type: null,
+    heating_system_type: null,
+    public_utility_type: null,
+    sewer_type: null,
+    water_source_type: null,
+    plumbing_system_type: null,
+    plumbing_system_type_other_description: null,
+    electrical_panel_capacity: null,
+    electrical_wiring_type: null,
+    hvac_condensing_unit_present: null,
+    electrical_wiring_type_other_description: null,
+    solar_panel_type: null,
+    solar_panel_type_other_description: null,
+    smart_home_features: null,
+    smart_home_features_other_description: null,
+    hvac_unit_condition: null,
+    hvac_unit_issues: null,
+  }
+  if (detail('Central Cooling') === 'Yes') utility.cooling_system_type = 'CentralAir'
+  if (detail('Central Heating') === 'Yes') utility.heating_system_type = 'Central'
+  if (detail('Solar') === 'Yes') utility.solar_panel_present = true
+  if (detail('Solar') === 'No') utility.solar_panel_present = false
+  if (Object.values(utility).some((value) => value !== null)) {
+    await writeJson('utility', utility)
+    await link('property_improvement_has_utility', 'property_improvement', 'utility')
+    await link('utility_has_source_http_request', 'utility', 'source_http_request')
+  }
 }

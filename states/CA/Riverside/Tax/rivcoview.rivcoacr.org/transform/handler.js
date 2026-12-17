@@ -1,12 +1,14 @@
 async function situs(readCapture, id) {
   const { features } = JSON.parse(await readCapture('situs'))
-  if (features?.length !== 1 || features[0].attributes.apn !== id) throw Error('Mismatched situs parcel')
+  if (features?.length !== 1 || features[0].attributes.apn !== id)
+    throw Error('Mismatched situs parcel')
   const a = features[0].attributes
   const clean = (value) =>
     String(value ?? '')
       .trim()
       .toUpperCase() || null
-  const direction = (value) => (/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(clean(value)) ? clean(value) : null)
+  const direction = (value) =>
+    /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(clean(value)) ? clean(value) : null
   const zip = clean(a.zip_code)?.match(/^(\d{5})(?:-?(\d{4}))?$/)
   const suffix = clean(a.street_type)
   const types =
@@ -56,11 +58,40 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
   }
 
-  await writeJson('property', {
+  const legal = row.LegalDescription?.trim() || null
+  // Restrict extraction to an unambiguous single-lot tract description.
+  const plat =
+    /^(?:[.\d]+ ACRES (?:M\/L )?IN )?LOT (\d+) MB \d+\/\d+ TR (\d+(?:-\d+)?)(?: & INT IN COMMON AREAS)?$/i.exec(
+      legal,
+    )
+  const buildings = Array.isArray(row.imprv) ? row.imprv : []
+  const building = buildings.length === 1 ? buildings[0] : null
+  const detail = (label) => {
+    if (!Array.isArray(building?.details)) return null
+    const matches = building.details.filter((item) => item.label === label)
+    return matches.length === 1 ? matches[0].value : null
+  }
+  const built = detail('Year Built')
+  const type = detail('Building Type')
+  const manufactured = /Manufactured Home/i.test(type)
+  const dwelling = manufactured || /Single Family Residence/i.test(type)
+  const property = {
     parcel_identifier: id,
     property_type: 'LandParcel',
-    property_legal_description_text: row.LegalDescription?.trim() || null,
-  })
+    property_legal_description_text: legal,
+  }
+  if (plat) property.subdivision = 'TR ' + plat[2]
+  if (dwelling) {
+    property.property_type = manufactured ? 'ManufacturedHome' : 'SingleFamily'
+    property.property_usage_type = 'Residential'
+    if (/Double-Wide Manufactured Home/i.test(type))
+      property.structure_form = 'ManufacturedHousingMultiWide'
+    if (/^[1-9]\d{3}$/.test(built)) {
+      property.property_structure_built_year = Number(built)
+      property.build_status = 'Improved'
+    }
+  }
+  await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
 
   await writeJson('normalized_address', await situs(readCapture, id))
@@ -81,8 +112,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     range: null,
     section: null,
     block: null,
+    ...(plat ? { lot: plat[1] } : {}),
   })
   await link('property_has_location', 'property', 'location')
+  await link('location_has_source_http_request', 'location', 'source_http_request')
 
   await writeJson('file', {
     name: 'RivCoView property report ' + id,
@@ -133,5 +166,43 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_tax', 'property', name)
     await link('tax_has_file', name, 'file')
     await link('tax_has_source_http_request', name, 'source_http_request')
+  }
+
+  // Bill columns mix levies and charges. Use only identifiable taxing bodies,
+  // never a line-item code as an authority identifier or a charge as a tax base.
+  const authorities = new Map()
+  const city = /^\d{3}-\d{3}\s+([A-Z ']+)$/i.exec(row.District?.trim())?.[1]
+  for (const label of row.tax?.[0]?.slice(1) ?? []) {
+    const caption = /^\d{2}-\d{4}\s+(.+?)\s+\(\$[\d,.]+\)$/.exec(label)?.[1]
+    if (!caption) continue
+    const school = /^(.+ UNIFIED(?: SCHOOL)?)(?: B&I)?$/.exec(caption)
+    const district = /^(CFD \d{2,4}-\d+)(?:\s|$)/.exec(caption)
+    if (school) authorities.set(school[1], 'School District')
+    else if (/ JR COLLEGE$/.test(caption)) authorities.set(caption, 'Community College District')
+    else if (district) authorities.set(district[1], 'Special District')
+    else if (
+      city &&
+      (caption.startsWith('CITY OF ' + city + ' ') || caption.startsWith('CITY OF ' + city + '-'))
+    )
+      authorities.set('CITY OF ' + city, 'Municipal')
+  }
+
+  if (bills.has(billedYear)) {
+    let count = 0
+    for (const [authority_name, authority_category] of authorities) {
+      const name = 'tax_authority_' + ++count
+      await writeJson(name, {
+        authority_name,
+        authority_category,
+        authority_account_identifier: null,
+      })
+      await link('tax_authority_has_source_http_request', name, 'source_http_request')
+      // The schema permits just one direct authority. Link the first named
+      // body on the bill and preserve every other one with its source.
+      if (count === 1) {
+        await link('property_has_tax_authority', 'property', name)
+        await link('tax_has_authority', 'tax_' + billedYear, name)
+      }
+    }
   }
 }
