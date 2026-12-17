@@ -52,6 +52,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     Finaled: 'Completed', Issued: 'Permitted', Cancelled: 'Cancelled', 'On Hold': 'OnHold',
   }
   const construction = { Residential: 'ResidentialConstruction', Commercial: 'CommercialConstruction' }
+  const activity = clean(record.Activity_Code)?.toUpperCase()
+  const action = record.Sub_Type === 'New Building' || /\bNEW CONSTRUCTION\b/.test(activity) ? 'New'
+    : /\bGENERAL REPAIR\b/.test(activity) ? 'Repair'
+    : /\bINTERIOR REM(?:ODEL)?-RES\b/.test(activity) ? 'Alteration' : null
   const type = record.Sub_Type === 'New Building' ? construction[record.Type] : null
   await writeJson('property_improvement', {
     permit_number: record.Application,
@@ -59,6 +63,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     permit_issue_date: issued,
     permit_close_date: null,
     improvement_type: type ?? 'GeneralBuilding',
+    improvement_action: action,
     improvement_status: statuses[record.Current_Status] ?? null,
     completion_date: null,
     contractor_type: null,

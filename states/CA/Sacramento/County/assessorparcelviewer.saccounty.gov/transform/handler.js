@@ -79,5 +79,45 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('parcel_has_geometry', 'parcel', 'geometry')
     propertyEntities.push('geometry')
   }
+  // The assessor describes the most recent transfer, separately from the
+  // recorder's trust deed. A slash-delimited family is not an exact subtype.
+  const description = clean(parcel.DocumentTypeDescription)?.toUpperCase()
+  const date = clean(parcel.DocumentDate)?.slice(0, 10)
+  if (/^(?:GRANT DEED|QUIT ?CLAIM DEED|TRUSTEE'?S? DEED|GIFT DEED|TAX DEED)\b/.test(description) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) &&
+      new Date(date).toISOString().slice(0, 10) === date) {
+    await writeJson('sales_history', { ownership_transfer_date: date })
+    await link('property_has_sales_history', 'property', 'sales_history')
+    propertyEntities.push('sales_history')
+    const types = {
+      'GRANT DEED': 'Grant Deed', 'QUITCLAIM DEED': 'Quitclaim Deed', 'QUIT CLAIM DEED': 'Quitclaim Deed',
+      "TRUSTEE'S DEED": "Trustee's Deed", 'TRUSTEES DEED': "Trustee's Deed", 'TRUSTEE DEED': "Trustee's Deed",
+      'GIFT DEED': 'Gift Deed', 'TAX DEED': 'Tax Deed',
+    }
+    const book = clean(parcel.DocumentBook)
+    const page = clean(parcel.DocumentPage)
+    const deed = {}
+    if (book) deed.book = book
+    if (page) deed.page = page
+    if (types[description]) deed.deed_type = types[description]
+    if (Object.keys(deed).length) {
+      await writeJson('deed', deed)
+      await link('sales_history_has_deed', 'sales_history', 'deed')
+      propertyEntities.push('deed')
+    }
+  }
+
+  // This parcel snapshot identifies a roll and district, but has no bill.
+  const jurisdiction = clean(parcel.TaxJurisdiction)
+  if (jurisdiction && /^\d{4}$/.test(parcel.LastRollYear) && parcel.TaxRollStatus === 'ACTIVE') {
+    await writeJson('tax', {
+      tax_year: Number(parcel.LastRollYear), property_building_amount: null,
+      monthly_tax_amount: null, period_start_date: null, period_end_date: null,
+    })
+    await writeJson('tax_jurisdiction', { jurisdiction_name: jurisdiction })
+    await link('property_has_tax', 'property', 'tax')
+    await link('tax_has_tax_jurisdiction', 'tax', 'tax_jurisdiction')
+    propertyEntities.push('tax', 'tax_jurisdiction')
+  }
   await source('parcel', propertyEntities)
 }
