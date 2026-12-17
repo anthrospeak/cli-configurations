@@ -70,14 +70,12 @@ function parseDate(s) {
   const m = /^([A-Za-z]{3,10})\.?\s*(\d{1,2})\s*[,.]?\s*(\d{4})/.exec(s.trim());
   if (!m) return null;
   const word = m[1].toUpperCase();
-  let month = -1;
-  let score = 0.6;
-  for (const [i, name] of MONTHS.entries()) {
-    const r = similarity(word, name);
-    if (r > score || (r === score && (month < 0 || name > MONTHS[month]))) [month, score] = [i, r];
-  }
+  // Fuzzy month matches can absorb part of a handwritten day into the month.
+  const month = MONTHS.findIndex((name) => word === name || word === name.slice(0, 3) ||
+    (word === 'SEPT' && name === 'SEPTEMBER'));
   const [day, year] = [Number(m[2]), Number(m[3])];
   if (month < 0 || day < 1 || day > 31 || year < 1900 || year > 2100) return null;
+  if (day > new Date(Date.UTC(year, month + 1, 0)).getUTCDate()) return null;
   const pad = (n, w) => String(n).padStart(w, '0');
   return `${pad(year, 4)}-${pad(month + 1, 2)}-${pad(day, 2)}`;
 }
@@ -299,13 +297,11 @@ function extract(input) {
     new RegExp(String.raw`promissory note dated\s+` + DATE, 'i').exec(dated) ??
     new RegExp(String.raw`\bnote,?\s+dated\s+` + DATE, 'i').exec(dated) ??
     new RegExp(String.raw`\bis dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
-    new RegExp(String.raw`(?:Note|Agreement)\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated) ?? // The instrument's own date: "THIS MORTGAGE is made on May 9, 2025", "THIS HOMESTEAD
-    // LIEN CONTRACT AND DEED OF TRUST dated March 18, 2026", "This Mortgage is made this
-    // 9th day of May, 2025".
-    new RegExp(
-      String.raw`\b(?:THIS|This)\s+(?:[A-Z][A-Za-z,'-]*\s+){1,9}?(?:is\s+|was\s+)?(?:made|dated|executed)\b[^.]{0,20}?` +
-        DATE,
-    ).exec(dated);
+    new RegExp(String.raw`(?:Note|Agreement)\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated) ??
+    // Only use an explicit mortgage date if the agreement states that the dates coincide.
+    (/dated the same day as this mortgage|of even date herewith/i.test(dated)
+      ? new RegExp(String.raw`\bTHIS MORTGAGE is made on\s+` + DATE, 'i').exec(dated)
+      : null);
   const note_date = noteMatch ? parseDate(noteMatch[1]) : null;
   const maturityMatch =
     new RegExp(String.raw`later than\s+` + DATE, 'i').exec(dated) ??
@@ -610,6 +606,8 @@ function parcelId(text) {
       const token = /^[A-Z0-9][A-Z0-9.-]*[A-Z0-9]/i.exec(rest.split(/\s+which\b/i)[0])?.[0];
       if (!token) continue;
       const digits = token.replace(/\D/g, '');
+      // A labeled Polk parcel in RR-TT-SS-######-###### format can also pass the MERS checksum.
+      if (/^\d{2}-\d{2}-\d{2}-\d{6}-\d{6}$/.test(token)) return token;
       if (digits.length < 4 || (digits.length === 18 && luhn(digits))) continue;
       return token.replace(/[.]$/, '').toUpperCase();
     }
