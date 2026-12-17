@@ -33,6 +33,17 @@ Elephant CLI `{version}` · **{passed}/25** successful uploads
 
 To verify a row, compare the `to` value of each address relationship with the shared CID. Check `property_has_address` for County, Tax and Sales History, `property_improvement_has_address` for improvements and every `loan_has_address` for mortgages.
 
+## Field coverage
+
+<!-- Compare all five samples with the source records, including tables and PDFs. Count distinct records on the same basis in both columns. Explain exclusions, duplicates, unsupported fields and any unreviewed material. -->
+| Group | Source records | Mapped records | Fields or rows excluded and why |
+| --- | ---: | ---: | --- |
+| County | {count} | {count} | {details} |
+| Tax | {count} | {count} | {details} |
+| Sales History | {count} | {count} | {details} |
+| Property Improvement | {count} | {count} | {details} |
+| Mortgage | {count} | {count} | {details} |
+
 ## Please note
 
 {Disclose source limitations, access requirements, failed checks and parcel or address discrepancies.}
