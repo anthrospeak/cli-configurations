@@ -1,6 +1,6 @@
 ## What it does
 
-Adds prepare and transform handlers for **{county} County, {state}**.
+{Adds or fixes} prepare and transform handlers for **{county} County, {state}**.
 
 | Data group | Source URL | Records covered |
 | --- | --- | --- |
@@ -14,7 +14,11 @@ Adds prepare and transform handlers for **{county} County, {state}**.
 
 Elephant CLI `{version}` · **{passed}/25** successful uploads
 
-`prepare fetch → transform --embed-captures → validate ZIP → hash → validate CAR → upload to IPFS`
+`prepare list (if supported) → prepare fetch → transform --offline --embed-captures → validate ZIP → hash → validate CAR → upload to IPFS`
+
+**Inputs** — {List date range, row identifiers and how you verified unchanged fetch inputs. For direct lookups give the source key.}
+
+**Evidence** — {Which captures in each group independently establish the record, parcel and property address? What happened when evidence was missing or conflicted?}
 
 **Mortgage match** — {How did you verify each mortgage belongs to the same parcel and address as the other four groups?}
 
@@ -31,7 +35,7 @@ Elephant CLI `{version}` · **{passed}/25** successful uploads
 | `{ID 4}` | [County](IPFS_COUNTY_4) | [Tax](IPFS_TAX_4) | [Sales](IPFS_SALES_4) | [Improvement](IPFS_IMPROVEMENT_4) | [Mortgage](IPFS_MORTGAGE_4) | `{CID 4}` |
 | `{ID 5}` | [County](IPFS_COUNTY_5) | [Tax](IPFS_TAX_5) | [Sales](IPFS_SALES_5) | [Improvement](IPFS_IMPROVEMENT_5) | [Mortgage](IPFS_MORTGAGE_5) | `{CID 5}` |
 
-To verify a row, compare the `to` value of each address relationship with the shared CID. Check `property_has_address` for County, Tax and Sales History, `property_improvement_has_address` for improvements and every `loan_has_address` for mortgages.
+Exclude jurisdiction-only or unsupported addresses. To verify a row, compare the `to` value of each address relationship with the shared CID. Check `property_has_address` for County, Tax and Sales History, `property_improvement_has_address` for improvements and every `loan_has_address` for mortgages.
 
 ## Field coverage
 
