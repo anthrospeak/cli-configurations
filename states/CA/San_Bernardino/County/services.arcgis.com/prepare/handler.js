@@ -6,13 +6,6 @@ function parcelId(row) {
   return id.slice(0, 9)
 }
 
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }))
-  if (!Array.isArray(rows)) throw Error('Provide params.rows or params.parcel_ids')
-  rows.forEach(parcelId)
-  return rows
-}
-
 const parcels =
   'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Internal_SB_County_Parcels_ForPublicView/FeatureServer/0/query'
 
