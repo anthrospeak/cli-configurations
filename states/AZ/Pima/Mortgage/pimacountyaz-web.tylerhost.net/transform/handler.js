@@ -192,13 +192,17 @@ function namedBefore(flat, role) {
     for (const s of starts) {
       if (
         /\band\s+$/.test(s[0]) &&
-        !/(?:^|,|\d{5}|Borrower|Mortgagor|Grantor|Trustor|[;"”/])\s*$/.test(before.slice(0, s.index))
+        !/(?:^|,|\d{5}|Borrower|Mortgagor|Grantor|Trustor|[;"”/])\s*$/.test(
+          before.slice(0, s.index),
+        )
       )
         continue
       const rest = before.slice(s.index + s[0].length)
       if (/["“”'](?:Owner|Borrower|Grantor|Mortgagor|Trustor)s?\b/i.test(rest)) break
       const described =
-        /,?\s+(?:an?|whose|its|which|organized|having|with|as|being|and its successors)\s/i.exec(rest)
+        /,?\s+(?:an?|whose|its|which|organized|having|with|as|being|and its successors)\s/i.exec(
+          rest,
+        )
       const name = (described ? rest.slice(0, described.index) : rest)
         .replace(/^[\s;:.,]*(?:the\s+)?/i, '')
         .replace(/^(?:Mortgagee|Beneficiary|Lender|Trustee)\b[\s,]*/i, '')
@@ -279,7 +283,8 @@ function extract(input) {
       new RegExp(
         // "Dollars (U.S. $1,000.00)", "dollars & no cents (U.S. ) 146,000.00)" (the $ read as a
         // bracket): safe only because the words must equal the figures.
-        String.raw`Dollars(?:\s*(?:&|and)\s*no\s*cents)?\W{0,8}(?:U\.?\s?S\.?\s*)?[$)(]?\s?` + MONEY,
+        String.raw`Dollars(?:\s*(?:&|and)\s*no\s*cents)?\W{0,8}(?:U\.?\s?S\.?\s*)?[$)(]?\s?` +
+          MONEY,
         'gi',
       ),
     )) {
@@ -331,9 +336,10 @@ function extract(input) {
     if (m && m[1].length < 300 && /^[A-Z]/.test(m[1])) raw = m[1]
   }
   if (raw === null) {
-    m = /(?<![A-Za-z])by[\W_]*\s*(.+?)\s*(?:[\W_]*[[I]?NOTE:|\(individually and collectively)/is.exec(
-      text,
-    )
+    m =
+      /(?<![A-Za-z])by[\W_]*\s*(.+?)\s*(?:[\W_]*[[I]?NOTE:|\(individually and collectively)/is.exec(
+        text,
+      )
     if (m && m[1].length < 200) [raw, onePerLine] = [m[1].replaceAll('_', ' '), true]
   }
   if (raw === null) {
@@ -418,7 +424,9 @@ function extract(input) {
       flat,
     )
       ? 'FHA'
-      : /VA Case|Modified for VA|Veterans Affairs|VA Guaranteed|\b\d{2}-\d{2}-\d-\d{6,8}\b/i.test(flat)
+      : /VA Case|Modified for VA|Veterans Affairs|VA Guaranteed|\b\d{2}-\d{2}-\d-\d{6,8}\b/i.test(
+            flat,
+          )
         ? 'VA'
         : /Rural Housing|Rural Development|USDA/i.test(flat)
           ? 'USDA'
@@ -426,7 +434,9 @@ function extract(input) {
             ? 'GSE'
             : null
   const prepayment_penalty =
-    /Prepayment\s+(Fee\s+|Penalty\s+)?Rider|Prepayment\s+(Fee|Penalty)\b[^.]{0,60}?\bRider/i.test(flat)
+    /Prepayment\s+(Fee\s+|Penalty\s+)?Rider|Prepayment\s+(Fee|Penalty)\b[^.]{0,60}?\bRider/i.test(
+      flat,
+    )
       ? true
       : program
         ? false
@@ -491,12 +501,18 @@ function tidyPhrase(v, max) {
 }
 function instrumentFacts(text) {
   const flat = text.replace(/\s+/g, ' ')
-  let trustee_name = null
+  // A line break or a watermark often separates the name from the mailing address.
+  const printed =
+    /^\s*\(C\)\s*["'“]?Trustee["'”]?\s+is\s+([^\n]{3,120}?)\.?\s*(?:\n(?:[^\n]{0,16}\bCopy\s*)?\s*|\s+)Trustee['’]s (?:mailing )?address/im.exec(
+      text,
+    )
+  let trustee_name = printed ? tidyPhrase(printed[1], 120) : null
   const t =
     /"?Trustee"?\s+is\s+(.+?)(?:\.\s+Trustee'?s (?:mailing )?address|,?\s+whose address|\.\s+The term|\s+Trustee'?s address|\s+with an address|\.\s*\(D\))/i.exec(
       flat,
     )
-  if (t) trustee_name = tidyPhrase(t[1].replace(/^.*\b(?:Instrument|Agreement)\s+is\s+/i, ''), 120)
+  if (!trustee_name && t)
+    trustee_name = tidyPhrase(t[1].replace(/^.*\b(?:Instrument|Agreement)\s+is\s+/i, ''), 120)
   if (!trustee_name) {
     const named = namedBefore(flat, 'Trustee')
     if (named) trustee_name = tidyPhrase(named, 120)
@@ -584,6 +600,7 @@ function instrumentFacts(text) {
   }
 }
 var PARCEL_LABELS = [
+  String.raw`\bTax\s+I\.?D\.?\s*(?:No\.?|Number|#)`,
   String.raw`A\.?\s?P\.?\s?N\.?\s*\/\s*Tax\s*I\.?D\.?`,
   String.raw`A\.?\s?P\.?\s?N\.?`,
   String.raw`Assessor'?s?\s+Parcel\s*(?:No\.?|Number|#|I\.?D\.?)`,
@@ -717,8 +734,14 @@ function checkRecord(record2, texts, recordDate) {
   if (record2.note_date || record2.end_date) {
     dates = 'pass'
     if (record2.note_date && recorded && days(record2.note_date, recorded) < -1) dates = 'fail'
-    if (record2.note_date && record2.end_date && record2.end_date <= record2.note_date) dates = 'fail'
-    if (dates === 'pass' && record2.note_date && recorded && days(record2.note_date, recorded) > 730)
+    if (record2.note_date && record2.end_date && record2.end_date <= record2.note_date)
+      dates = 'fail'
+    if (
+      dates === 'pass' &&
+      record2.note_date &&
+      recorded &&
+      days(record2.note_date, recorded) > 730
+    )
       dates = 'warn'
   }
   const term =
@@ -766,8 +789,7 @@ function toLoan(record2, fips) {
     mortgage_type: record2.mortgage_type ?? null,
     note_amount: record2.note_amount ?? null,
     note_date: dates.note,
-    note_rate_percent: null,
-    // a recorded instrument does not state the note rate
+    note_rate_percent: record2.note_rate_percent ?? null,
     occupancy: record2.occupancy ?? null,
     planned_unit_development_rider_indicator: record2.pud_rider ?? null,
     prepayment_penalty_indicator: record2.prepayment_penalty_indicator ?? null,
@@ -1193,7 +1215,9 @@ function textsOf(pages) {
   }
   return texts
 }
-var pagesToRead = 4
+// Keep the definition parser confined to the opening pages. Later riders may
+// amend those definitions and have their own percentages, dates and parties.
+const pagesToRead = 24
 function record(pages, recordDate) {
   const cover = pages.length > 1 && isCoverSheet(pages[0].vision ?? pages[0].livetext ?? '')
   const start = cover ? 1 : 0
@@ -1211,6 +1235,85 @@ function record(pages, recordDate) {
   return { ...finish(reading, recordDate, all), pages: used }
 }
 
+function supplement(fields, pages) {
+  const vision = pages.map((p) => p.vision || p.livetext || '')
+  const cover = vision[0]
+  const names = /Grantor\s*\/\s*Borrower\s+Names?\(s\) and Address:\s*([^\n]+)\n\s*\d/i.exec(cover)
+  if (
+    names &&
+    (!fields.borrower_names || fields.borrower_names.some((n) => /\bPROPERTY\b/.test(n)))
+  ) {
+    const name = names[1].replace(/\s+Copy$/i, '').trim()
+    if (/^[A-Za-z'-]+(?: [A-Za-z'-]+){1,2}$/.test(name) && !/\b(?:and|trust|LLC|inc)\b/i.test(name))
+      fields.borrower_names = [name.toUpperCase()]
+  }
+  const full = vision.join(' ').replace(/\s+/g, ' ')
+  const riders = vision.slice(4).join(' ').replace(/\s+/g, ' ')
+  if (/\bPLANNED UNIT DEVELOPMENT RIDER\b/i.test(riders)) fields.pud_rider = true
+  if (/\bCONDOMINIUM RIDER\b/i.test(riders)) fields.condominium_rider = true
+  if (/\bADJUSTABLE RATE RIDER\b/i.test(riders)) {
+    fields.interest_rate_type = 'Adjustable'
+    // Never use an index margin, adjustment limit, cap or later reset rate.
+    const rate = /\binitial (?:fixed )?interest rate of\s*(\d{1,2}(?:\.\d{1,6})?)\s*%/i.exec(riders)
+    if (rate) fields.note_rate_percent = Number(rate[1])
+  }
+  // The standard occupancy covenant can be removed by a later rider.
+  if (
+    !fields.occupancy &&
+    pages.length < pagesToRead &&
+    /Borrower (?:will|shall|must) occupy, establish, and use the Property as Borrower['’]s principal residence/i.test(
+      full,
+    ) &&
+    !/occupancy of the Property is (?:deleted|waived)|second home rider|1-4 family rider|investment property rider/i.test(
+      riders,
+    )
+  )
+    fields.occupancy = 'PrimaryResidence'
+}
+
+async function parties(fields, writeJson, writeRelationship) {
+  async function link(kind, name, data) {
+    await writeJson(name, data)
+    await writeRelationship({
+      type: kind + '_has_loan',
+      name: 'rel_' + name + '_loan',
+      from: name,
+      to: 'loan',
+    })
+  }
+  for (const [role, name] of [
+    ['lender', fields.lender_name],
+    ['trustee', fields.trustee_name],
+  ]) {
+    if (
+      name &&
+      /\b(?:LLC|Inc|Corporation|Company|Bank|N\.A|P\.A)\.?$/i.test(name) &&
+      !/\b(?:address|trustee)\b/i.test(name)
+    )
+      await link('company', 'company_' + role, { name, sunbiz_document_number: null })
+  }
+  for (const [i, name] of (fields.borrower_names || []).entries()) {
+    if (
+      !/^[A-Z]+(?: [A-Z]+){1,2}$/.test(name) ||
+      /\b(?:AND|TRUST|LLC|INC|COMPANY|CORP|PROPERTY|SINGLE|MARRIED|MAN|WOMAN|JR|SR|II|III|IV)\b/.test(
+        name,
+      )
+    )
+      continue
+    const parts = name.split(' ').map((v) => v[0] + v.slice(1).toLowerCase())
+    await link('person', 'person_borrower_' + (i + 1), {
+      first_name: parts[0],
+      last_name: parts.at(-1),
+      middle_name: parts.length === 3 ? parts[1] : null,
+      birth_date: null,
+      prefix_name: null,
+      suffix_name: null,
+      us_citizenship_status: null,
+      veteran_status: null,
+    })
+  }
+}
+
 // Pima County recorded security instruments.
 var config = { timeoutMs: 3e5 }
 async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelationship }) {
@@ -1226,7 +1329,8 @@ async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelations
   if (!/\b(?:DEED\s+OF\s+TRUST|TRUST\s+DEED|MORTGAGE)\b/i.test(text)) {
     throw Error('No readable security instrument')
   }
-  const { fields } = record(pages, recordDate)
+  const { fields } = record(pages.slice(0, 4), recordDate)
+  supplement(fields, pages)
   const address = toAddress(fields.property_address, { state: 'AZ', county: 'Pima' })
   if (address.state_code !== 'AZ' || !address.street_number || !address.street_name) {
     throw Error('Review the collateral address in the recorded instrument')
@@ -1234,6 +1338,18 @@ async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelations
   const loan = toLoan({ ...fields, instrumentNumber, recordDate }, '04019')
   if (!loan.loan_amount && !loan.lender_name) throw Error('No readable principal or lender')
   await writeJson('loan', loan)
+  await parties(fields, writeJson, writeRelationship)
+  const trust = /\b(?:DEED\s+OF\s+TRUST|TRUST\s+DEED)\b/i.test(text)
+  await writeJson('deed', {
+    instrument_number: instrumentNumber,
+    deed_type: trust ? 'Deed of Trust' : 'Mortgage',
+  })
+  await writeRelationship({
+    type: 'loan_has_deed',
+    name: 'rel_loan_deed',
+    from: 'loan',
+    to: 'deed',
+  })
   await writeJson('normalized_address', address)
   await writeRelationship({
     type: 'loan_has_address',

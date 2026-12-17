@@ -1,5 +1,12 @@
 import { load } from 'cheerio'
 
+// Restrict the split to a full platted description with a single lot.
+function plat(legal) {
+  return /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
+    legal?.trim(),
+  )
+}
+
 function normalize(row) {
   const text = (value) =>
     String(value ?? '')
@@ -60,10 +67,19 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
   const $ = load(await readCapture('inquiry'))
   const id = $('h4 b').first().text().trim()
   if (!/^\d{8}[A-Z0-9]$/.test(id)) throw Error('Invalid Pima tax parcel')
+  const legal =
+    $('h6.card-title')
+      .filter((_, el) => $(el).text().trim() === 'LEGAL DESCRIPTION')
+      .first()
+      .next('p')
+      .text()
+      .trim() || null
+  const description = plat(legal)
   await writeJson('property', {
     parcel_identifier: id,
     property_type: 'LandParcel',
-    property_legal_description_text: null,
+    property_legal_description_text: legal,
+    subdivision: description?.[1] ?? null,
   })
   const address = await primaryAddress(readCapture, id)
   const sourceUrl = 'https://www.to.pima.gov/propertyInquiry/?stateCode=' + id
@@ -74,7 +90,8 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
     township: null,
     range: null,
     section: null,
-    block: null,
+    lot: description?.[2] ?? null,
+    block: description?.[3] ?? null,
   })
   await writeJson('file', {
     name: 'Pima County Treasurer real estate tax history',
@@ -86,6 +103,20 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
       name: 'rel_property_' + key,
       from: 'property',
       to: key === 'address' ? 'normalized_address' : key,
+    })
+  }
+  const authority = $('title').text().trim()
+  if (/^Pima County Treasurer['’]s Office$/i.test(authority)) {
+    await writeJson('tax_authority', {
+      authority_name: authority,
+      authority_category: 'County',
+      authority_account_identifier: null,
+    })
+    await writeRelationship({
+      type: 'property_has_tax_authority',
+      name: 'rel_property_authority',
+      from: 'property',
+      to: 'tax_authority',
     })
   }
   const years = new Set()
@@ -113,6 +144,21 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
       period_start_date: null,
       period_end_date: null,
     })
+    // Only link the exact statement URL printed for this APN and year.
+    const statement = '/taxStatement/?stateCode=' + id + '&taxYear=' + year
+    if (
+      $(panel)
+        .find('a[href]')
+        .toArray()
+        .some((a) => $(a).attr('href') === statement)
+    ) {
+      const file = 'file_statement_' + year
+      await writeJson(file, {
+        name: 'Pima County Treasurer ' + year + ' Tax Statement',
+        original_url: 'https://www.to.pima.gov' + statement,
+      })
+      await writeRelationship({ type: 'tax_has_file', name: 'rel_' + file, from: name, to: file })
+    }
     await writeRelationship({
       type: 'tax_has_file',
       name: 'rel_file_' + name,

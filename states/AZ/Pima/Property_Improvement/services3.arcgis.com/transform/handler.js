@@ -1,3 +1,10 @@
+// Restrict the split to a full platted description with a single lot.
+function plat(legal) {
+  return /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
+    legal?.trim(),
+  )
+}
+
 function normalize(row) {
   const text = (value) =>
     String(value ?? '')
@@ -67,7 +74,8 @@ function dwelling(data) {
     !Number.isInteger(row.YEAR) ||
     row.YEAR < 1800 ||
     row.YEAR > 2024 ||
-    !(row.SQFT > 0)
+    !Number.isFinite(row.SQFT) ||
+    row.SQFT <= 0
   )
     throw Error('Missing assessed dwelling or year built')
   return row
@@ -79,7 +87,11 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
   const address = await primaryAddress(readCapture, id)
   await writeJson('property', {
     parcel_identifier: id,
-    property_type: row.SPT_DESC?.trim() === 'RES SINGLE FAM' ? 'SingleFamily' : 'Building',
+    property_type: 'Building',
+    property_usage_type: 'Residential',
+    build_status: 'Improved',
+    ...(row.SPT_DESC?.trim() === 'RES SINGLE FAM' ? { number_of_units: 1 } : {}),
+    subdivision: plat(row.legal_desc)?.[1] ?? null,
     property_legal_description_text: row.legal_desc?.trim() || null,
     property_structure_built_year: row.YEAR,
   })
@@ -91,6 +103,48 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
     improvement_status: 'Completed',
     completion_date: null,
     contractor_type: null,
+  })
+  // The completed assessed building is the layout. SQFT does not distinguish
+  // living, conditioned or gross floor area.
+  await writeJson('layout', {
+    space_type: 'Building',
+    space_type_index: '1',
+    flooring_material_type: null,
+    size_square_feet: row.SQFT,
+    has_windows: null,
+    window_design_type: null,
+    window_material_type: null,
+    window_treatment_type: null,
+    is_finished: true,
+    furnished: null,
+    paint_condition: null,
+    flooring_wear: null,
+    clutter_level: null,
+    visible_damage: null,
+    countertop_material: null,
+    cabinet_style: null,
+    fixture_finish_quality: null,
+    design_style: null,
+    natural_light_quality: null,
+    decor_elements: null,
+    pool_type: null,
+    pool_equipment: null,
+    spa_type: null,
+    safety_features: null,
+    view_type: null,
+    lighting_features: null,
+    condition_issues: null,
+    is_exterior: false,
+    pool_condition: null,
+    pool_surface_type: null,
+    pool_water_quality: null,
+    built_year: row.YEAR,
+  })
+  await writeRelationship({
+    type: 'property_improvement_has_layout',
+    name: 'rel_improvement_layout',
+    from: 'property_improvement',
+    to: 'layout',
   })
   for (const from of ['property', 'parcel']) {
     await writeRelationship({

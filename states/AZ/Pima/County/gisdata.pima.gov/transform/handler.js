@@ -1,11 +1,24 @@
+// Restrict the split to a full platted description with a single lot.
+function plat(legal) {
+  return /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
+    legal?.trim(),
+  )
+}
+
 function property(row) {
   const legal = [row.LEGAL1, row.LEGAL2, row.LEGAL3, row.LEGAL4, row.LEGAL5]
     .map((line) => line?.trim())
     .filter(Boolean)
     .join(' ')
+  const description = legal || row.LEGAL?.trim() || null
   return {
     parcel_identifier: row.PARCEL,
-    property_legal_description_text: legal || row.LEGAL?.trim() || null,
+    subdivision: plat(description)?.[1] ?? null,
+    // The MAS residential single-family appraisals corroborate this use code.
+    ...(row.PARCEL_USE?.trim() === '0131'
+      ? { property_usage_type: 'Residential', build_status: 'Improved' }
+      : {}),
+    property_legal_description_text: description,
     property_type: 'LandParcel',
   }
 }
@@ -72,7 +85,9 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
   const row = features[0].attributes
   const id = row.PARCEL
   if (!/^\d{8}[A-Z0-9]$/.test(id)) throw Error('Missing Pima parcel identifier')
-  await writeJson('property', { ...property(row), zoning: row.CURZONE_OL?.trim() || null })
+  const details = property(row)
+  const description = plat(details.property_legal_description_text)
+  await writeJson('property', { ...details, zoning: row.CURZONE_OL?.trim() || null })
 
   async function attach(name, value) {
     await writeJson(name, value)
@@ -92,23 +107,34 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
     to: 'normalized_address',
   })
   await attach('parcel', { parcel_identifier: id })
+  // The address point and the parcel centroid are different observations.
+  if (Number.isFinite(address.LAT) && Number.isFinite(address.LON)) {
+    await writeJson('geometry_address', { latitude: address.LAT, longitude: address.LON })
+    await writeRelationship({
+      type: 'normalized_address_has_geometry',
+      name: 'rel_address_geometry',
+      from: 'normalized_address',
+      to: 'geometry_address',
+    })
+  }
   {
     const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
     await attach('location', {
       latitude: row.LAT ?? address.LAT,
       longitude: row.LON ?? address.LON,
-      lot: row.LOT_R?.trim() || null,
+      lot: row.LOT_R?.trim() || description?.[2] || null,
       township: trs?.[1] ?? null,
       range: trs ? trs[2] + trs[4] : null,
       section: trs?.[3] ?? null,
-      block: null,
+      block: description?.[3] ?? null,
     })
   }
   if (row.GISACRES > 0) {
     await attach('lot', {
       lot_size_acre: row.GISACRES,
       lot_area_sqft: Math.round(row.GISACRES * 43560) || null,
-      lot_type: null,
+      lot_type:
+        row.GISACRES > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
       lot_length_feet: null,
       lot_width_feet: null,
       landscaping_features: null,
@@ -125,6 +151,10 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
     await attach('tax', {
       tax_year: Number(row.TAXYR),
       property_market_value_amount: row.FCV,
+      // Limited net value is the net tax base, distinct from full cash value.
+      ...(Number.isFinite(row.LIMNET) && row.LIMNET >= 0
+        ? { property_taxable_value_amount: row.LIMNET }
+        : {}),
       property_building_amount: null,
       monthly_tax_amount: null,
       period_start_date: null,

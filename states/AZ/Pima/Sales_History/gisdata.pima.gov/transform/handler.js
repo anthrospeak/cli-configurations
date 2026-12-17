@@ -75,7 +75,7 @@ function transfer(row) {
   throw Error('Missing Pima deed reference')
 }
 
-export async function handler({ readCapture, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const rows = JSON.parse(await readCapture('ownership')).features
   const id = rows[0]?.attributes.PARCEL
   if (rows.length !== 1 || !/^\d{8}[A-Z0-9]$/.test(id)) throw Error('Expected one Pima parcel')
@@ -112,6 +112,25 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
   }
   // The deed reference documents an ownership recording. No price or sale type is published here.
   await writeJson('sales_history', { ownership_transfer_date: day })
+  // Link the transfer to the assessor query containing its recording sequence.
+  const request = input.captures.captures.find((c) => c.name === 'ownership')?.request
+  if (!request) throw Error('Missing ownership source request')
+  await writeJson('source_http_request_ownership', request)
+  const document = input.capture_documents?.ownership
+  if (document) {
+    await writeRelationship({
+      type: 'source_http_request_has_source_document',
+      name: 'rel_ownership_document',
+      from: 'source_http_request_ownership',
+      to: document,
+    })
+  }
+  await writeRelationship({
+    type: 'sales_history_has_source_http_request',
+    name: 'rel_transfer_request',
+    from: 'sales_history',
+    to: 'source_http_request_ownership',
+  })
   await writeRelationship({
     type: 'property_has_address',
     name: 'rel_address',

@@ -1,0 +1,24 @@
+function parcel(row) {
+  const id = row.parcel_id ?? row.parcel?.parcel_identifier ?? row.request_identifier;
+  if (typeof id !== 'string' || !/^\d{6}[A-Z0-9]{9}$/.test(id))
+    throw Error('Expected the 15-character OCPA parcel ID in range-township-section order');
+  return id;
+}
+// The OCPA card lists the section first. The GIS key starts with range.
+function cardId($) {
+  const parts = $('h1')
+    .first()
+    .text()
+    .match(/Property Record\s*-\s*(\d{2})-(\d{2})-(\d{2})-([A-Z0-9]{4})-([A-Z0-9]{2})-([A-Z0-9]{3})\b/i);
+  if (!parts) throw Error('Missing OCPA property record heading');
+  return parts[3] + parts[2] + parts[1] + parts.slice(4).join('');
+}
+export async function fetch({ input, tools }) {
+  const id = parcel(input);
+  const url = 'https://prc.ocpafl.org/Searches/vabparcel.aspx/PDF/false/PID/' + id;
+  const response = await tools.http.get(url);
+  if (response.status !== 200) throw Error('OCPA card HTTP ' + response.status);
+  const $ = tools.cheerio.load(response.text());
+  if (cardId($) !== id) throw Error('OCPA returned a different parcel');
+  await tools.capture.save('property-card', response);
+}
