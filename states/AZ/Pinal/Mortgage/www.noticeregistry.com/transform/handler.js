@@ -36,6 +36,18 @@ function collateral(text) {
   };
 }
 
+// The loan schema allows the acting trustee. Require a designation in the
+// notice and corroboration in its dated signature, not just a contact name.
+function signedTrustee(text) {
+  const names = [...text.matchAll(/\b(Current Trustee|Name and Address of Trustee\/Agent): ([A-Z][A-Z .,'&-]{1,100}?) (?=\d+ )/gi)];
+  if (names.length !== 1 || !/\bthe successor trustee\b/i.test(text)) return null;
+  const [, role, name] = names[0];
+  const signed = /\bDated: \d{1,2}\/\d{1,2}\/\d{4} (.+)$/i.exec(text)?.[1];
+  if (!signed?.toUpperCase().startsWith(name.toUpperCase() + ' ')) return null;
+  if (/Agent/i.test(role) && !/^ By:/i.test(signed.slice(name.length))) return null;
+  return name;
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures;
   const { name, request } = captures[0];
@@ -61,15 +73,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (parcels.length !== 1 || apn !== expected[2].toUpperCase()) throw Error('Missing or mismatched collateral APN');
   const address = collateral(text);
 
-  // Deed date is not necessarily note date. The reproduced notice omits
-  // principal and does not establish the original lender or verbatim deed address.
+  // A beneficiary label alone does not establish note ownership. Neither
+  // the deed date nor the auction date is a note date. Redacted balances
+  // leave only a dollar sign, so require a full amount before the next label.
+  const balanceText = body.clone();
+  balanceText.find('.nr-redaction').replaceWith(' [redacted] ');
+  const principal = /\bOriginal Principal Balance(?: as shown on Deed of Trust)?: \$\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{2})?) (?=(?:Name and Address of )?Current Beneficiary:)/i.exec(balanceText.text().replace(/\s+/g, ' '));
+  const amount = principal && Number(principal[1].replace(/,/g, ''));
+  const trustor = /\bOriginal Trustor: ([A-Z0-9 .,&'-]+? LLC), an Arizona limited liability company\b/i.exec(text);
   const loan = {
     loan_identifier: '04021:' + instrument,
     recording_date: recordingDate,
     lender_name: null,
     note_date: null,
     loan_purpose_type: null,
-    loan_amount: null,
+    loan_amount: amount > 0 ? amount : null,
     note_amount: null,
     borrower_count: null,
     end_date: null,
@@ -82,7 +100,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     mers_mortgage_identification_number: null,
     loan_term_months: null,
     interest_rate_type: null,
-    trustee_name: null,
+    trustee_name: signedTrustee(text),
     property_address_as_written: null,
     condominium_rider_indicator: null,
     planned_unit_development_rider_indicator: null,
@@ -94,6 +112,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (document) await link('source_http_request_has_source_document', 'source_http_request', document);
 
   await writeJson('loan', loan);
+  if (trustor) {
+    await writeJson('company', { name: trustor[1], sunbiz_document_number: null });
+    await link('company_has_loan', 'company', 'loan');
+    await link('company_has_source_http_request', 'company', 'source_http_request');
+  }
   await writeJson('deed', { deed_type: 'Deed of Trust', instrument_number: instrument });
   await writeJson('parcel', { parcel_identifier: apn });
   await writeJson('normalized_address', address);

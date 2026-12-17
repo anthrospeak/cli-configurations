@@ -27,6 +27,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (cells.length === 6) items.push({
       item: cells.eq(1).text().trim(),
       year: cells.eq(2).text().trim(),
+      area: cells.eq(5).text().trim().replace(/,/g, ''),
     });
   });
   const building = items.find(({ item }) => /single family residential|apartment|duplex|commercial building/i.test(item));
@@ -41,6 +42,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_structure_built_year = Number(building.year);
   }
   if (building && /residential|apartment|duplex/i.test(building.item)) property.property_usage_type = 'Residential';
+  // Only count a sole dwelling when the remaining rows are yard work.
+  // The subdivision's UNIT label is not a count of dwelling units.
+  const singleHome = building?.item === 'Single Family Residential' &&
+    items.every(row => row === building || row.item === 'Residential Yard Improvements');
+  if (singleHome) property.number_of_units = 1;
+  const assessmentYear = Number(text('#ddlTaxYear option[selected]'));
+  const establishedHome = singleHome && property.property_structure_built_year < assessmentYear &&
+    /^\d+$/.test(building.area) && Number(building.area) > 1 &&
+    /-(?:Owner Occupied|Rental) Residential$/i.test(text('#lblLandLegalClass'));
+  if (establishedHome) property.build_status = 'Improved';
   await entity('property', property);
 
   // The situs and mailing addresses can differ. Only read the situs.
@@ -113,4 +124,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await entity('tax', tax);
   await link('property_has_tax', 'property', 'tax');
   await link('tax_has_file', 'tax', 'file');
+
+  // The linked collector is identified by the parcel-specific Treasurer URL.
+  // The tax area code identifies a geographic area, not an authority account.
+  if ($('#hlTaxInfo').attr('href') === 'https://treasurer.pinal.gov/ParcelInquiry?parcelnumber=' + apn) {
+    await entity('tax_authority', {
+      authority_name: 'Pinal County',
+      authority_category: 'County',
+      authority_account_identifier: null,
+    });
+    await link('property_has_tax_authority', 'property', 'tax_authority');
+    await link('tax_has_authority', 'tax', 'tax_authority');
+  }
 }
