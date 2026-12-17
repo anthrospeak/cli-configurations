@@ -17,7 +17,8 @@ function records($) {
       .each((i, cell) => {
         values[fields[i]] = $(cell).text().trim();
       });
-    if (values.DOCUMENT_TYPE_DESC !== 'DEED OF TRUST') throw Error('Unexpected recorder document type');
+    if (values.DOCUMENT_TYPE_DESC !== 'DEED OF TRUST')
+      throw Error('Unexpected recorder document type');
     const id = values.INSTRUMENT_NUMBER;
     const date = values.DATE_RECEIVED?.match(/^(\d\d)\/(\d\d)\/(\d{4})$/);
     if (!/^\d{9}$/.test(id) || !date) throw Error('Missing recording number or date');
@@ -27,6 +28,117 @@ function records($) {
   });
   if (!docs.size) throw Error('No deed of trust in recorder grid');
   return docs;
+}
+
+function tab($, title) {
+  const dl = $('h2')
+    .filter((_, el) => $(el).text().trim() === title)
+    .next('dl');
+  if (dl.length !== 1) throw Error('Expected one trustee section: ' + title);
+  const result = {};
+  dl.find('dt').each((_, dt) => {
+    result[$(dt).text().trim()] = $(dt).next('dd').text().trim();
+  });
+  return result;
+}
+
+// Compare the complete lot/tract, block, subdivision and filing before the
+// trailing city or county. Unsupported descriptions fail closed.
+function plat(text) {
+  return text
+    .toUpperCase()
+    .split(/,\s*(?:IN THE (?:CITY|ITY) OF |COUNTY OF EL PASO|EL PASO COUNTY)/)[0]
+    .replace(/[,\.]/g, ' ')
+    .replace(/\bIN\b/g, ' ')
+    .replace(/\bBLOCK\b/g, 'BLK')
+    .replace(/\bSUBDIVISION\b/g, 'SUB')
+    .replace(/\bFILING\b/g, 'FIL')
+    .replace(/\b(?:NUMBER|NO)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/ (?:COLO SPGS|FOUNTAIN)$/, '');
+}
+
+async function collateral(input, readCapture, id, recorded) {
+  const property = cheerio.load(await readCapture('trustee-property'));
+  const basics = cheerio.load(await readCapture('trustee-basics'));
+  const file = ($) =>
+    $('#pnlDetails p')
+      .first()
+      .text()
+      .trim()
+      .match(/^Public Trustee Number: (EPC\d{9})$/)?.[1];
+  if (!file(property) || file(property) !== file(basics)) throw Error('Trustee file mismatch');
+  const deed = tab(basics, 'Deed of Trust');
+  const [year, month, day] = recorded.split('-').map(Number);
+  if (deed['Reception #'] !== id || deed['Recorded Date'] !== [month, day, year].join('/'))
+    throw Error('Trustee and recorder disagree');
+  const card = JSON.parse(await readCapture('card'));
+  const parcel = card.id;
+  const header = card.parcel.header;
+  const details = card.parcel.sections[0][0][0];
+  if (
+    !card.active ||
+    !/^\d{10}$/.test(parcel) ||
+    header.par !== parcel ||
+    details.id !== parcel ||
+    (input.parcel && input.parcel.parcel_identifier !== parcel) ||
+    input.captures.captures.find((c) => c.name === 'card').request.url !==
+      'https://property.spatialest.com/co/elpaso/api/v1/recordcard/' + parcel
+  )
+    throw Error('Assessor schedule mismatch');
+  const site = tab(property, 'Property');
+  const legal = site['Legal Description'];
+  const apn = legal.match(/PARCEL ID NUMBER:\s*([\d-]+)/i)?.[1].replace(/-/g, '');
+  if (
+    (apn && apn !== parcel) ||
+    !/^(LOT|TRACT) \w+\b/i.test(legal) ||
+    plat(legal) !== plat(details.legalText)
+  )
+    throw Error('Different legal description');
+  const address = site.Address.toUpperCase().match(
+    /^([^\r\n]+)\s*[\r\n]+(.+?),\s*CO (\d{5})(?:-(\d{4}))?$/,
+  );
+  const streets = Array.isArray(header.header_address)
+    ? header.header_address
+    : JSON.parse(header.header_address);
+  const street = address?.[1]
+    .trim()
+    .replace(/ DRIVE$/, ' DR')
+    .replace(/ ROAD$/, ' RD')
+    .replace(/ AVENUE$/, ' AVE')
+    .replace(/ COURT$/, ' CT')
+    .replace(/ STREET$/, ' ST');
+  const parts = street?.match(/^(\d+) (.+) (DR|RD|AVE|CT|ST|BLVD|LN|WAY|PL|CIR|TRL|PKWY)$/);
+  if (!parts || streets.length !== 1 || streets[0].trim().toUpperCase() !== street)
+    throw Error('Trustee address does not match assessor situs');
+  const terms = tab(basics, 'Loan Information');
+  const principal = terms['Original Principal Balance'];
+  if (!/^\$[\d,]+\.\d{2}$/.test(principal)) throw Error('Missing original principal');
+  return {
+    parcel,
+    address: {
+      street_number: parts[1],
+      street_name: parts[2],
+      street_suffix_type: parts[3][0] + parts[3].slice(1).toLowerCase(),
+      city_name: address[2].trim(),
+      postal_code: address[3],
+      plus_four_postal_code: address[4] ?? null,
+    },
+    loan: {
+      loan_amount: Number(principal.replace(/[$,]/g, '')),
+      mortgage_type:
+        {
+          VA: 'Va',
+          FHA: 'Fha',
+          CONVENTIONAL: 'Conventional',
+          'CONVENTIONAL RESIDENTIAL': 'Conventional',
+        }[terms.Type.toUpperCase()] ?? null,
+      interest_rate_type: ['Fixed', 'Adjustable'].includes(terms['Interest Type'])
+        ? terms['Interest Type']
+        : null,
+    },
+  };
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
@@ -39,10 +151,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   ) {
     throw Error('Expected one matching instrument');
   }
-  await writeJson(
-    'source_http_request',
-    input.captures.captures.find((c) => c.name === 'instrument').request,
-  );
+  const matched = input.captures.captures.some((c) => c.name !== 'instrument')
+    ? await collateral(input, readCapture, id, recording_date)
+    : null;
+  async function source(key, entities) {
+    const to = 'source_http_request_' + key.replace(/-/g, '_');
+    await writeJson(to, input.captures.captures.find((c) => c.name === key).request);
+    for (const from of entities)
+      await writeRelationship({
+        type: from + '_has_source_http_request',
+        name: 'rel_' + from + '_' + to,
+        from,
+        to,
+      });
+  }
   await writeJson('loan', {
     loan_identifier: '08041:' + id,
     recording_date,
@@ -66,6 +188,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     prepayment_penalty_indicator: null,
     property_address_as_written: null,
     trustee_name: null,
+    ...matched?.loan,
   });
   await writeJson('deed', { deed_type: 'Deed of Trust', instrument_number: id });
   // The public index establishes recording jurisdiction but does not identify a street address.
@@ -83,6 +206,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     street_suffix_type: null,
     unit_identifier: null,
     route_number: null,
+    ...matched?.address,
   });
   await writeRelationship({
     type: 'loan_has_address',
@@ -91,12 +215,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     to: 'normalized_address',
   });
   await writeRelationship({ type: 'loan_has_deed', name: 'rel_deed', from: 'loan', to: 'deed' });
-  for (const from of ['loan', 'deed', 'normalized_address']) {
+  await source('instrument', matched ? ['loan', 'deed'] : ['loan', 'deed', 'normalized_address']);
+  if (matched) {
+    await writeJson('parcel', { parcel_identifier: matched.parcel });
     await writeRelationship({
-      type: from + '_has_source_http_request',
-      name: 'rel_source_' + from,
-      from,
-      to: 'source_http_request',
+      type: 'parcel_has_loan',
+      name: 'rel_parcel',
+      from: 'parcel',
+      to: 'loan',
     });
+    await source('trustee-basics', ['loan', 'deed']);
+    await source('trustee-property', ['loan', 'normalized_address']);
+    await source('card', ['parcel', 'normalized_address']);
   }
 }
