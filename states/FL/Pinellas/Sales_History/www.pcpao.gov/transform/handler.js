@@ -11,7 +11,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const $ = load(html)
   const use = $('#property_use').text().trim()
   const units = $('#tlu').text().trim().replace(/,/g, '')
-  const year = $('#Yrb').text().trim()
+  const years = [...new Set($('#Yrb').text().split('|').map(value => value.trim()))]
   const built = Number($('#tbs').text().trim().replace(/,/g, '')) > 0
   const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use)
   const property = {
@@ -23,7 +23,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (/^0[1-8]\d{2}\b/.test(use)) property.property_usage_type = 'Residential'
   if (built) property.build_status = 'Improved'
   if (/^[1-9]\d*$/.test(units)) property.number_of_units = Number(units)
-  if (/^(18|19|20)\d{2}$/.test(year)) property.property_structure_built_year = Number(year)
+  if (years.length === 1 && /^(18|19|20)\d{2}$/.test(years[0])) property.property_structure_built_year = Number(years[0])
+  if (/^0310\b/.test(use) && Number(units) > 10) property.structure_form = 'MultiFamilyMoreThan10'
+  if (/^1000\s+Vacant Commercial Land/i.test(use)) {
+    property.property_usage_type = 'Commercial'
+    if ($('#tbs').text().trim() === '0') property.build_status = 'VacantLand'
+  }
+  const subdivision = property.property_legal_description_text?.match(/^(.+) BLK \w+, LOT \w+\b/i)
+  if (subdivision) property.subdivision = subdivision[1]
 
   await writeJson('source_http_request', request)
   async function writeEntity(type, name, entity) {
@@ -62,6 +69,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     unit_identifier: unit || null, route_number: null
   })
   await writeRelationship({
+    type: 'normalized_address_has_source_http_request', name: 'address_source',
+    from: 'normalized_address', to: 'source_http_request'
+  })
+  await writeRelationship({
     type: 'property_has_address', name: 'property_address', from: 'property', to: 'normalized_address'
   })
   const [range, township, section, , block, lot] = parcel_identifier.split(' ')
@@ -86,21 +97,33 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']
   const sales = []
-  for (const [date, amount] of rows('#tblSalesHistory')) {
+  const seen = new Set()
+  for (const row of rows('#tblSalesHistory')) {
+    const [date, amount] = row
+    const key = JSON.stringify(row)
+    if (seen.has(key)) continue
+    seen.add(key)
     const match = /^(\d{1,2})-([A-Za-z]{3})-(\d{4})$/.exec(date)
     const price = amount?.replace(/[$,]/g, '')
-    if (!match || !/^\d+(\.\d+)?$/.test(price)) continue
+    if (!match) continue
     const month = months.indexOf(match[2]) + 1
     if (!month) throw Error('Unexpected sale month')
     sales.push({
       ownership_transfer_date: [match[3], String(month).padStart(2, '0'), match[1].padStart(2, '0')].join('-'),
-      purchase_price_amount: Number(price)
+      ...(/^\d+(\.\d+)?$/.test(price) ? { purchase_price_amount: Number(price) } : {})
     })
   }
-  if (!sales.length) throw Error('No dated sales with a reported price')
+  if (!sales.some(sale => sale.purchase_price_amount != null)) throw Error('No dated sales with a reported price')
   // The standalone Sales History schema has a single property_has_sales_history link.
   sales.sort((a, b) => a.ownership_transfer_date < b.ownership_transfer_date ? 1 :
     a.ownership_transfer_date > b.ownership_transfer_date ? -1 : 0)
-  await writeEntity('sales_history', 'sales_history', sales[0])
+  const primary = sales.find(sale => sale.purchase_price_amount != null)
+  await writeEntity('sales_history', 'sales_history', primary)
+  for (const [index, sale] of sales.entries()) {
+    if (sale === primary) continue
+    const name = 'sales_history_' + (index + 1)
+    await writeJson(name, sale)
+    await writeRelationship({ type: 'sales_history_has_source_http_request', name: name + '_source', from: name, to: 'source_http_request' })
+  }
   await writeRelationship({ type: 'sales_history_has_file', name: 'sale_file', from: 'sales_history', to: 'file' })
 }

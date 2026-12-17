@@ -11,7 +11,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const $ = load(html)
   const use = $('#property_use').text().trim()
   const units = $('#tlu').text().trim().replace(/,/g, '')
-  const year = $('#Yrb').text().trim()
+  const years = [...new Set($('#Yrb').text().split('|').map(value => value.trim()))]
   const built = Number($('#tbs').text().trim().replace(/,/g, '')) > 0
   const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use)
   const property = {
@@ -23,7 +23,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (/^0[1-8]\d{2}\b/.test(use)) property.property_usage_type = 'Residential'
   if (built) property.build_status = 'Improved'
   if (/^[1-9]\d*$/.test(units)) property.number_of_units = Number(units)
-  if (/^(18|19|20)\d{2}$/.test(year)) property.property_structure_built_year = Number(year)
+  if (years.length === 1 && /^(18|19|20)\d{2}$/.test(years[0])) property.property_structure_built_year = Number(years[0])
+  if (/^0310\b/.test(use) && Number(units) > 10) property.structure_form = 'MultiFamilyMoreThan10'
+  if (/^1000\s+Vacant Commercial Land/i.test(use)) {
+    property.property_usage_type = 'Commercial'
+    if ($('#tbs').text().trim() === '0') property.build_status = 'VacantLand'
+  }
+  const subdivision = property.property_legal_description_text?.match(/^(.+) BLK \w+, LOT \w+\b/i)
+  if (subdivision) property.subdivision = subdivision[1]
 
   await writeJson('source_http_request', request)
   async function writeEntity(type, name, entity) {
@@ -62,6 +69,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     unit_identifier: unit || null, route_number: null
   })
   await writeRelationship({
+    type: 'normalized_address_has_source_http_request', name: 'address_source',
+    from: 'normalized_address', to: 'source_http_request'
+  })
+  await writeRelationship({
     type: 'property_has_address', name: 'property_address', from: 'property', to: 'normalized_address'
   })
   const [range, township, section, , block, lot] = parcel_identifier.split(' ')
@@ -92,6 +103,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     'property_market_value_amount', 'property_assessed_value_amount',
     'county_taxable_value_amount', 'school_taxable_value_amount', 'city_taxable_value_amount'
   ]
+  const rateYear = $('#tblTaxInformation th .tax_info_year').text().trim()
+  const millage = $('#mr').text().trim()
+  const landYear = $('#land_info_year').text().trim()
+  const land = rows('#tblLandInformation').map(row => row[row.length - 1]?.replace(/[$,]/g, ''))
   let count = 0
   for (const [year, amounts] of assessments) {
     if (!/^\d{4}$/.test(year)) continue
@@ -105,6 +120,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
     if (tax.county_taxable_value_amount == null) continue
     tax.property_taxable_value_amount = tax.county_taxable_value_amount
+    if (year === rateYear && /^\d+(?:\.\d+)?$/.test(millage)) tax.millage_rate = Number(millage)
+    if (year === landYear && land.length && land.every(value => /^\d+(?:\.\d+)?$/.test(value))) {
+      tax.property_land_amount = land.reduce((sum, value) => sum + Number(value), 0)
+    }
+    // A single exemption amount is meaningful only when all three bases agree.
+    if (tax.property_assessed_value_amount >= tax.county_taxable_value_amount &&
+        tax.city_taxable_value_amount === tax.county_taxable_value_amount &&
+        tax.school_taxable_value_amount === tax.county_taxable_value_amount) {
+      tax.property_exemption_amount = tax.property_assessed_value_amount - tax.county_taxable_value_amount
+    }
     await writeEntity('tax', 'tax_' + year, tax)
     await writeRelationship({
       type: 'tax_has_file', name: 'tax_file_' + year, from: 'tax_' + year, to: 'file'

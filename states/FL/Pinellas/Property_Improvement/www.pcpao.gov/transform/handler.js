@@ -11,7 +11,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const $ = load(html)
   const use = $('#property_use').text().trim()
   const units = $('#tlu').text().trim().replace(/,/g, '')
-  const year = $('#Yrb').text().trim()
+  const years = [...new Set($('#Yrb').text().split('|').map(value => value.trim()))]
   const built = Number($('#tbs').text().trim().replace(/,/g, '')) > 0
   const condo = /^04\d{2}\b/.test(use) && /condominium/i.test(use)
   const property = {
@@ -23,7 +23,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (/^0[1-8]\d{2}\b/.test(use)) property.property_usage_type = 'Residential'
   if (built) property.build_status = 'Improved'
   if (/^[1-9]\d*$/.test(units)) property.number_of_units = Number(units)
-  if (/^(18|19|20)\d{2}$/.test(year)) property.property_structure_built_year = Number(year)
+  if (years.length === 1 && /^(18|19|20)\d{2}$/.test(years[0])) property.property_structure_built_year = Number(years[0])
+  if (/^0310\b/.test(use) && Number(units) > 10) property.structure_form = 'MultiFamilyMoreThan10'
+  if (/^1000\s+Vacant Commercial Land/i.test(use)) {
+    property.property_usage_type = 'Commercial'
+    if ($('#tbs').text().trim() === '0') property.build_status = 'VacantLand'
+  }
+  const subdivision = property.property_legal_description_text?.match(/^(.+) BLK \w+, LOT \w+\b/i)
+  if (subdivision) property.subdivision = subdivision[1]
 
   await writeJson('source_http_request', request)
   async function writeEntity(type, name, entity) {
@@ -72,7 +79,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return result
   }
 
+  await writeRelationship({
+    type: 'normalized_address_has_source_http_request', name: 'address_source',
+    from: 'normalized_address', to: 'source_http_request'
+  })
+  await writeJson('parcel', { parcel_identifier })
+  await writeJson('file', {
+    name: 'Pinellas County Property Appraiser property details',
+    original_url: request.url + '?s=' + strap
+  })
+  for (const name of ['parcel', 'file']) {
+    await writeRelationship({ type: name + '_has_source_http_request', name: name + '_source', from: name, to: 'source_http_request' })
+  }
   const types = [
+    [/^FIRESPRINK/, 'FireProtectionSystem'], [/^BUILDING MOVE$/, 'StructureMove'],
+    [/^ASPHALT$/, 'SiteDevelopment'], [/^(?:NEW IMPROVEMENT|CARPORT|GAZEBO)$/, 'GeneralBuilding'],
+    [/^CANOPY$/, 'ShutterAwning'],
     [/ELECTRIC/, 'Electrical'], [/DOCK|SEAWALL/, 'DockAndShore'],
     [/WINDOW|DOOR/, 'ExteriorOpeningsAndFinishes'], [/ROOF/, 'Roofing'],
     [/HEAT|AIR CONDITION|HVAC|MECHANICAL/, 'MechanicalHVAC'], [/PLUMB/, 'Plumbing'],
@@ -86,12 +108,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const key = JSON.stringify([number, description, date])
     if (seen.has(key)) continue
     seen.add(key)
-    await writeEntity('property_improvement', 'property_improvement_' + seen.size, {
+    const name = 'property_improvement_' + seen.size
+    await writeEntity('property_improvement', name, {
+      improvement_action: description === 'NEW IMPROVEMENT' ? 'New' : description === 'DEMOLITION' ? 'Remove' : null,
       permit_number: number,
       permit_issue_date: [match[3], match[1].padStart(2, '0'), match[2].padStart(2, '0')].join('-'),
       improvement_type: types.find(([re]) => re.test(description.toUpperCase()))?.[1] ?? null,
       improvement_status: 'Permitted', completion_date: null, contractor_type: null
     })
+    if (seen.size === 1) await writeRelationship({ type: 'parcel_has_property_improvement', name: 'parcel_' + name, from: 'parcel', to: name })
+    await writeRelationship({ type: 'property_improvement_has_file', name: name + '_file', from: name, to: 'file' })
   }
   if (!seen.size) throw Error('No issued building permits found')
   // The schema permits a single address link. All issued permits share this property.

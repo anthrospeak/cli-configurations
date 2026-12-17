@@ -35,7 +35,70 @@ function recordedLoan(pages) {
       !/State of Florida,? \(herein Lender\)/i.test(front)) {
     throw Error('Expected stamped county mortgage with stated principal')
   }
-  return { instrument: stamp[1], amount: money(principal[1]), recorded: [stamp[4],stamp[2],stamp[3]].join('-') }
+  return { stamp: front.match(/BK:\s*(\d+)\s+PG:\s*(\d+)/i), instrument: stamp[1], amount: money(principal[1]), recorded: [stamp[4],stamp[2],stamp[3]].join('-') }
+}
+
+function noteDate(value) {
+  if (!value) return null
+  const date = value.replace(/^(\d+)(?:st|nd|rd|th)? day of (\w+), (\d{4})$/i, '$2 $1, $3')
+  const match = /^(\w+) (\d{1,2}), (\d{4})$/.exec(date)
+  if (!match) return null
+  const month = 'JAN FEB MAR APR MAY JUN JUL AUG SEP OCT NOV DEC'.split(' ').indexOf(match[1].slice(0,3).toUpperCase()) + 1
+  const iso = [match[3], String(month).padStart(2,'0'), match[2].padStart(2,'0')].join('-')
+  return month && Number.isFinite(Date.parse(iso)) && new Date(iso).toISOString().startsWith(iso) ? iso : null
+}
+
+// Restrict terms to the County's own note. Other exhibits discuss several different loans.
+function terms(pages, loan, stamp) {
+  const front = clean(pages.slice(0, 3).join(' '))
+  if (!stamp) {
+    const county = front.match(/Promissory Note dated (\w+ \d+, \d{4}), made by Borrower to the County .{0,10}County Note/i)
+    if (county) loan.note_date = noteDate(county[1])
+    if (county || /which Junior Loan is evidenced by a certain note .{0,75}made by Borrower to Junior Lender/i.test(front)) {
+      loan.note_amount = loan.loan_amount
+    }
+    loan.property_address_as_written = clean(pages.join(' ')).match(/Property Address:\s*(\d+ .{1,135}?, Florida \d{5})\b/i)?.[1] || null
+    return front.match(/(?:acknowledged by |[A-Z]\. )([\w &.'-]{2,75}, LLC), a Florida limited liability company \([“"]Borrower[”"]\)/i)?.[1]
+  }
+  const borrower = front.match(/Mortgage is made as of the (.{1,38}?\d{4}), between (.{1,85}?, (?:LLLP|LLC|Ltd\.?))(?=,? (?:whose|a ))/i)
+  const written = front.match(/which has (?:an|the following) address of (\d+ .{1,115}?, FL \d{5})\b/i)
+  if (written) loan.property_address_as_written = written[1].replace(/(\d)["”](?= (?:St\.?|Street) )/i, '$1th')
+  if (/Promissory Note of even date \(herein Note\)/i.test(front)) {
+    loan.note_date = noteDate(borrower?.[1])
+    loan.note_amount = loan.loan_amount
+  }
+  const text = clean(pages.join(' '))
+  const header = text.match(/Closing Date: (.{1,40}?\d{4})\.? [({]?\$([\d,]+\.\d{2})\)? 1\. Intent\. .{0,15}Promissory Note/i)
+  if (header && loan.note_date && money(header[2]) === loan.loan_amount && noteDate(header[1]) === loan.note_date) {
+    const note = text.slice(header.index, header.index + 9500)
+    loan.loan_closing_date = loan.note_date
+    const due = note.match(/Note is due and payable,? on or before (\w+ \d+, \d{4})/i)
+    const term = note.match(/forgiven.{0,72}?\((\d+)\) years from the date of this Note/i)
+    const deferral = note.match(/deferred for \w+ \((\d+)\) years from the date of this Agreement/i)
+    const repayment = note.match(/loan amount of \$([\d,]+\.\d{2}) with an interest thereon of ([\d.]+)% per annum for a period of (\d+) years/i)
+    const fixed = note.match(/Interest on outstanding principal will accrue at the fixed rate of ([\d.]+)%/i)
+    if (fixed) {
+      loan.interest_rate_type = 'Fixed'
+      loan.note_rate_percent = Number(fixed[1])
+    }
+    if (term) {
+      loan.loan_term_months = Number(term[1]) * 12
+      // A discretionary forgiveness date is not necessarily a contractual maturity.
+      if (/deferred until maturity which is \w+ \(\d+\) years from the date of this Mortgage/i.test(front)) {
+        loan.end_date = (Number(loan.note_date.slice(0,4)) + Number(term[1])) + loan.note_date.slice(4)
+      }
+    }
+    if (repayment && money(repayment[1]) === loan.loan_amount && deferral) {
+      loan.note_rate_percent = Number(repayment[2])
+      loan.interest_rate_type = 'Fixed'
+      loan.loan_term_months = (Number(deferral[1]) + Number(repayment[3])) * 12
+    }
+    if (due) loan.end_date = noteDate(due[1])
+    if (/prepay (?:this Note at any time without penalty|at any ?time, all or any part of the principal amount of the Note without payment of penalties)/i.test(note)) {
+      loan.prepayment_penalty_indicator = false
+    }
+  }
+  return borrower?.[2]
 }
 
 function situs($) {
@@ -105,7 +168,7 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   const address = situs(detail)
   const legal = detail('#legal_full_desc').attr('value') || detail('#legal_desc').attr('value') || ''
   const pages = ocr(readCaptureBytes('mortgage'), { pages: 32 })
-  const { instrument, amount, recorded } = recordedLoan(pages)
+  const { instrument, amount, recorded, stamp } = recordedLoan(pages)
   if (!(amount > 0) || !collateral(clean(pages.join(' ')).toUpperCase(), strap, clean(legal).toUpperCase(), address)) {
     throw Error('Cannot verify loan amount and parcel against the exhibit')
   }
@@ -120,6 +183,8 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
     planned_unit_development_rider_indicator: null, prepayment_penalty_indicator: null,
     property_address_as_written: null, trustee_name: null
   }
+  const borrower = terms(pages, loan, stamp)
+  if (borrower) loan.borrower_count = 1
   await writeJson('loan', loan)
   await writeJson('normalized_address', address)
   async function link(type, from, to) {
@@ -133,5 +198,18 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
     if (name === 'property-detail') await link('normalized_address_has_source_http_request', 'normalized_address', stem)
     const document = input.capture_documents?.[name]
     if (document) await link('source_http_request_has_source_document', stem, document)
+  }
+  const deed = { deed_type: 'Mortgage', instrument_number: instrument }
+  if (stamp) Object.assign(deed, { book: stamp[1], page: stamp[2] })
+  await writeJson('deed', deed)
+  await link('loan_has_deed', 'loan', 'deed')
+  await link('deed_has_source_http_request', 'deed', 'source_http_request_mortgage')
+  await writeJson('parcel', { parcel_identifier: strap.replace(/^(.{2})(.{2})(.{2})(.{5})(.{3})(.{4})$/, '$1 $2 $3 $4 $5 $6') })
+  await link('parcel_has_loan', 'parcel', 'loan')
+  await link('parcel_has_source_http_request', 'parcel', 'source_http_request_property_detail')
+  if (borrower) {
+    await writeJson('company', { name: borrower, sunbiz_document_number: null })
+    await link('company_has_loan', 'company', 'loan')
+    await link('company_has_source_http_request', 'company', 'source_http_request_mortgage')
   }
 }
