@@ -4,7 +4,9 @@ function cardId($) {
   const parts = $('h1')
     .first()
     .text()
-    .match(/Property Record\s*-\s*(\d{2})-(\d{2})-(\d{2})-([A-Z0-9]{4})-([A-Z0-9]{2})-([A-Z0-9]{3})\b/i);
+    .match(
+      /Property Record\s*-\s*(\d{2})-(\d{2})-(\d{2})-([A-Z0-9]{4})-([A-Z0-9]{2})-([A-Z0-9]{3})\b/i,
+    );
   if (!parts) throw Error('Missing OCPA property record heading');
   return parts[3] + parts[2] + parts[1] + parts.slice(4).join('');
 }
@@ -26,7 +28,8 @@ function address(line, city, zip = null, plus = null) {
     'Blvd Pike Ldg Cv Hwy Ave Row Cir Trl Way Aly Pkwy Dr Pt Lndg Rd Ter Bnd Plz St Ln Trce Gln Pl Path Run Xing Pass Mnr Sq Ct Loop Walk Grv'.split(
       ' ',
     );
-  const suffix = parts.length > 1 && suffixes.find((s) => s.toUpperCase() === parts[parts.length - 1]);
+  const suffix =
+    parts.length > 1 && suffixes.find((s) => s.toUpperCase() === parts[parts.length - 1]);
   if (suffix) parts.pop();
   if (!parts.length || !city) throw Error('Incomplete situs address');
   return {
@@ -106,12 +109,39 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_usage_type = 'Residential';
   if (/commercial/i.test(use)) property.property_usage_type = 'Commercial';
   if (/industrial/i.test(use)) property.property_usage_type = 'Industrial';
-  const years = $('td.HeaderColumn').filter((_, el) => $(el).text().trim() === 'Actual Year Built');
-  const year = years.first().next().text().trim();
-  if (years.length === 1 && /^\d{4}$/.test(year) && +year)
-    property.property_structure_built_year = +year;
 
-  const link = (type, from, to, index = '') => writeRelationship({ type, name: type + index, from, to });
+  if (/\bhotel\b/i.test(use)) property.property_usage_type = 'Hotel';
+  if (/\bgolf course\b/i.test(use)) property.property_usage_type = 'GolfCourse';
+  const plat = legal?.match(/^(.+?)\s+\d+\/\d+\s+(?:LOT|PARCEL)\s+[A-Z0-9-]+$/i);
+  if (plat) property.subdivision = plat[1];
+  const years = $('td.HeaderColumn')
+    .filter((_, el) => $(el).text().trim() === 'Actual Year Built')
+    .toArray()
+    .map((el) => $(el).next().text().trim());
+  if (years.length && years.every((y) => y === years[0] && /^[1-2]\d{3}$/.test(y)))
+    property.property_structure_built_year = Number(years[0]);
+  if (years.some((y) => /^[1-2]\d{3}$/.test(y))) property.build_status = 'Improved';
+  // Only count units on the matching rental/hotel row. Other rows can be tower sites or land areas.
+  if (/multi.fam|\bhotel\b/i.test(use)) {
+    const unitRows = $('#LandGrid tr.DataRow, #LandGrid tr.alt')
+      .toArray()
+      .map((row) => $(row).find('td'))
+      .filter((c) => c.eq(0).text().trim() === use);
+    const units =
+      unitRows.length === 1 &&
+      unitRows[0]
+        .eq(2)
+        .text()
+        .trim()
+        .match(/^([\d,]+) Units$/i);
+    if (units && Number(units[1].replace(/,/g, '')) > 0) {
+      property.number_of_units = Number(units[1].replace(/,/g, ''));
+      if (/multi.fam/i.test(use) && property.number_of_units > 10)
+        property.structure_form = 'MultiFamilyMoreThan10';
+    }
+  }
+  const link = (type, from, to, index = '') =>
+    writeRelationship({ type, name: type + index, from, to });
   await writeJson('property', property);
   await writeJson('normalized_address', situs);
   await writeJson('location', {
@@ -133,21 +163,48 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const rows = $('#SalesGrid tr.DataRow, #SalesGrid tr.alt');
   if (i >= rows.length) throw Error('No OCPA sales history for this parcel');
 
-  const cells = rows.eq(i).find('td');
-  const date = cells
-    .eq(0)
-    .text()
-    .trim()
-    .match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-  if (!date) throw Error('Unsupported OCPA sale date');
-  const sale = {
-    ownership_transfer_date: [date[3], date[1].padStart(2, '0'), date[2].padStart(2, '0')].join('-'),
-  };
-  const amount = money(cells.eq(1).text());
-  if (amount != null) sale.purchase_price_amount = amount;
-  const name = 'sales_history_' + i;
-  await writeJson(name, sale);
-  await link('sales_history_has_source_http_request', name, 'source_http_request', '_' + i);
-  await link('property_has_sales_history', 'property', name, '_' + i);
-  await link('sales_history_has_file', name, 'file');
+  // The selected transfer owns the two singleton relationships, even when it is not the latest.
+  const order = [
+    i,
+    ...rows
+      .toArray()
+      .map((_, index) => index)
+      .filter((index) => index !== i),
+  ];
+
+  const seen = new Set();
+  for (const index of order) {
+    const cells = rows.eq(index).find('td');
+    const date = cells
+      .eq(0)
+      .text()
+      .trim()
+      .match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (!date) {
+      if (index === i) throw Error('Unsupported OCPA sale date');
+      continue;
+    }
+    const transfer = [date[3], date[1].padStart(2, '0'), date[2].padStart(2, '0')].join('-');
+    const amount = money(cells.eq(1).text());
+    const instrument = cells.eq(2).text().trim();
+    const reference = cells.eq(3).text().trim();
+    const kind = cells
+      .eq(4)
+      .text()
+      .trim()
+      .replace(/\s*-\s*Multiple Parcels$/i, '');
+    const key = JSON.stringify([transfer, amount, instrument, reference, kind]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const sale = { ownership_transfer_date: transfer };
+    if (amount != null) sale.purchase_price_amount = amount;
+    const name = 'sales_history_' + index;
+    await writeJson(name, sale);
+    await link('sales_history_has_source_http_request', name, 'source_http_request', '_' + index);
+
+    if (index === i) {
+      await link('property_has_sales_history', 'property', name, '_' + index);
+      await link('sales_history_has_file', name, 'file');
+    }
+  }
 }

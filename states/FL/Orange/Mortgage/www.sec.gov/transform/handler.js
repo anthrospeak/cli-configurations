@@ -89,7 +89,16 @@ function financing(text, instrument, situs, legal) {
     const lender = text.match(
       /Existing Lender\s*["”] means, collectively, (.{3,300}?), and their respective successors/i,
     );
-    return { loan_amount: Number(existing[1].replace(/,/g, '')), lender_name: lender?.[1] || null };
+
+    // The agreement identifies the mortgagor as Seller. It does not reproduce the original note.
+    const seller = text.match(
+      /by and between (.{2,130}? LLC), a \w+ limited liability company \([“"]\s*Seller\s*[”"]\)/i,
+    );
+    return {
+      loan_amount: Number(existing[1].replace(/,/g, '')),
+      lender_name: lender?.[1] || null,
+      mortgagor: /made by Seller in favor of/i.test(existing[0]) ? seller?.[1] : null,
+    };
   }
 
   // In a restatement, recital B identifies the original mortgage. Subsequent
@@ -115,9 +124,15 @@ function financing(text, instrument, situs, legal) {
     ![land[1], land[2]].includes(card[4])
   )
     throw Error('OCPA legal description does not match the fee estate');
+
+  const borrower = note[0].match(
+    /Original Note\s*[”"]\) made by (.{2,130}?), a \w+ limited liability company \([“"]\s*Original Borrower\s*[”"]\)/i,
+  );
   const principal = Number(note[2].replace(/,/g, ''));
   return {
     loan_amount: principal,
+    mortgagor: borrower?.[1],
+    borrower_count: borrower ? 1 : null,
     note_amount: principal,
     lender_name: note[3],
     note_date: new Date(note[1] + ' UTC').toISOString().slice(0, 10),
@@ -169,7 +184,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const recorded = load(await readCapture(exhibit.name))('body')
     .text()
     .replace(/\s+/g, ' ');
-  const facts = financing(recorded, instrument, situs, legal);
+  const { mortgagor, ...facts } = financing(recorded, instrument, situs, legal);
   await writeJson('loan', {
     loan_identifier: '12095:' + instrument,
     borrower_count: null,
@@ -195,6 +210,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
     ...facts,
   });
+  await writeJson('deed', { deed_type: 'Mortgage', instrument_number: instrument });
+  await link('loan_has_deed', 'loan', 'deed');
+  await link('deed_has_source_http_request', 'deed', 'source_http_request_exhibit');
+  if (mortgagor) {
+    await writeJson('company', { name: mortgagor, sunbiz_document_number: null });
+    await link('company_has_loan', 'company', 'loan');
+    await link('company_has_source_http_request', 'company', 'source_http_request_exhibit');
+  }
   await writeJson('parcel', { parcel_identifier: id });
   await writeJson('normalized_address', situs);
   await link('loan_has_source_http_request', 'loan', 'source_http_request_exhibit');
