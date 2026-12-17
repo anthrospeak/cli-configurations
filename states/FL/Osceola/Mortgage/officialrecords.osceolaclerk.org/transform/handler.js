@@ -767,7 +767,6 @@ function toLoan(record2, fips) {
     note_amount: record2.note_amount ?? null,
     note_date: dates.note,
     note_rate_percent: null,
-    // a recorded instrument does not state the note rate
     occupancy: record2.occupancy ?? null,
     planned_unit_development_rider_indicator: record2.pud_rider ?? null,
     prepayment_penalty_indicator: record2.prepayment_penalty_indicator ?? null,
@@ -1196,7 +1195,9 @@ function textsOf(pages) {
   }
   return texts;
 }
-var pagesToRead = 4;
+// Keep identity extraction on the original opening pages. Read through the
+// signature and rider pages for clauses that can amend standard covenants.
+var pagesToRead = 32;
 function record(pages, recordDate) {
   const cover = pages.length > 1 && isCoverSheet(pages[0].vision ?? pages[0].livetext ?? '');
   const start = cover ? 1 : 0;
@@ -1225,9 +1226,50 @@ function collateral(pages) {
   return null;
 }
 
+// Some commercial forms define the secured note after the collateral clauses.
+// Limit rate matching to the initial rate, excluding margins, adjustments and caps.
+function securedNote(pages, loan) {
+  for (const text of Object.values(textsOf(pages))) {
+    const flat = text.replace(/=== PAGE \d+ ===/g, ' ').replace(/\s+/g, ' ');
+    const note = /The Secured Note payable by Borrower to the order of Lender\b/i.exec(flat);
+    if (!note) continue;
+    const clause = flat.slice(note.index, note.index + 1400);
+    const maturity = new RegExp(String.raw`\bwhich matures on\s+` + DATE, 'i').exec(clause);
+    const date = maturity && parseDate(maturity[1]);
+    if (date && date > loan.recording_date && !loan.end_date) {
+      loan.end_date = date;
+      loan.loan_term_months = termFromDates(loan.note_date, date);
+    }
+    if (/\bVariable Interest Rate\b/i.test(clause)) {
+      loan.interest_rate_type = 'Adjustable';
+      const rate = /\((\d{1,2}(?:\.\d{1,3})?)\s*%\)\s*\(["“]?Initial Interest Rate\b/i.exec(clause);
+      if (rate) loan.note_rate_percent = Number(rate[1]);
+    }
+  }
+}
+
+// The appraiser and Clerk index surname first. Avoid splitting unmarked
+// compound surnames, trusts, or joint names into speculative individuals.
+function indexedParty(value) {
+  const name = value.trim().replace(/\s+/g, ' ')
+  if (/\b(?:LLC|INC|CORPORATION|CORP|LTD|LLP|LP|BANK|ASSOCIATION)\.?$/i.test(name)) {
+    return ['company', { name, sunbiz_document_number: null }]
+  }
+  if (/\b(?:TRUST|TRUSTEE|ESTATE|ET AL|AND|COMPANY|PARTNERS|HOLDINGS|INVESTMENTS)\b/i.test(name)) return null
+  const parts = name.toUpperCase().split(' ')
+  const suffix = { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[parts.at(-1)]
+  if (suffix) parts.pop()
+  if (parts.length < 2 || parts.length > 3 || !parts.every(p => /^[A-Z]+$/.test(p))) return null
+  const [last, first, middle] = parts.map(p => p[0] + p.slice(1).toLowerCase())
+  return ['person', {
+    first_name: first, last_name: last, middle_name: middle || null, suffix_name: suffix || null,
+    prefix_name: null, birth_date: null, veteran_status: null, us_citizenship_status: null,
+  }]
+}
+
 // Osceola Clerk document and image captures.
 var config = { timeoutMs: 3e5 };
-async function handler({ readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
+async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
   const doc = JSON.parse(await readCapture('index-record'));
   const instrumentNumber = String(doc.file_num ?? '').trim();
   const recordDate = String(doc.rec_date).slice(0, 10);
@@ -1240,15 +1282,64 @@ async function handler({ readCapture, readCaptureBytes, ocr, writeJson, writeRel
     throw Error('Invalid Osceola mortgage index record');
   const pages = ocr(readCaptureBytes('document'), { engines: true, pages: pagesToRead });
   const texts = pages.map((p) => (p.tesseract ? { vision: p.tesseract } : p));
-  const { fields } = record(texts, recordDate);
-  const secured = collateral(texts);
+  const { fields } = record(texts.slice(0, 4), recordDate);
+  const secured = collateral(texts.slice(0, 4));
   if (secured) Object.assign(fields, secured);
   if (!fields.property_address) throw Error('Mortgage has no readable property address');
   const address = toAddress(fields.property_address, { state: 'FL', county: 'Osceola' });
   if (!address.street_name || !address.street_number || address.state_code !== 'FL')
     throw Error('Review the property address in this instrument');
   const loan = toLoan({ ...fields, instrumentNumber, recordDate }, '12097');
+  securedNote(texts.slice(0, 6), loan);
+  const full = Object.values(textsOf(texts)).join(' ').replace(/\s+/g, ' ');
+  const riders = Object.values(textsOf(texts.slice(4))).join(' ').replace(/\s+/g, ' ');
+  if (/\bthis (?:planned unit development|PUD) rider\b/i.test(riders)) {
+    loan.planned_unit_development_rider_indicator = true;
+  }
+  if (/\bthis condominium rider\b/i.test(riders)) loan.condominium_rider_indicator = true;
+  if (/\bthis adjustable rate rider\b/i.test(riders)) loan.interest_rate_type = 'Adjustable';
+  const waived = /(?:occupancy|section 6|paragraph 6).{0,100}(?:deleted|replaced|waived)/i.test(riders);
+  if (/\bthis second home rider\b/i.test(riders)) loan.occupancy = 'SecondHome';
+  else if (waived && /\bthis (?:1-4 family|investment property) rider\b/i.test(riders)) {
+    loan.occupancy = 'Investment';
+  } else if (!waived && Number(doc.doc_pages) === texts.length &&
+      /\bBorrower (?:must|shall) occupy.{0,80}property as borrower['’]?s principal residence/i.test(full)) {
+    loan.occupancy ??= 'PrimaryResidence';
+  }
+  // Exclude the nominee. A sole indexed mortgagee must also be named in
+  // the instrument as mortgagee before using it as the missing lender.
+  const mortgagees = doc.indir_label === 'MORTGAGEE' && Array.isArray(doc.reverse_parties)
+    ? doc.reverse_parties.map((v) => v.trim()).filter((v) => v && !/^(?:MERS\b|MORTGAGE ELECTRONIC REGISTRATION SYSTEMS\b)/i.test(v))
+    : [];
+  if (!loan.lender_name && mortgagees.length === 1) {
+    const key = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const lender = key(mortgagees[0]);
+    if (lender && Object.values(textsOf(texts)).some((s) => key(s).includes(lender + 'ASMORTGAGEE'))) {
+      loan.lender_name = mortgagees[0];
+    }
+  }
   await writeJson('loan', loan);
+  const deed = { deed_type: 'Mortgage', instrument_number: instrumentNumber };
+  for (const field of ['book', 'page']) {
+    const value = String(doc[field] ?? '').trim();
+    if (/^\d+$/.test(value) && Number(value) > 0) deed[field] = value;
+  }
+  await writeJson('deed', deed);
+  await writeRelationship({ type: 'loan_has_deed', name: 'rel_deed', from: 'loan', to: 'deed' });
+  const parties = doc.direct_label === 'MORTGAGOR' && Array.isArray(doc.direct_parties)
+    ? doc.direct_parties.map(indexedParty).filter(Boolean)
+    : [];
+  const mortgagorCount = parties.length;
+  if (loan.lender_name && /\b(?:LLC|INC|CORPORATION|CORP|LTD|BANK|ASSOCIATION|CREDIT UNION)\.?$/i.test(loan.lender_name)) {
+    parties.push(['company', { name: loan.lender_name, sunbiz_document_number: null }]);
+  }
+  const entities = [];
+  for (const [index, [type, data]] of parties.entries()) {
+    const from = type + '_' + (index + 1);
+    await writeJson(from, data);
+    await writeRelationship({ type: type + '_has_loan', name: 'rel_' + from, from, to: 'loan' });
+    entities.push({ type, from, indexed: index < mortgagorCount });
+  }
   await writeJson('normalized_address', address);
   await writeRelationship({
     type: 'loan_has_address',
@@ -1267,6 +1358,26 @@ async function handler({ readCapture, readCaptureBytes, ocr, writeJson, writeRel
       from: 'parcel',
       to: 'loan',
     });
+  }
+  for (const capture of input.captures.captures) {
+    if (!['index-record', 'document'].includes(capture.name)) continue;
+    const index = capture.name === 'index-record';
+    const to = index ? 'source_http_request_index' : 'source_http_request_pdf';
+    await writeJson(to, capture.request);
+    const refs = index ? [['deed', 'deed']] : [['normalized_address', 'normalized_address']];
+    for (const party of entities) {
+      if (party.indexed === index) refs.push([party.type, party.from]);
+    }
+    if (!index && /^\d{6}[A-Z0-9]{12}$/.test(strap)) refs.push(['parcel', 'parcel']);
+    for (const [type, from] of [['loan', 'loan'], ...refs]) {
+      await writeRelationship({ type: type + '_has_source_http_request', name: 'rel_' + from + '_' + to, from, to });
+    }
+    if (input.capture_documents) {
+      await writeRelationship({
+        type: 'source_http_request_has_source_document', name: 'rel_document_' + to,
+        from: to, to: input.capture_documents[capture.name],
+      });
+    }
   }
 }
 export { config, handler };

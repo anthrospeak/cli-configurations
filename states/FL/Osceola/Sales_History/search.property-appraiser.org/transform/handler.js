@@ -51,6 +51,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', {
     parcel_identifier: id,
     property_type: propertyType(row),
+    ...(propertyType(row) === 'VacantLand' && row.numofbuildings === 0 ? { build_status: 'VacantLand' } : {}),
     property_legal_description_text: row.Legals?.trim() || null,
     subdivision: row.subName?.trim() || null,
     property_structure_built_year: row.ayb || null,
@@ -60,6 +61,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('normalized_address', address(row))
   await writeJson('location', {
     latitude: row.lat || null, longitude: row.lon || null, block: null,
+    lot: /\bLOT\s+([A-Z0-9-]+)\s*$/i.exec(row.Legals || '')?.[1] || null,
     section: id.slice(0, 2), township: id.slice(2, 4), range: id.slice(4, 6),
   })
   await writeRelationship({ type: 'property_has_address', name: 'rel_address', from: 'property', to: 'normalized_address' })
@@ -100,15 +102,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeRelationship({
     type: 'file_has_source_http_request', name: 'rel_file_source', from: 'file', to: 'source_http_request_history',
   })
-  // A parcel-only fetch retains every sale in the embedded response and maps the latest.
-  const latest = history.sort((a, b) => b.dos.localeCompare(a.dos) || b.sale_id - a.sale_id)[0]
-  await writeJson('sales_history', mapRecord(latest))
+  // The group allows one property and file link. All transfers retain their source.
+  const seen = new Set()
+  for (const record of history.sort((a, b) => b.dos.localeCompare(a.dos) || b.sale_id - a.sale_id)) {
+    const sale = mapRecord(record)
+    const key = JSON.stringify([record.sale_id, record.or_bk, record.or_pg, sale])
+    if (seen.has(key)) continue
+    const name = seen.size ? 'sales_history_' + (seen.size + 1) : 'sales_history'
+    seen.add(key)
+    await writeJson(name, sale)
+    await writeRelationship({
+      type: 'sales_history_has_source_http_request', name: 'rel_source_' + name,
+      from: name, to: 'source_http_request_history',
+    })
+  }
   await writeRelationship({ type: 'property_has_sales_history', name: 'rel_sale', from: 'property', to: 'sales_history' })
   await writeRelationship({ type: 'sales_history_has_file', name: 'rel_sale_file', from: 'sales_history', to: 'file' })
-  await writeRelationship({
-    type: 'sales_history_has_source_http_request', name: 'rel_sale_source',
-    from: 'sales_history', to: 'source_http_request_history',
-  })
 }
 
 function mapRecord(record) {

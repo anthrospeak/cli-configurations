@@ -40,6 +40,25 @@ function propertyType(row) {
   return row.numofbuildings > 0 ? 'Building' : 'LandParcel'
 }
 
+// The appraiser and Clerk index surname first. Avoid splitting unmarked
+// compound surnames, trusts, or joint names into speculative individuals.
+function indexedParty(value) {
+  const name = value.trim().replace(/\s+/g, ' ')
+  if (/\b(?:LLC|INC|CORPORATION|CORP|LTD|LLP|LP|BANK|ASSOCIATION)\.?$/i.test(name)) {
+    return ['company', { name, sunbiz_document_number: null }]
+  }
+  if (/\b(?:TRUST|TRUSTEE|ESTATE|ET AL|AND|COMPANY|PARTNERS|HOLDINGS|INVESTMENTS)\b/i.test(name)) return null
+  const parts = name.toUpperCase().split(' ')
+  const suffix = { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[parts.at(-1)]
+  if (suffix) parts.pop()
+  if (parts.length < 2 || parts.length > 3 || !parts.every(p => /^[A-Z]+$/.test(p))) return null
+  const [last, first, middle] = parts.map(p => p[0] + p.slice(1).toLowerCase())
+  return ['person', {
+    first_name: first, last_name: last, middle_name: middle || null, suffix_name: suffix || null,
+    prefix_name: null, birth_date: null, veteran_status: null, us_citizenship_status: null,
+  }]
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const [row] = JSON.parse(await readCapture('parcel')).value
   const id = row.strap.trim()
@@ -52,6 +71,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', {
     parcel_identifier: id,
     property_type: propertyType(row),
+    ...(propertyType(row) === 'VacantLand' && row.numofbuildings === 0 ? { build_status: 'VacantLand' } : {}),
     property_legal_description_text: row.Legals?.trim() || null,
     subdivision: row.subName?.trim() || null,
     property_structure_built_year: row.ayb || null,
@@ -62,6 +82,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('normalized_address', address(row))
   await writeJson('location', {
     latitude: row.lat || null, longitude: row.lon || null, block: null,
+    lot: /\bLOT\s+([A-Z0-9-]+)\s*$/i.exec(row.Legals || '')?.[1] || null,
     section: id.slice(0, 2), township: id.slice(2, 4), range: id.slice(4, 6),
   })
   await writeRelationship({ type: 'property_has_address', name: 'rel_address', from: 'property', to: 'normalized_address' })
@@ -71,6 +92,91 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       type: from + '_has_source_http_request', name: 'rel_source_' + from,
       from, to: 'source_http_request',
     })
+  }
+  async function attach(name, data, type = name) {
+    await writeJson(name, data)
+    await writeRelationship({ type: 'property_has_' + type, name: 'rel_' + name, from: 'property', to: name })
+    await writeRelationship({
+      type: type + '_has_source_http_request', name: 'rel_source_' + name, from: name, to: 'source_http_request',
+    })
+  }
+  if (Number.isFinite(row.totalAcres) && row.totalAcres > 0) {
+    await attach('lot', {
+      lot_size_acre: row.totalAcres,
+      lot_type: row.totalAcres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
+      lot_area_sqft: null, lot_length_feet: null, lot_width_feet: null, landscaping_features: null,
+      view: null, fencing_type: null, fence_height: null, fence_length: null, driveway_material: null,
+      driveway_condition: null, lot_condition_issues: null,
+    })
+  }
+  if (Number.isInteger(row.numofbuildings) && row.numofbuildings >= 0) {
+    await attach('structure', {
+      number_of_buildings: row.numofbuildings,
+      architectural_style_type: null, attachment_type: null, exterior_wall_material_primary: null,
+      exterior_wall_material_secondary: null, exterior_wall_condition: null,
+      exterior_wall_insulation_type: null, flooring_material_primary: null,
+      flooring_material_secondary: null, subfloor_material: null, flooring_condition: null,
+      interior_wall_structure_material: null, interior_wall_surface_material_primary: null,
+      interior_wall_surface_material_secondary: null, interior_wall_finish_primary: null,
+      interior_wall_finish_secondary: null, interior_wall_condition: null,
+      roof_covering_material: null, roof_underlayment_type: null, roof_structure_material: null,
+      roof_design_type: null, roof_condition: null, roof_age_years: null, gutters_material: null,
+      gutters_condition: null, roof_material_type: null, foundation_type: null,
+      foundation_material: null, foundation_waterproofing: null, foundation_condition: null,
+      ceiling_structure_material: null, ceiling_surface_material: null, ceiling_insulation_type: null,
+      ceiling_height_average: null, ceiling_condition: null, exterior_door_material: null,
+      interior_door_material: null, window_frame_material: null, window_glazing_type: null,
+      window_operation_type: null, window_screen_material: null, primary_framing_material: null,
+      secondary_framing_material: null, structural_damage_indicators: null,
+    })
+  }
+  // ParcelMarket's current roll can be newer than the certified PropertyValues history.
+  if (Number.isInteger(row.taxyear) && Number.isFinite(row.currTaxable)) {
+    await attach('tax', {
+      tax_year: row.taxyear, property_taxable_value_amount: row.currTaxable,
+      property_building_amount: row.tot_bld_val ?? null, property_land_amount: row.tot_lnd_val ?? null,
+      ...(Number.isFinite(row.currassessedvalue) ? { property_assessed_value_amount: row.currassessedvalue } : {}),
+      ...(Number.isFinite(row.currJustValue) ? { property_market_value_amount: row.currJustValue } : {}),
+      monthly_tax_amount: null, period_start_date: null, period_end_date: null,
+    })
+  }
+  if (Number.isInteger(row.taxyear) && row.taxyear > 1 &&
+      [row.prevAssessed, row.prevJust, row.prevTaxable].every(Number.isFinite)) {
+    await attach('tax_previous', {
+      tax_year: row.taxyear - 1, property_taxable_value_amount: row.prevTaxable,
+      property_assessed_value_amount: row.prevAssessed, property_market_value_amount: row.prevJust,
+      property_building_amount: null, monthly_tax_amount: null, period_start_date: null, period_end_date: null,
+    }, 'tax')
+  }
+  const date = row.dos?.slice(0, 10)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(row.price)) {
+    await attach('sales_history', { ownership_transfer_date: date, purchase_price_amount: row.price })
+  }
+  const owners = [...new Set((row.Owners || '').split(';').map(name => name.trim()))].map(indexedParty).filter(Boolean)
+  let mailing = null
+  if (owners.length && row.MailAddr_1 && !row.MailAddr_2 && !row.MailAddr_3 && row.mailState === 'FL') {
+    const mail = address({ SitusStreet: row.MailAddr_1, situsCity: row.mailCity, situsZip: row.mailZip })
+    if (mail.street_number && mail.street_name && mail.city_name && mail.postal_code) {
+      if (JSON.stringify(mail) === JSON.stringify(address(row))) mailing = 'normalized_address'
+      else {
+        // A mailing address can be outside Osceola even when the situs is local.
+        delete mail.county_name
+        mailing = 'normalized_address_mail'
+        await writeJson(mailing, mail)
+        await writeRelationship({
+          type: 'normalized_address_has_source_http_request', name: 'rel_source_mail', from: mailing, to: 'source_http_request',
+        })
+      }
+    }
+  }
+  for (const [index, [type, data]] of owners.entries()) {
+    const from = type + '_' + (index + 1)
+    await writeJson(from, data)
+    await writeRelationship({ type: type + '_has_property', name: 'rel_' + from, from, to: 'property' })
+    await writeRelationship({
+      type: type + '_has_source_http_request', name: 'rel_source_' + from, from, to: 'source_http_request',
+    })
+    if (mailing) await writeRelationship({ type: type + '_has_mailing_address', name: 'rel_mail_' + from, from, to: mailing })
   }
   if (input.capture_documents) {
     await writeRelationship({

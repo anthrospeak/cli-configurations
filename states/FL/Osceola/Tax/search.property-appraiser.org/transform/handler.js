@@ -51,6 +51,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', {
     parcel_identifier: id,
     property_type: propertyType(row),
+    ...(propertyType(row) === 'VacantLand' && row.numofbuildings === 0 ? { build_status: 'VacantLand' } : {}),
     property_legal_description_text: row.Legals?.trim() || null,
     subdivision: row.subName?.trim() || null,
     property_structure_built_year: row.ayb || null,
@@ -60,6 +61,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('normalized_address', address(row))
   await writeJson('location', {
     latitude: row.lat || null, longitude: row.lon || null, block: null,
+    lot: /\bLOT\s+([A-Z0-9-]+)\s*$/i.exec(row.Legals || '')?.[1] || null,
     section: id.slice(0, 2), township: id.slice(2, 4), range: id.slice(4, 6),
   })
   await writeRelationship({ type: 'property_has_address', name: 'rel_address', from: 'property', to: 'normalized_address' })
@@ -98,6 +100,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeRelationship({
     type: 'file_has_source_http_request', name: 'rel_file_source', from: 'file', to: 'source_http_request_history',
   })
+  // The working roll can already have advanced past the last certified year.
+  // Give it the parcel request as provenance and never replace a history row.
+  if (Number.isInteger(row.taxyear) && Number.isFinite(row.currTaxable)
+      && !history.some(record => record.tax_yr === row.taxyear)) {
+    await writeJson('tax_current', mapRecord({
+      tax_yr: row.taxyear, tax_val: row.currTaxable, asd_val: row.currassessedvalue,
+      jst_val: row.currJustValue, tot_bld_val: row.tot_bld_val, tot_lnd_val: row.tot_lnd_val,
+    }))
+    await writeRelationship({ type: 'property_has_tax', name: 'rel_tax_current', from: 'property', to: 'tax_current' })
+    await writeRelationship({
+      type: 'tax_has_source_http_request', name: 'rel_source_current', from: 'tax_current', to: 'source_http_request',
+    })
+  }
   for (const [index, record] of history.entries()) {
     const name = 'tax_' + (index + 1)
     await writeJson(name, mapRecord(record))
