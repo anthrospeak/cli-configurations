@@ -29,23 +29,6 @@ async function sales(tools, id, saleId) {
   return { response, rows: result.value }
 }
 
-// The group has a single property_has_sales_history edge. List one fetch input per sale.
-export async function list({ params, from, to, tools }) {
-  const seeds = params.rows ?? params.parcel_ids?.map(parcel_id => ({ parcel_id }))
-  if (!Array.isArray(seeds) || !seeds.length) throw Error('Supply params.rows or params.parcel_ids')
-  const rows = []
-  for (const seed of seeds) {
-    const id = parcelId(seed)
-    for (const sale of (await sales(tools, id)).rows) {
-      const date = sale.dos.slice(0, 10)
-      if (date >= from && date <= to) {
-        rows.push({ parcel_id: id, sale_id: String(sale.sale_id), request_identifier: id + ':' + sale.sale_id })
-      }
-    }
-  }
-  return rows
-}
-
 export async function fetch({ input, tools }) {
   const id = parcelId(input)
   const saleId = input.sale_id ?? input.request_identifier?.split(':')[1]
