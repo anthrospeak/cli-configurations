@@ -7,14 +7,6 @@ function apnOf(row) {
   return id.replace(/-/g, '')
 }
 
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids
-  if (!Array.isArray(rows)) throw Error('Provide params.rows or params.parcel_ids for APN lookup')
-  return rows.map((row) => ({
-    request_identifier: apnOf(typeof row === 'string' ? { parcel_id: row } : row),
-  }))
-}
-
 export async function fetch({ input, tools }) {
   const apn = apnOf(input)
   const reply = await tools.http.request({

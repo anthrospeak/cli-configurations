@@ -14,8 +14,7 @@ function cardId($) {
   return parts[3] + parts[2] + parts[1] + parts.slice(4).join('');
 }
 
-// The group permits one property_has_sales_history relationship. Each listed
-// transfer becomes its own group. A parcel-only fetch returns the latest sale.
+// A parcel-only fetch returns the latest sale. An explicit sale index must match the supplied transfer.
 async function card(id, tools) {
   const url = 'https://prc.ocpafl.org/Searches/vabparcel.aspx/PDF/false/PID/' + id;
   const response = await tools.http.get(url);
@@ -42,17 +41,6 @@ async function card(id, tools) {
   return { response, sales };
 }
 
-export async function list({ params, from, to, tools }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }));
-  if (!Array.isArray(rows)) throw Error('Provide params.rows or params.parcel_ids');
-  const results = [];
-  for (const row of rows) {
-    const { sales } = await card(parcel(row), tools);
-    results.push(...sales.filter((r) => r.sale_date >= from && r.sale_date <= to));
-  }
-  return results;
-}
-
 export async function fetch({ input, tools }) {
   const { response, sales } = await card(parcel(input), tools);
   const sale =
@@ -66,6 +54,6 @@ export async function fetch({ input, tools }) {
         input.instrument !== sale.instrument ||
         input.book_page !== sale.book_page))
   )
-    throw Error('Sale missing or the OCPA record changed since listing');
+    throw Error('Sale missing or the OCPA record differs from the requested transfer');
   await tools.capture.save('property-card-sale-' + sale.sale_index, response);
 }
