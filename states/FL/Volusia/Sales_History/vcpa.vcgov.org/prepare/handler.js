@@ -11,13 +11,6 @@ function identifier(input) {
   return id
 }
 
-export async function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }))
-  if (!Array.isArray(rows)) throw Error('Supply params.rows or params.parcel_ids for a parcel-based run')
-  for (const row of rows) identifier(row)
-  return rows
-}
-
 export async function fetch({ input, tools }) {
   const id = identifier(input)
   let key = id
