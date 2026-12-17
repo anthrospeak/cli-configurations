@@ -1,6 +1,6 @@
 // Mecklenburg County, NC, Register of Deeds (Aumentum Recorder). `list` searches a range of filing
 // dates and reads every results page. `fetch` saves one listed record's free unofficial copy as
-// "document" and its row of the results table as "index-record".
+// "document" and the register's own page for that record as "index-record".
 //
 // Both need a browser passed with --cdp-url: the site refuses plain HTTP clients. They only use the
 // free copy, never the basket, and stop for an operator when the site asks for anything else.
@@ -165,7 +165,6 @@ function readPage($, { from, to, codes, n }) {
         vendor: 'aumentum-recorder',
         globalId,
         capturedAt: new Date().toISOString(),
-        record: { type: 'text/html', text: $.html(tr), url: results + '?pg=' + n },
       },
     })
   }
@@ -178,7 +177,7 @@ function readPage($, { from, to, codes, n }) {
 export async function fetch({ input: row, tools }) {
   const page = browser(tools)
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
-  const { globalId, record } = row.source ?? {}
+  const { globalId } = row.source ?? {}
   if (
     row.county !== 'mecklenburg' ||
     !/^\d{10}$/.test(row.instrumentNumber ?? '') ||
@@ -187,7 +186,6 @@ export async function fetch({ input: row, tools }) {
     !/^[A-Z]{3}\d{10}$/.test(globalId ?? '')
   )
     throw Error('missing: Invalid Mecklenburg identity')
-  if (!record?.text) throw Error('Row has no clerk record: list its day again')
 
   // The viewer shows only records of the session's last search, so search for this one again.
   const codes = [row.docTypeCode]
@@ -196,11 +194,24 @@ export async function fetch({ input: row, tools }) {
   const found = readPage(tools.cheerio.load(await page.content()), { ...day, n: 1 }).rows
   if (found.length !== 1 || found[0].source.globalId !== globalId)
     throw Error('missing: Mecklenburg no longer lists this record')
-  // The site answers this with a redirect to the viewer's page, which page.fetch refuses.
-  const opened = await page.evaluate(async (url) => {
-    const reply = await window.fetch(url)
-    return { status: reply.status, url: reply.url }
-  }, `${results}?global_id=${globalId}&type=img`)
+  // The register's own page for this one record, saved below as the site sent it. The site reaches
+  // it, like the viewer, through a redirect, which page.fetch refuses: so ask in the page first.
+  const follow = (url) =>
+    page.evaluate(async (address) => {
+      const reply = await window.fetch(address)
+      return { status: reply.status, url: reply.url }
+    }, url)
+  const detailed = check(await follow(`${results}?global_id=${globalId}&type=dtl`), 'record')
+  if (!detailed.url.endsWith('/SearchDetail.aspx'))
+    throw Error('Mecklenburg did not open the record')
+  const detail = check(await page.fetch(root + '/RealEstate/SearchDetail.aspx'), 'record')
+  const listed = tools.cheerio
+    .load(await detail.text())('[id$="_txtInstrumentNo"]')
+    .text()
+    .trim()
+  if (listed !== row.instrumentNumber)
+    throw Error('The Mecklenburg record page shows another record')
+  const opened = await follow(`${results}?global_id=${globalId}&type=img`)
   if (!check(opened, 'record').url.endsWith('/SearchImage.aspx'))
     throw Error('Mecklenburg did not open the record')
   const html = check(await page.fetch(viewer), 'viewer').text()
@@ -233,26 +244,5 @@ export async function fetch({ input: row, tools }) {
   if (String.fromCharCode(...pdf.body.subarray(0, 5)) !== '%PDF-')
     throw Error('Expected a Mecklenburg PDF')
   await tools.capture.save('document', pdf)
-
-  const body = Buffer.from(record.text)
-  await tools.capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type: record.type,
-    url: record.url,
-    body,
-    encoded: base64(body),
-  })
-}
-
-/** The CLI's Buffer cannot encode base64. */
-function base64(bytes) {
-  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    text += digits[n >> 18] + digits[(n >> 12) & 63] + digits[(n >> 6) & 63] + digits[n & 63]
-  }
-  const padding = (3 - (bytes.length % 3)) % 3
-  return text.slice(0, text.length - padding) + '='.repeat(padding)
+  await tools.capture.save('index-record', detail)
 }

@@ -2603,23 +2603,40 @@ export function countyHandler(county, counties, readRecord) {
 }
 
 // ---- the register's record ----
-// One row of the results table, in HTML: the instrument number in cell 5, the filing date in cell 8
-// and the first grantor in cell 13.
+// The register's page for this one record: each value in its own labelled element.
 
 export const counties = { mecklenburg: { state: 'NC', fips: '37119' } }
 
 export function readRecord(text) {
-  const $ = load(`<table>${text}</table>`)
-  const value = (i) => $('td').eq(i).text().replace(/\s+/g, ' ').trim()
+  const $ = load(text)
+  const value = (label) =>
+    $('span.SearchDetailLabel')
+      .filter((_, span) => $(span).text().trim() === label)
+      .first()
+      .closest('th')
+      .next('td')
+      .text()
+      .replace(/\s+/g, ' ')
+      .trim()
+  // The register lists a person's last name first.
+  const names = (side) =>
+    $(`[id$="_lbl${side}LastName"]`)
+      .toArray()
+      .map((last) =>
+        [$(last).text(), $(last).closest('tr').find(`[id$="_lbl${side}FirstName"]`).text()]
+          .map((part) => part.replace(/\s+/g, ' ').trim())
+          .filter(Boolean)
+          .join(' '),
+      )
+      .filter(Boolean)
   return {
-    instrumentNumber: value(5),
-    recordDate: usToIso(value(8).split(' ')[0]),
-    // "(+)": the record has more names than the row shows.
-    grantors: [value(13).replace(/\s*\(\+\)$/, '')].filter(Boolean),
-    grantees: [value(16).replace(/\s*\(\+\)$/, '')].filter(Boolean),
-    deedType: value(9) === 'MORTGAGE' ? 'Mortgage' : 'Deed of Trust',
-    book: value(6),
-    page: value(7),
+    instrumentNumber: value('Instrument #:'),
+    recordDate: usToIso(value('Date Filed:')),
+    grantors: names('Grantor'),
+    grantees: names('Grantee'),
+    deedType: value('Document Type:') === 'MORTGAGE' ? 'Mortgage' : 'Deed of Trust',
+    book: value('Book:'),
+    page: value('Page:'),
   }
 }
 
