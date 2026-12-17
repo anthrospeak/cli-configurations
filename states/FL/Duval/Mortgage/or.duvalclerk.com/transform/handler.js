@@ -1,11 +1,11 @@
 // Reads one Duval County mortgage: the clerk's own search record ("index-record") and the recorded
 // document ("document"), both saved by ../prepare/handler.js, into the Mortgage data group.
-// ---- parser.ts ----
+// ---- parser ----
 // Rule-based mortgage field parser: OCR boxes -> reading-order text -> loan fields.
 // No model calls. One parser for every OCR engine and county; the rules describe document
 // wording (Fannie Mae/Freddie Mac uniform instruments, state-agency and commercial deeds of
 // trust, home-equity liens), not a particular source.
-// ---- parser.ts ----
+// ---- parser ----
 // Rule-based mortgage field parser: OCR boxes -> reading-order text -> loan fields.
 // No model calls. One parser for every OCR engine and county; the rules describe document
 // wording (Fannie Mae/Freddie Mac uniform instruments, state-agency and commercial deeds of
@@ -860,7 +860,7 @@ export function parcelId(text) {
   return null
 }
 
-// ---- checks.ts ----
+// ---- checks ----
 // Consistency checks that need no model and no second source: they compare what the
 // instrument says with itself and with the county index. They do not change any field;
 // they label each record so a county gate (and the transform) can judge the extraction.
@@ -1036,7 +1036,7 @@ export function checkRecord(
   return { amount_words, dates, term, engines }
 }
 
-// ---- lexicon.ts ----
+// ---- lexicon ----
 // Extraction record -> Elephant lexicon `loan` (Mortgage data group).
 //
 // Follows the published `loan` class (lexicon manifest, 2026-12): 22 required keys, all
@@ -1200,7 +1200,7 @@ export function completion(loans) {
   )
 }
 
-// ---- record.ts ----
+// ---- record ----
 // From OCR text to an extraction record: how the two engines combine, which fields are read
 // again from the next page, and the record's own field names. The node runs the OCR and
 // stores the record; everything that decides a value is here.
@@ -1415,12 +1415,8 @@ export function record(pages, recordDate) {
   return { ...finish(reading, recordDate, all), pages: used, addresses }
 }
 
-// ---- address-repair.ts ----
-// The shared US address rules, so a loan's address is split the same way as the county's and can
-// get the same CID. GENERATED from elephant-xyz/Counties-trasform-scripts _shared/address-repair at
-// efe50ad (its sync.mjs, buildEmbedded()). Do not edit: change the master there and generate again.
-// === BEGIN GENERATED _shared/address-repair (sync.mjs) ===
-// master sha256 dbbdc14fbbde5a8da9fe07a34fef584b78e72992e44372ed4dea4e66f72a5658
+// ---- address-repair ----
+// US address rules: split a printed address into its parts.
 export const { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, REASONS } = (() => {
   // Deterministic US site-address repair for Elephant county data.
   // Same input -> same output, no network, no model. Every address ends as `repaired` or one reason code.
@@ -2079,14 +2075,12 @@ export const { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, 
   ]
   return { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, REASONS }
 })()
-// === END GENERATED _shared/address-repair ===
 
-// ---- address.ts ----
+// ---- address ----
 // The address a mortgage prints -> the lexicon's `normalized_address`.
 //
 // Since lexicon #238 a Mortgage group must link each loan to a normalized_address, and free text is
-// no longer accepted. The parts come from the shared county rules (address-repair.ts), so a loan and
-// the county's own record of the property can end in the same address. What a mortgage adds is the
+// no longer accepted. The parts come from the address rules above. What a mortgage adds is the
 // way its form prints an address: the state spelled out, and often no comma after the street.
 
 const STATES = {
@@ -2147,7 +2141,7 @@ const PLAIN_SUFFIX = new Set(['Ave', 'Blvd', 'Cir', 'Ct', 'Dr', 'Ln', 'Pkwy', 'P
 
 const parseLine = (text) => parseAddress(text, undefined)
 
-// A county's name as the lexicon lists it, from the county-scripts name ("san-diego-ca", "duval").
+// A county's name as the lexicon lists it, from its short name ("san-diego-ca", "duval").
 export function countyName(county, state) {
   return county
     .replace(new RegExp(`-${state}$`, 'i'), '')
@@ -2158,7 +2152,7 @@ export function countyName(county, state) {
 }
 
 // "100 TEST RD TAMPA" with nothing between the street and the city. Every place where a street could
-// end is tried with the shared rules. More than one that works is a guess ("TEST RD WEST PALM
+// end is tried with the address rules. More than one that works is a guess ("TEST RD WEST PALM
 // BEACH"), unless only one ends in a plain suffix ("TEST RD LAKE WORTH"): no address is better than
 // a wrong one, which would tie the loan to another property.
 function splitCity(text, tail) {
@@ -2204,7 +2198,7 @@ export function normalizeAddress(text, state, county) {
   )
     return { reason: 'OTHER_STATE' }
   const tail = end ? [code, end[1]].filter(Boolean).join(' ') : ''
-  // The shared rules read the first part as the street and drop what lies between it and the city.
+  // The address rules read the first part as the street and drop what lies between it and the city.
   // A unit there ("2 SAMPLE WAY, UNIT 4, TAMPA") belongs to the street; anything else is not lost
   // silently, since a missing unit is another property.
   const body = (end ? line.slice(0, end.index) : line).replace(
@@ -2245,17 +2239,15 @@ export function normalizeAddress(text, state, county) {
   }
 }
 
-// ---- transform.ts ----
+// ---- transform ----
 // The Mortgage group of the Elephant lexicon, written by the Elephant CLI
 // (`elephant-cli transform --data-group Mortgage`). `writeLoans` below OCRs each loan's PDF with the
 // CLI's ocr() (Apple Vision and LiveText on macOS, Tesseract on Linux), reads it with `record`, and
-// writes each loan with the address it secures and its borrowers. Two entry points call it:
-//   county.ts   one package per county: the PDF and the clerk's own record, saved by its prepare script
-//   receipt.ts  the shared package: what the mining node's archive publisher prepares itself
+// writes each loan with the address it secures and its borrowers.
 //   loan -loan_has_address-> normalized_address (required since lexicon #238)
 //   parcel -parcel_has_loan-> loan            only with a Seed (parcel.json)
 //   person|company -person_has_loan|company_has_loan-> loan
-// The address is split into parts by the shared county rules (address.ts). A loan whose address is
+// The address is split into parts by the address rules above. A loan whose address is
 // missing or cannot be split fails with the reason: the lexicon has no place for free text, and no
 // loan without an address. With a Seed, the parcel is the Seed's own record (same content, same
 // CID), so the loan joins the county's property. Without one the group is a Seedless Mortgage
@@ -2263,12 +2255,12 @@ export function normalizeAddress(text, state, county) {
 // (`transform --embed-captures`); the group has no file.
 
 // The property's seed for a record, or why the loan is held back. `parcelIdentifier` is the
-// county handler's rule (county-scripts `<county>/handler.js`); without one every loan is held.
+// county's own rule; without one every loan is held.
 export function seed(rec, parcelIdentifier) {
   if (!rec.parcel_id) return { held: 'no parcel number on the document' }
   if (!parcelIdentifier)
     return {
-      held: 'no parcel rule for this county (its county-scripts handler has no parcelIdentifier)',
+      held: 'no parcel rule for this county',
     }
   const parcel = parcelIdentifier(rec.parcel_id)
   if (!parcel)
@@ -2349,8 +2341,7 @@ async function seedRecord(writeJson, name, value) {
   }
 }
 
-// Write each loan with its address and its borrowers. `county.ts` (one package per county) and
-// `receipt.ts` (the node's own input) find the loans.
+// Write each loan with its address and its borrowers.
 export async function writeLoans(helpers, fips, loans) {
   const { input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship } = helpers
   if (input.parcel) await seedRecord(writeJson, 'parcel', input.parcel)
@@ -2435,7 +2426,7 @@ export async function writeLoans(helpers, fips, loans) {
   }
 }
 
-// ---- dates.ts ----
+// ---- dates ----
 // The dates clerks write -> YYYY-MM-DD. The CLI's engine has no Intl, so the zones follow the US
 // rules since 2007: daylight time from 2:00 on the second Sunday of March to 2:00 on the first
 // Sunday of November.
@@ -2474,10 +2465,8 @@ export function acclaimDate(value, zone) {
   return instant ? zone(Number(instant[1])) : null
 }
 
-// ---- county.ts ----
-// A county's own transform package: the shared mortgage rules plus the county's reader
-// (counties/<script>.ts). Its input is what the county's prepare script saved: the PDF as
-// "document" and the clerk's own search record, untouched, as "index-record".
+// ---- county ----
+// The input is what this county's prepare script saved: the PDF as "document" and the clerk's own search record, untouched, as "index-record".
 
 // What a county's reader gives: the counties its prepare script serves, and how to read their record.
 
@@ -2497,7 +2486,7 @@ export function countyHandler(county, counties, readRecord) {
   }
 }
 
-// ---- counties/duval.ts ----
+// ---- counties/duval ----
 // Duval: one item of the clerk's Acclaim grid, in JSON.
 
 export const counties = { duval: { state: 'FL', fips: '12031' } }
