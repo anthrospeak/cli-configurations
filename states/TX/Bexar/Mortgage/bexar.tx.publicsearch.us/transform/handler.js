@@ -5,6 +5,11 @@
 // No model calls. One parser for every OCR engine and county; the rules describe document
 // wording (Fannie Mae/Freddie Mac uniform instruments, state-agency and commercial deeds of
 // trust, home-equity liens), not a particular source.
+// ---- parser.ts ----
+// Rule-based mortgage field parser: OCR boxes -> reading-order text -> loan fields.
+// No model calls. One parser for every OCR engine and county; the rules describe document
+// wording (Fannie Mae/Freddie Mac uniform instruments, state-agency and commercial deeds of
+// trust, home-equity liens), not a particular source.
 
 // [text, left, top, height, width, confidence?], fractions of the page, top-left origin.
 
@@ -2307,6 +2312,28 @@ export function personName(name) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
+// OCR can misread a lone initial ("T." as "I"). The clerk typed the same name: when all its other
+// words agree, the clerk's initial wins. Any other difference keeps the document's name.
+export function clerkInitial(name, grantors) {
+  const words = name.split(' ')
+  const at = words.findIndex((w) => w.length === 1)
+  if (at < 0 || words.filter((w) => w.length === 1).length > 1) return name
+  const rest = words.filter((_, i) => i !== at)
+  const initials = new Set(
+    grantors.flatMap((grantor) => {
+      const typed = grantor
+        .toUpperCase()
+        .split(/[^A-Z0-9'-]+/)
+        .filter(Boolean)
+      const one = typed.filter((w) => w.length === 1)
+      const others = typed.filter((w) => w.length > 1)
+      return one.length === 1 && others.sort().join(' ') === [...rest].sort().join(' ') ? one : []
+    }),
+  )
+  if (initials.size === 1) words[at] = [...initials][0]
+  return words.join(' ')
+}
+
 // One loan to write: what the county index says about it, and where its pages are.
 
 // OCR runs inside the handler: about 1.5 s a page with Vision and LiveText, documents up to 100 pages.
@@ -2374,8 +2401,9 @@ export async function writeLoans(helpers, fips, loans) {
       to: `normalized_address_${k}`,
     })
     let b = 0
-    for (const raw of rec.borrower_names ?? []) {
+    for (const printed of rec.borrower_names ?? []) {
       b++
+      const raw = clerkInitial(printed, loan.grantors ?? [])
       if (ORG.test(raw)) {
         const name = `company_${k}_${b}`
         await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
@@ -2456,13 +2484,15 @@ export function acclaimDate(value, zone) {
 export function countyHandler(county, counties, readRecord) {
   const { state, fips } = counties[county]
   return async (helpers) => {
-    const { instrumentNumber, recordDate } = readRecord(await helpers.readCapture('index-record'))
+    const { instrumentNumber, recordDate, grantors } = readRecord(
+      await helpers.readCapture('index-record'),
+    )
     // These two identify the loan: a changed clerk format must fail, never publish a wrong one.
     if (!/^[A-Z\d][\w.-]*$/i.test(instrumentNumber))
       throw new Error(`No instrument number in the ${county} index record`)
     if (!recordDate || !/^\d{4}-\d{2}-\d{2}$/.test(recordDate) || isNaN(Date.parse(recordDate)))
       throw new Error(`No recording date in the ${county} index record`)
-    const loan = { instrumentNumber, recordDate, state, county, document: 'document' }
+    const loan = { instrumentNumber, recordDate, state, county, grantors, document: 'document' }
     await writeLoans(helpers, fips, [loan])
   }
 }
@@ -2483,6 +2513,7 @@ export function readRecord(text) {
   return {
     instrumentNumber: String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim(),
     recordDate: usToIso(String(doc.recordedDate ?? '')),
+    grantors: Array.isArray(doc.grantor) ? doc.grantor.map(String) : [],
   }
 }
 
