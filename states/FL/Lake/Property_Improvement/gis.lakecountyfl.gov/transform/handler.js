@@ -48,10 +48,49 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         ),
     )
     .sort((a, b) => b.BpmttIssDate - a.BpmttIssDate || a.BpmtNumber.localeCompare(b.BpmtNumber));
-  if (!permits.length) throw Error('No issued building permits for this Lake parcel');
+
+  // Use the appraiser's existing residence only when the card documents a
+  // single residential building with a year built and positive living area.
+  // A year alone is neither a permit nor an exact completion date.
+  const buildings = $('.property_building').filter((_, el) =>
+    $(el).find('table[title="Residential Building Characteristics"]').length > 0,
+  );
+  const summary = buildings.find('.property_building_summary');
+  const built = Number(summary.text().match(/Year Built:\s*(\d{4})\b/i)?.[1]);
+  const area = Number(summary.text().match(/Total Living Area:\s*([\d,]+)/i)?.[1].replace(/,/g, ''));
+  const residence = buildings.length === 1 && summary.length === 1 && built > 0 && area > 0;
+  const improvements = permits.map((row) => {
+    const completion = date(row.BpmtCmpDate);
+    return {
+      improvement_type: permitType(String(row.BpmtDescpt || '').toUpperCase(), row.BRDescription),
+      improvement_status: completion ? 'Completed' : 'Permitted',
+      contractor_type: null,
+      completion_date: completion,
+      permit_number: row.BpmtNumber.trim(),
+      permit_issue_date: date(row.BpmttIssDate),
+    };
+  });
+  if (!permits.length && residence) {
+    improvements.push({
+      improvement_type: 'ResidentialConstruction',
+      improvement_status: 'Completed',
+      contractor_type: null,
+      completion_date: null,
+    });
+  }
+  if (!improvements.length) throw Error('No issued permit or documented residence on Lake parcel');
 
   const appraiser = await source('appraiser');
   const permitRequest = await source('permits');
+  let parcelSource = permitRequest;
+  if (!rows.length) {
+    const lookup = JSON.parse(await readCapture('parcel'));
+    const parcel = lookup.features?.[0]?.attributes;
+    if (lookup.features?.length !== 1 || parcel?.ParcelNumber !== id || String(parcel.AltKey) !== key) {
+      throw Error('Lake GIS parcel and property card mismatch');
+    }
+    parcelSource = await source('parcel');
+  }
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
@@ -105,28 +144,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   await link('normalized_address_has_source_http_request', 'normalized_address', appraiser);
   await writeJson('parcel', { parcel_identifier: id });
-  await link('parcel_has_source_http_request', 'parcel', permitRequest);
+  await link('parcel_has_source_http_request', 'parcel', parcelSource);
   await writeJson('property', {
     parcel_identifier: id,
     property_type: 'LandParcel',
+    ...(residence ? { property_structure_built_year: built, build_status: 'Improved' } : {}),
     property_legal_description_text: field('Property Description:') || null,
   });
   await link('property_has_source_http_request', 'property', appraiser);
-  for (const [index, row] of permits.entries()) {
-    const description = String(row.BpmtDescpt || '').toUpperCase();
-    const completion = date(row.BpmtCmpDate);
+  for (const [index, improvement] of improvements.entries()) {
     const name = 'property_improvement_' + (index + 1);
-    await writeJson(name, {
-      improvement_type: permitType(description, row.BRDescription),
-      improvement_status: completion ? 'Completed' : 'Permitted',
-      contractor_type: null,
-      completion_date: completion,
-      permit_number: row.BpmtNumber.trim(),
-      permit_issue_date: date(row.BpmttIssDate),
-    });
+    await writeJson(name, improvement);
     await link('property_has_property_improvement', 'property', name);
-    await link('property_improvement_has_source_http_request', name, permitRequest);
-    // Only the latest permit can use the two singular relationships.
+    await link('property_improvement_has_source_http_request', name, permits.length ? permitRequest : appraiser);
+    // Only the first improvement can use the two singular relationships.
     if (index === 0) {
       await link('parcel_has_property_improvement', 'parcel', name);
       await link('property_improvement_has_address', name, 'normalized_address');

@@ -299,7 +299,7 @@ function extract(input) {
     new RegExp(String.raw`promissory note dated\s+` + DATE, 'i').exec(dated) ??
     new RegExp(String.raw`\bnote,?\s+dated\s+` + DATE, 'i').exec(dated) ??
     new RegExp(String.raw`\bis dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
-    new RegExp(String.raw`(?:Note|Agreement)\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated) ?? // The instrument's own date: "THIS MORTGAGE is made on May 9, 2025", "THIS HOMESTEAD
+    new RegExp(String.raw`(?:Note|(?<!Trust )Agreement)\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated) ?? // The instrument's own date: "THIS MORTGAGE is made on May 9, 2025", "THIS HOMESTEAD
     // LIEN CONTRACT AND DEED OF TRUST dated March 18, 2026", "This Mortgage is made this
     // 9th day of May, 2025".
     new RegExp(
@@ -478,8 +478,9 @@ function trimAddress(v) {
 }
 function tidyPhrase(v, max) {
   const t = stripWatermark(v, 3)
+    .replace(/\s+[›»]\s+/g, ', ')
     .replace(
-      /[[(|]\s*(?:Str\w*|Ci[lt]\w*|Zip\s*Cod\w*|State|County)\s*[\])|]?|\b(?:city|street)l\b|\bIStre\w*/gi,
+      /[[(|{]\s*(?:Str\w*|Steet|Ci[lt]\w*|Zip\s*Cod\w*|State|County)\s*[\])|}]?|\b(?:city|street)l\b|\bIStre\w*/gi,
       ' ',
     )
     .replace(/[[(]\s*(?:Type|Name) of Recording Jurisd\w*\s*[\])|]/gi, ' ')
@@ -601,6 +602,10 @@ var PARCEL_LABELS = [
     new RegExp(String.raw`(?:^|[^A-Za-z])(?:` + label + String.raw`)\s*[#:.]?\s*[#:]?\s*(.*)`, 'i'),
 );
 function parcelId(text) {
+  // A labeled Lake folio can pass the same checksum as a MERS number.
+  // Recognize the county's grouped format before checking generic identifiers.
+  const folio = /\b(?:PIN|APN|FOLIO|PARCEL(?:\s+ID)?)\s*[:;#.]?\s*(\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{3}-[A-Z0-9]{5})\b/i.exec(text);
+  if (folio) return folio[1].toUpperCase();
   const lines = text.split('\n');
   for (const label of PARCEL_LABELS) {
     for (const [i, line] of lines.entries()) {
@@ -979,7 +984,12 @@ var suffixOf = (word) => {
 };
 var UNIT = /^(?:APT|APARTMENT|UNIT|STE|SUITE|#|LOT|BLDG|NO)\.?$/i;
 function toAddress(printed, place) {
-  const tokens = (printed ?? '').toUpperCase().replace(/,/g, ' , ').split(/\s+/).filter(Boolean);
+  const tokens = (printed ?? '')
+    .toUpperCase()
+    .replace(/#(?=\d)/g, '# ')
+    .replace(/,/g, ' , ')
+    .split(/\s+/)
+    .filter(Boolean);
   let postal = null;
   let plus = null;
   const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(tokens.at(-1) ?? '');

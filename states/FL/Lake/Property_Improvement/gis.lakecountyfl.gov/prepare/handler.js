@@ -27,10 +27,29 @@ export async function fetch({ input, tools }) {
   if (response.status !== 200) throw Error('Lake permit HTTP ' + response.status);
   const result = response.json();
   if (result.error || result.exceededTransferLimit) throw Error('Lake permit query failed or truncated');
-  if (!result.features?.length || result.features.some(f => f.attributes.ParcelNumber !== id)) {
+  if (!Array.isArray(result.features) || result.features.some(f => f.attributes.ParcelNumber !== id)) {
     throw Error('Missing or mismatched Lake permit records');
   }
-  const alt = result.features[0].attributes.Altkey;
+  let alt = result.features[0]?.attributes.Altkey;
+  // The working permit layer does not cover all existing improvements.
+  if (!result.features.length) {
+    const lookup = await tools.http.request({
+      method: 'GET',
+      url: 'https://gis.lakecountyfl.gov/lakegis/rest/services/InteractiveMap/MapServer/20/query',
+      multiValueQueryString: {
+        where: ["ParcelNumber='" + id + "'"],
+        outFields: ['ParcelNumber,AltKey'], returnGeometry: ['false'], f: ['json'],
+      },
+    });
+    if (lookup.status !== 200) throw Error('Lake GIS lookup HTTP ' + lookup.status);
+    const parcels = lookup.json();
+    if (parcels.error || parcels.exceededTransferLimit || parcels.features?.length !== 1 ||
+        parcels.features[0].attributes.ParcelNumber !== id) {
+      throw Error('Expected one matching Lake GIS parcel');
+    }
+    alt = parcels.features[0].attributes.AltKey;
+    await tools.capture.save('parcel', lookup);
+  }
   if (!/^\d+$/.test(alt) || result.features.some(f => f.attributes.Altkey !== alt)) {
     throw Error('Lake permit alternate keys disagree');
   }
