@@ -6,13 +6,6 @@ function parcelId(input) {
   return id;
 }
 
-// Snapshot by parcel. Date ranges do not limit the history for a seed.
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map(parcel_id => ({ parcel_id }));
-  if (!Array.isArray(rows)) throw Error('Supply params.rows or params.parcel_ids');
-  return rows.map(row => ({ ...row, request_identifier: parcelId(row) }));
-}
-
 export async function fetch({ input, tools }) {
   const id = parcelId(input);
   const lookup = await tools.http.request({
