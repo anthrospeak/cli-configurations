@@ -53,11 +53,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           ? 'Building'
           : 'LandParcel',
   }
-  if (['01', '02', '03', '04', '05', '08'].includes(use)) property.property_usage_type = 'Residential'
+  if (['01', '02', '03', '04', '05', '08'].includes(use))
+    property.property_usage_type = 'Residential'
   const units = field('Living Units:')
   if (/^[1-9]\d*$/.test(units)) property.number_of_units = Number(units)
+  // VCPA repeats each residential building in a separate mobile section.
+  const cards = $('#section-land > .nomobile h5')
+    .filter((_, h) => /^Card \(Bldg\) #:\s*\d+$/.test(text($(h))))
+    .toArray()
+  const familyCounts = cards.map((h) => {
+    const label = $(h).next().find('strong:contains("Description:")').first()
+    return Number(text(label.parent().next()).match(/^R([1-4])\s*-/)?.[1])
+  })
+  if (
+    !property.number_of_units &&
+    cards.length === Number(count) &&
+    cards.length &&
+    familyCounts.every(Number.isInteger)
+  ) {
+    property.number_of_units = familyCounts.reduce((sum, n) => sum + n, 0)
+  }
+  if (Number(count) > 0) property.build_status = 'Improved'
+  if (use === '08') {
+    property.structure_form =
+      count === '1' && familyCounts[0] === 3
+        ? 'Triplex'
+        : count === '1' && familyCounts[0] === 2
+          ? 'Duplex'
+          : 'MultiFamilyLessThan10'
+  }
   const year = field('Year Built:') || field('Built / Effective Year:').split('/')[0].trim()
-  if (count === '1' && /^[12]\d{3}$/.test(year)) property.property_structure_built_year = Number(year)
+  if (count === '1' && /^[12]\d{3}$/.test(year))
+    property.property_structure_built_year = Number(year)
   const subdivision = field('Subdivision Name:')
   if (subdivision) property.subdivision = subdivision
   await entity('property', 'property', property)
@@ -78,7 +105,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
       ? tokens.pop()
       : null
-  if (!tokens.length || tokens.some((t) => direction.test(t))) throw Error('Ambiguous VCPA street name')
+  if (!tokens.length || tokens.some((t) => direction.test(t)))
+    throw Error('Ambiguous VCPA street name')
   await entity('normalized_address', 'normalized_address', {
     street_number: number,
     street_name: tokens.join(' '),
@@ -98,7 +126,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const [township, range, section] = field('Township-Range-Section:').split(/\s*-\s*/)
   const [, block, lot] = field('Subdivision-Block-Lot:').split(/\s*-\s*/)
   if (!township || !range || !section) throw Error('Missing VCPA township, range or section')
+  const lat = $('#ycoord').attr('value')
+  const lon = $('#xcoord').attr('value')
+  const point =
+    lat &&
+    lon &&
+    Math.abs(Number(lat)) <= 90 &&
+    Math.abs(Number(lon)) <= 180 &&
+    (Number(lat) || Number(lon))
+      ? { latitude: Number(lat), longitude: Number(lon) }
+      : null
   await entity('location', 'location', {
+    ...point,
     township,
     range,
     section,

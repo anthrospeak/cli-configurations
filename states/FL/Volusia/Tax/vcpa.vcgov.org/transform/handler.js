@@ -53,11 +53,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           ? 'Building'
           : 'LandParcel',
   }
-  if (['01', '02', '03', '04', '05', '08'].includes(use)) property.property_usage_type = 'Residential'
+  if (['01', '02', '03', '04', '05', '08'].includes(use))
+    property.property_usage_type = 'Residential'
   const units = field('Living Units:')
   if (/^[1-9]\d*$/.test(units)) property.number_of_units = Number(units)
+  // VCPA repeats each residential building in a separate mobile section.
+  const cards = $('#section-land > .nomobile h5')
+    .filter((_, h) => /^Card \(Bldg\) #:\s*\d+$/.test(text($(h))))
+    .toArray()
+  const familyCounts = cards.map((h) => {
+    const label = $(h).next().find('strong:contains("Description:")').first()
+    return Number(text(label.parent().next()).match(/^R([1-4])\s*-/)?.[1])
+  })
+  if (
+    !property.number_of_units &&
+    cards.length === Number(count) &&
+    cards.length &&
+    familyCounts.every(Number.isInteger)
+  ) {
+    property.number_of_units = familyCounts.reduce((sum, n) => sum + n, 0)
+  }
+  if (Number(count) > 0) property.build_status = 'Improved'
+  if (use === '08') {
+    property.structure_form =
+      count === '1' && familyCounts[0] === 3
+        ? 'Triplex'
+        : count === '1' && familyCounts[0] === 2
+          ? 'Duplex'
+          : 'MultiFamilyLessThan10'
+  }
   const year = field('Year Built:') || field('Built / Effective Year:').split('/')[0].trim()
-  if (count === '1' && /^[12]\d{3}$/.test(year)) property.property_structure_built_year = Number(year)
+  if (count === '1' && /^[12]\d{3}$/.test(year))
+    property.property_structure_built_year = Number(year)
   const subdivision = field('Subdivision Name:')
   if (subdivision) property.subdivision = subdivision
   await entity('property', 'property', property)
@@ -78,7 +105,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
       ? tokens.pop()
       : null
-  if (!tokens.length || tokens.some((t) => direction.test(t))) throw Error('Ambiguous VCPA street name')
+  if (!tokens.length || tokens.some((t) => direction.test(t)))
+    throw Error('Ambiguous VCPA street name')
   await entity('normalized_address', 'normalized_address', {
     street_number: number,
     street_name: tokens.join(' '),
@@ -98,7 +126,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const [township, range, section] = field('Township-Range-Section:').split(/\s*-\s*/)
   const [, block, lot] = field('Subdivision-Block-Lot:').split(/\s*-\s*/)
   if (!township || !range || !section) throw Error('Missing VCPA township, range or section')
+  const lat = $('#ycoord').attr('value')
+  const lon = $('#xcoord').attr('value')
+  const point =
+    lat &&
+    lon &&
+    Math.abs(Number(lat)) <= 90 &&
+    Math.abs(Number(lon)) <= 180 &&
+    (Number(lat) || Number(lon))
+      ? { latitude: Number(lat), longitude: Number(lon) }
+      : null
   await entity('location', 'location', {
+    ...point,
     township,
     range,
     section,
@@ -131,8 +170,43 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!/^-?\d+(?:\.\d+)?$/.test(value)) throw Error('Invalid VCPA dollar amount')
     return Number(value)
   }
+  // Capture the authority directory, including the report's leading-zero codes.
+  // Its figures are working estimates and must not be joined to past assessments.
+  let primaryAuthority = false
+  for (const row of $('#taxAuthority > .row').toArray()) {
+    const columns = $(row).children('div')
+    if (columns.length !== 8) continue
+    const code = text(columns.eq(0))
+    const title = text(columns.eq(1))
+    const fund = columns.eq(0).attr('title')
+    if (!/^\d+$/.test(code) || !title) continue
+    const category = /PORT AUTHORITY/.test(title)
+      ? 'Port Authority'
+      : /HOSPITAL AUTHORITY/.test(title)
+        ? 'Hospital District'
+        : /WATER MANAGEMENT DISTRICT/.test(title)
+          ? 'Water District'
+          : /NAVIGATION DISTRICT/.test(title)
+            ? 'Special District'
+            : {
+                'Municipality Fund': 'Municipal',
+                'County Fund': 'County',
+                'School Fund': 'School District',
+              }[fund]
+    const name = 'tax_authority_' + code
+    await entity('tax_authority', name, {
+      authority_account_identifier: code,
+      authority_name: title,
+      authority_category: category ?? null,
+    })
+    // The property relationship is singular. Each row also links to the report.
+    if (!primaryAuthority && fund === 'County Fund' && title === 'GENERAL FUND') {
+      await link('property_has_tax_authority', 'property', name)
+      primaryAuthority = true
+    }
+  }
   // Only certified years. The working roll above this table is provisional.
-  for (const [year, land, building, just, assessed, exemptions, taxable] of rows(
+  for (const [year, land, building, just, assessed, exemptions, taxable, hxSavings] of rows(
     '#previousYears > .row',
     8,
   )) {
@@ -150,6 +224,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       property_assessed_value_amount: assessed,
       property_exemption_amount: exemptions,
       county_taxable_value_amount: taxable,
+      // HX savings is the homestead assessment cap benefit, separate from exemptions.
+      homestead_cap_loss_amount: hxSavings,
     })) {
       const value = money(raw)
       if (value !== null) tax[name] = value

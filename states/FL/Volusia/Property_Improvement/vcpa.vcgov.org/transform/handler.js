@@ -53,11 +53,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           ? 'Building'
           : 'LandParcel',
   }
-  if (['01', '02', '03', '04', '05', '08'].includes(use)) property.property_usage_type = 'Residential'
+  if (['01', '02', '03', '04', '05', '08'].includes(use))
+    property.property_usage_type = 'Residential'
   const units = field('Living Units:')
   if (/^[1-9]\d*$/.test(units)) property.number_of_units = Number(units)
+  // VCPA repeats each residential building in a separate mobile section.
+  const cards = $('#section-land > .nomobile h5')
+    .filter((_, h) => /^Card \(Bldg\) #:\s*\d+$/.test(text($(h))))
+    .toArray()
+  const familyCounts = cards.map((h) => {
+    const label = $(h).next().find('strong:contains("Description:")').first()
+    return Number(text(label.parent().next()).match(/^R([1-4])\s*-/)?.[1])
+  })
+  if (
+    !property.number_of_units &&
+    cards.length === Number(count) &&
+    cards.length &&
+    familyCounts.every(Number.isInteger)
+  ) {
+    property.number_of_units = familyCounts.reduce((sum, n) => sum + n, 0)
+  }
+  if (Number(count) > 0) property.build_status = 'Improved'
+  if (use === '08') {
+    property.structure_form =
+      count === '1' && familyCounts[0] === 3
+        ? 'Triplex'
+        : count === '1' && familyCounts[0] === 2
+          ? 'Duplex'
+          : 'MultiFamilyLessThan10'
+  }
   const year = field('Year Built:') || field('Built / Effective Year:').split('/')[0].trim()
-  if (count === '1' && /^[12]\d{3}$/.test(year)) property.property_structure_built_year = Number(year)
+  if (count === '1' && /^[12]\d{3}$/.test(year))
+    property.property_structure_built_year = Number(year)
   const subdivision = field('Subdivision Name:')
   if (subdivision) property.subdivision = subdivision
   await entity('property', 'property', property)
@@ -78,7 +105,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
       ? tokens.pop()
       : null
-  if (!tokens.length || tokens.some((t) => direction.test(t))) throw Error('Ambiguous VCPA street name')
+  if (!tokens.length || tokens.some((t) => direction.test(t)))
+    throw Error('Ambiguous VCPA street name')
   await entity('normalized_address', 'normalized_address', {
     street_number: number,
     street_name: tokens.join(' '),
@@ -116,6 +144,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   // VCPA republishes a subset of local permits. Amount is project value, not a fee.
   const categories = [
+    [/\b(?:SOLAR|PV PANEL)\b/, 'Solar'],
+    [/\b(?:PROPANE|GAS PIPING)\b/, 'GasInstallation'],
+    [/\b(?:HEAT PUMP|TON HPS?)\b/, 'MechanicalHVAC'],
+    [/\b(?:STORY ADDITION|BUILDING ADDITION)\b/, 'BuildingAddition'],
+    [/\bSFR\s+NC\b/, 'ResidentialConstruction'],
+    [/\b(?:BLOCK KNEE WALLS?|ADDITIONS?\s*\/\s*ALTERATION)/, 'GeneralBuilding'],
     [/\b(?:RE[ -]?)?ROOF/, 'Roofing'],
     [/\b(?:HVAC|A\/C|AIR CONDITION)/, 'MechanicalHVAC'],
     [/\bELECTRIC/, 'Electrical'],
@@ -123,8 +157,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     [/\bFENC/, 'Fencing'],
     [/\b(?:SOFFIT|FASCIA|WINDOW|SIDING)/, 'ExteriorOpeningsAndFinishes'],
     [/\bDEMOLITION\b/, 'Demolition'],
-    [/\bSOLAR\b/, 'Solar'],
   ]
+  const actions = [
+    [/\bRE[ -]?ROOF|\bREPLACE|\bCHANGE[ -]?OUT\b/, 'Replacement'],
+    [/\bREPAIR/, 'Repair'],
+    [/\b(?:STORY|BUILDING) ADDITION\b/, 'Addition'],
+    [/\b(?:SFR\s+NC|INSTALL NEW)\b|\bSOLAR\b.*\bINSTALLATION\b/, 'New'],
+  ]
+  await entity('file', 'file', {
+    name: 'Volusia County Property Appraiser report ' + id,
+    original_url: request.url + '/?altkey=' + field('Alternate Key:') + '&report=appraiser',
+  })
   await entity('parcel', 'parcel', { parcel_identifier: id })
   const permits = rows('#permitSummary > .row', 4)
   for (const [index, [when, number, description]] of permits.entries()) {
@@ -135,15 +178,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       permit_number: number,
       permit_issue_date: date(when),
       improvement_type: categories.find(([pattern]) => pattern.test(work))?.[1] ?? null,
-      improvement_action: /\bRE[ -]?ROOF|\bREPLACE/.test(work)
-        ? 'Replacement'
-        : /\bREPAIR/.test(work)
-          ? 'Repair'
-          : null,
+      improvement_action: actions.find(([pattern]) => pattern.test(work))?.[1] ?? null,
       improvement_status: null,
       completion_date: null,
       contractor_type: null,
     })
+    await link('property_improvement_has_file', name, 'file')
     await link('property_has_property_improvement', 'property', name)
     // The parcel and address links are singular in this group.
     if (index === 0) await link('property_improvement_has_address', name, 'normalized_address')

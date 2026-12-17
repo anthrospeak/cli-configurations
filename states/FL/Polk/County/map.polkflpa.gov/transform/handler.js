@@ -1,0 +1,50 @@
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const request = input.captures.captures.find(c => c.name === 'parcel').request
+  const features = JSON.parse(await readCapture('parcel')).features
+  const row = features[0].attributes
+  const id = row.PARCELID
+  if (features.length !== 1 || !/^\d{18}$/.test(id) || request.multiValueQueryString.where[0] !== "PARCELID = '" + id + "'") {
+    throw Error('Parcel mismatch')
+  }
+  const site = /^(.+?)\s{2,}(.+?)\s+(\d{5})$/.exec(row.PROP_LOCATION?.trim())
+  if (!site) throw Error('Expected separate street, city and ZIP on the parcel')
+  const legal = row.SHORT_DESC?.replace(/\s+/g, ' ').trim() || null
+  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
+  await writeJson('source_http_request', request)
+  await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.parcel)
+  await writeJson('property', {
+    property_type: 'LandParcel',
+    parcel_identifier: id,
+    property_legal_description_text: legal,
+  })
+  await link('property_has_source_http_request', 'property', 'source_http_request')
+  await writeJson('address', address(site[1], site[2] + ' FL ' + site[3]))
+  await writeJson('location', {
+    range: id.slice(0, 2), township: id.slice(2, 4), section: id.slice(4, 6),
+    block: /\bBLK\s+([A-Z0-9]+)\b/i.exec(legal)?.[1] || null,
+  })
+  await link('property_has_address', 'property', 'address')
+  await link('property_has_location', 'property', 'location')
+  await writeJson('parcel', { parcel_identifier: id })
+  await link('property_has_parcel', 'property', 'parcel')
+  await link('parcel_has_source_http_request', 'parcel', 'source_http_request')
+}
+
+function address(line, cityZip) {
+  const city = /^(.+?)[ ,]+FL[ ,]+(\d{5})(?:-(\d{4}))?$/.exec(cityZip.toUpperCase())
+  const parts = line.trim().toUpperCase().split(/\s+/)
+  const number = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null
+  const direction = /^(?:[NS][EW]?|[EW])$/
+  const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
+  const post = parts.length > 1 && direction.test(parts.at(-1)) ? parts.pop() : null
+  const suffixes = ['St', 'Ave', 'Blvd', 'Cir', 'Ct', 'Dr', 'Hwy', 'Ln', 'Pkwy', 'Pl', 'Rd', 'Ter', 'Trl', 'Way']
+  const suffix = parts.length > 1 && suffixes.find(s => s.toUpperCase() === parts.at(-1))
+  if (suffix) parts.pop()
+  return {
+    county_name: 'Polk', state_code: 'FL', country_code: 'US',
+    city_name: city?.[1] || null, postal_code: city?.[2] || null, plus_four_postal_code: city?.[3] || null,
+    street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_name: parts.some(p => direction.test(p)) ? null : parts.join(' ') || null,
+    street_suffix_type: suffix || null, unit_identifier: null, route_number: null,
+  }
+}

@@ -1,0 +1,14 @@
+function identifier(row) {
+  const ain = String(row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier ?? '').replace(/-/g, '');
+  if (!/^\d{10}$/.test(ain)) throw Error('Expected a ten-digit Los Angeles County AIN');
+  return ain;
+}
+
+export async function fetch({ input, tools }) {
+  const ain = identifier(input);
+  const api = 'https://portal.assessor.lacounty.gov/api/';
+  const detail = await tools.http.get(api + 'parceldetail?ain=' + ain);
+  if (detail.status !== 200 || detail.json().Parcel?.AIN !== ain)
+    throw Error('Missing or mismatched assessor parcel');
+  await tools.capture.save('detail', detail);
+}

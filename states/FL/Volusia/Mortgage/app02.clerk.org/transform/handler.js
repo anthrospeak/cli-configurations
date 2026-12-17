@@ -61,7 +61,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
       ? tokens.pop()
       : null
-  if (!tokens.length || tokens.some((t) => direction.test(t))) throw Error('Ambiguous VCPA street name')
+  if (!tokens.length || tokens.some((t) => direction.test(t)))
+    throw Error('Ambiguous VCPA street name')
   await entity('normalized_address', 'normalized_address', {
     street_number: number,
     street_name: tokens.join(' '),
@@ -111,6 +112,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_address_as_written: null,
     trustee_name: null,
   })
+  const book = text(detail('#Book'))
+  const page = text(detail('#ORPage'))
+  await entity('deed', 'deed', {
+    deed_type: 'Mortgage',
+    instrument_number: instrument,
+    ...(book && { book }),
+    ...(page && { page }),
+  })
+  await link('loan_has_deed', 'loan', 'deed')
   await entity('parcel', 'parcel', { parcel_identifier: id })
   await link('parcel_has_source_http_request', 'parcel', 'source_http_request_appraiser')
   await link('parcel_has_loan', 'parcel', 'loan')
