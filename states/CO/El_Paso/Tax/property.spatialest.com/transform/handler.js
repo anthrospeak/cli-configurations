@@ -48,17 +48,77 @@ function location(card, legal) {
     range: null,
     section: null,
   };
-  // Approximate the location by the center of the assessor's parcel extent.
+  // Use the assessor center only when both coordinates agree with the parcel
+  // extent. Retain the extent midpoint fallback for cards without a center.
   const points = Array.from((card.parcel.bounds || '').matchAll(/(-\d+\.\d+)\s+(\d+\.\d+)/g));
   if (points.length) {
-    const midpoint = (i) => {
+    const extent = (i) => {
       const values = points.map((p) => Number(p[i]));
-      return (Math.min(...values) + Math.max(...values)) / 2;
+      return [Math.min(...values), Math.max(...values)];
     };
-    location.longitude = midpoint(1);
-    location.latitude = midpoint(2);
+    const [west, east] = extent(1);
+    const [south, north] = extent(2);
+    const x = Number(card.ctx);
+    const y = Number(card.cty);
+    const inside = x >= west && x <= east && y >= south && y <= north;
+    location.longitude = inside ? x : (west + east) / 2;
+    location.latitude = inside ? y : (south + north) / 2;
   }
   return location;
+}
+
+function parcelProperty(card) {
+  const {
+    id,
+    parcel: { sections },
+  } = card;
+  const details = sections[0][0][0];
+  if (details.id !== id) throw Error('Assessor section mismatch');
+  const legal = details.legalText?.trim() || null;
+  const property = {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: legal,
+  };
+  // Only parse a platted description with an explicit subdivision or filing marker.
+  const plat = legal
+    ?.replace(/\s+/g, ' ')
+    .match(
+      /^(?:LOT|TRACT) [\w-]+ (?:BL(?:OC)?K [\w-]+ )?(.+?) (?:SUB(?:DIVISION)?|FIL(?:ING)?)\b/i,
+    );
+  if (plat) property.subdivision = plat[1];
+  if (details.zone?.trim()) property.zoning = details.zone.trim();
+  const buildings = sections[2]?.[0] ?? [];
+  if (buildings.length === 1) {
+    const { YearBlt, UnitCount, ResStyle } = buildings[0];
+    if (Number.isInteger(YearBlt) && YearBlt >= 1000) {
+      property.property_structure_built_year = YearBlt;
+      property.build_status = 'Improved';
+    }
+    if (Number.isInteger(UnitCount) && UnitCount > 0) property.number_of_units = UnitCount;
+    if (ResStyle === 'MODULAR') property.structure_form = 'Modular';
+  }
+  const uses = sections[1]?.[0] ?? [];
+  if (uses.some((u) => u.id != null && u.id !== id)) throw Error('Land schedule mismatch');
+  if (
+    uses.length &&
+    uses.every((u) =>
+      /^(SINGLE FAMILY RESIDENTIAL|VACANT RESIDENTIAL LOTS)$/.test(u.CountyUseDescription),
+    )
+  )
+    property.property_usage_type = 'Residential';
+  return property;
+}
+
+function category(name) {
+  if (/^EL PASO COUNTY$/i.test(name)) return 'County';
+  if (/^CITY OF /i.test(name)) return 'Municipal';
+  if (/\bSCHOOL DISTRICT\b/i.test(name)) return 'School District';
+  if (/\bLIBRARY DISTRICT\b/i.test(name)) return 'Library District';
+  if (/\bWATER (?:CONSERVANCY )?DISTRICT\b/i.test(name)) return 'Water District';
+  if (/\b(?:IMPROVEMENT DISTRICT|SIMD)\b/i.test(name)) return 'Improvement District';
+  if (/\bDISTRICT\b/i.test(name)) return 'Special District';
+  return null;
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
@@ -66,20 +126,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const request = input.captures.captures.find((c) => c.name === 'card').request;
   const id = card.id;
   if (
+    !card.active ||
     !/^\d{10}$/.test(id) ||
     card.parcel.header.par !== id ||
     request.url !== 'https://property.spatialest.com/co/elpaso/api/v1/recordcard/' + id ||
+    (input.captures.request_identifier != null && input.captures.request_identifier !== id) ||
     (input.parcel && input.parcel.parcel_identifier !== id)
   )
     throw Error('Parcel mismatch');
   const sections = card.parcel.sections;
-  const details = sections[0][0][0];
-  if (details.id !== id) throw Error('Assessor section mismatch');
-  const property = {
-    parcel_identifier: id,
-    property_type: 'LandParcel',
-    property_legal_description_text: details.legalText?.trim() || null,
-  };
+  const property = parcelProperty(card);
   await writeJson('source_http_request', request);
   const values = sections[0][1][0];
   const levies = sections[4]?.[0];
@@ -110,13 +166,60 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     period_start_date: null,
     period_end_date: null,
   };
-  if (details.TaxStatus === 'Taxable') {
+  // Road and bridge shares are levy components, not separate taxing bodies.
+  const authorities = levies
+    .filter((row) => row.name?.trim() && !/ROAD & BRIDGE/i.test(row.name))
+    .map((row) => ({
+      authority_account_identifier: String(row.id ?? '').trim() || null,
+      authority_name: row.name.trim(),
+      authority_category: category(row.name.trim()),
+    }));
+  if (sections[0][0][0].TaxStatus === 'Taxable') {
     tax.school_taxable_value_amount = amount(values.TotAssd_School);
     tax.county_taxable_value_amount = amount(values.TotAssd_NonSchool);
+    if (authorities.some((a) => a.authority_category === 'Municipal'))
+      tax.city_taxable_value_amount = amount(values.TotAssd_NonSchool);
+    if (
+      authorities.some(
+        (a) =>
+          a.authority_category?.endsWith(' District') && a.authority_category !== 'School District',
+      )
+    )
+      tax.special_district_taxable_value_amount = amount(values.TotAssd_NonSchool);
   }
   await writeJson('property', property);
   await writeJson('tax', tax);
-  await writeRelationship({ type: 'property_has_tax', name: 'rel_tax', from: 'property', to: 'tax' });
+  // The group allows one direct authority link. Preserve each district's own source link.
+  for (const [index, authority] of authorities.entries()) {
+    const name = 'tax_authority_' + (index + 1);
+    await writeJson(name, authority);
+    await writeRelationship({
+      type: 'tax_authority_has_source_http_request',
+      name: 'rel_source_' + name,
+      from: name,
+      to: 'source_http_request',
+    });
+    if (authority.authority_category === 'County') {
+      await writeRelationship({
+        type: 'tax_has_authority',
+        name: 'rel_tax_authority',
+        from: 'tax',
+        to: name,
+      });
+      await writeRelationship({
+        type: 'property_has_tax_authority',
+        name: 'rel_property_authority',
+        from: 'property',
+        to: name,
+      });
+    }
+  }
+  await writeRelationship({
+    type: 'property_has_tax',
+    name: 'rel_tax',
+    from: 'property',
+    to: 'tax',
+  });
   for (const from of ['tax', 'property']) {
     await writeRelationship({
       type: from + '_has_source_http_request',
@@ -131,7 +234,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     ['address', 'normalized_address'],
     ['location', 'location'],
   ]) {
-    await writeRelationship({ type: 'property_has_' + key, name: 'rel_' + key, from: 'property', to });
+    await writeRelationship({
+      type: 'property_has_' + key,
+      name: 'rel_' + key,
+      from: 'property',
+      to,
+    });
     await writeRelationship({
       type: to + '_has_source_http_request',
       name: 'rel_source_' + key,

@@ -23,8 +23,10 @@ function records($) {
     const date = values.DATE_RECEIVED?.match(/^(\d\d)\/(\d\d)\/(\d{4})$/);
     if (!/^\d{9}$/.test(id) || !date) throw Error('Missing recording number or date');
     const iso = date[3] + '-' + date[1] + '-' + date[2];
-    if (docs.has(id) && docs.get(id) !== iso) throw Error('Conflicting recording dates');
-    docs.set(id, iso);
+    const grantors = /^[1-9]\d*$/.test(values.NO_GRANTORS) ? Number(values.NO_GRANTORS) : null;
+    if (docs.has(id) && (docs.get(id).recorded !== iso || docs.get(id).grantors !== grantors))
+      throw Error('Conflicting recording information');
+    docs.set(id, { recorded: iso, grantors, indexed: values.GRANTOR?.replace(/\s*\(\+\)$/, '') });
   });
   if (!docs.size) throw Error('No deed of trust in recorder grid');
   return docs;
@@ -59,7 +61,43 @@ function plat(text) {
     .replace(/ (?:COLO SPGS|FOUNTAIN)$/, '');
 }
 
-async function collateral(input, readCapture, id, recorded) {
+// Require an independent, surname-first rendering to disambiguate compound
+// surnames. An assessor owner alone does not establish a borrower.
+function confirmedPerson(name, indexed, owners) {
+  const normalize = (text) => text?.trim().toUpperCase().replace(/\./g, '').replace(/\s+/g, ' ');
+  const parts = normalize(name).split(' ');
+  if (
+    parts.length < 2 ||
+    !parts.every((p) => /^[A-Z]+$/.test(p)) ||
+    parts.some((p) => /^(?:INC|LLC|LTD|TRUST|JR|SR|II|III|IV)$/.test(p))
+  )
+    return null;
+  const title = (part) => part.slice(0, 1) + part.slice(1).toLowerCase();
+  for (let i = 1; i < parts.length; i++) {
+    const surname = parts.slice(i);
+    const reverse = surname.concat(parts.slice(0, i)).join(' ');
+    const recorder = normalize(indexed) === reverse;
+    const assessor = owners.some((v) => typeof v === 'string' && normalize(v) === reverse);
+    if (!recorder && !assessor) continue;
+    return {
+      recorder,
+      assessor,
+      person: {
+        first_name: title(parts[0]),
+        middle_name: parts.slice(1, i).map(title).join(' ') || null,
+        last_name: surname.map(title).join(' '),
+        birth_date: null,
+        prefix_name: null,
+        suffix_name: null,
+        us_citizenship_status: null,
+        veteran_status: null,
+      },
+    };
+  }
+  return null;
+}
+
+async function collateral(input, readCapture, id, recorded, grantors, indexed) {
   const property = cheerio.load(await readCapture('trustee-property'));
   const basics = cheerio.load(await readCapture('trustee-basics'));
   const file = ($) =>
@@ -113,14 +151,50 @@ async function collateral(input, readCapture, id, recorded) {
   if (!parts || streets.length !== 1 || streets[0].trim().toUpperCase() !== street)
     throw Error('Trustee address does not match assessor situs');
   const terms = tab(basics, 'Loan Information');
+  // The trustee labels these parties as borrowers. Require agreement with
+  // the independent recorder count, as a grantor alone need not be a borrower.
+  const parties = terms['Grantor (Borrower)']?.trim();
+  const names =
+    parties && !/[,;\/]|\b(?:TRUST|ET AL|LLC)\b/i.test(parties)
+      ? parties.split(/\s+(?:and|&)\s+/i)
+      : [];
+  const borrowers = names.length === grantors ? names : [];
+  const owners = Array.isArray(details.owners_list)
+    ? details.owners_list
+    : details.owners_list?.trim().startsWith('[')
+      ? JSON.parse(details.owners_list)
+      : [];
+  const people = borrowers.map((name) => confirmedPerson(name, indexed, owners)).filter(Boolean);
+  const rate = terms['Interest Rate']?.trim().match(/^(\d+(?:\.\d+)?)\s*%$/);
+  // Preserve the original lender designation, excluding the nominee and boilerplate.
+  const beneficiary = terms['Grantee (Original Beneficiary)']?.replace(/\s+/g, ' ');
+  const holder = terms['Current Holder']?.trim();
+  const nominee = beneficiary?.match(
+    /^(Mortgage Electronic Registration Systems,? Inc\.?)(?=[, ]).*\bas nominee for /i,
+  )?.[1];
+  const lender = beneficiary?.match(
+    /\bas nominee for (.+?)(?:,? its successors and assigns)?\.?$/i,
+  )?.[1];
+  const companies = [holder, nominee].filter((name) =>
+    /\b(?:LLC|INC|CORPORATION|BANK|CREDIT UNION|ASSOCIATION)\b/i.test(name),
+  );
+  // Multiple named original institutions cannot be represented as one lender.
+  // The schema also permits the explicitly identified current holder.
+  const lenderName =
+    lender && !/\bLLC, .*\bLLC\b/i.test(lender) ? lender : companies.find((v) => v === holder);
   const principal = terms['Original Principal Balance'];
   if (!/^\$[\d,]+\.\d{2}$/.test(principal)) throw Error('Missing original principal');
   return {
     parcel,
+    people,
+    companies,
     // The trustee's mailing ZIP can differ from the permit ZIP. The verified
     // assessor situs is the common address across all parcel data groups.
     address: situs(card),
     loan: {
+      borrower_count: borrowers.length || null,
+      lender_name: lenderName || null,
+      note_rate_percent: rate && Number(rate[1]) <= 100 ? Number(rate[1]) : null,
       loan_amount: Number(principal.replace(/[$,]/g, '')),
       mortgage_type:
         {
@@ -181,7 +255,7 @@ function situs(card) {
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const $ = cheerio.load(await readCapture('instrument'));
   const docs = records($);
-  const [[id, recording_date]] = docs;
+  const [[id, { recorded: recording_date, grantors, indexed }]] = docs;
   if (
     docs.size !== 1 ||
     (input.captures.request_identifier && input.captures.request_identifier !== id)
@@ -189,7 +263,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Expected one matching instrument');
   }
   const matched = input.captures.captures.some((c) => c.name !== 'instrument')
-    ? await collateral(input, readCapture, id, recording_date)
+    ? await collateral(input, readCapture, id, recording_date, grantors, indexed)
     : null;
   async function source(key, entities) {
     const to = 'source_http_request_' + key.replace(/-/g, '_');
@@ -264,5 +338,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await source('trustee-basics', ['loan', 'deed']);
     await source('trustee-property', ['loan', 'normalized_address']);
     await source('card', ['parcel', 'normalized_address']);
+    async function party(type, index, data, sources) {
+      const from = type + '_' + (index + 1);
+      await writeJson(from, data);
+      await writeRelationship({
+        type: type + '_has_loan',
+        name: 'rel_' + from + '_loan',
+        from,
+        to: 'loan',
+      });
+      for (const key of sources)
+        await writeRelationship({
+          type: type + '_has_source_http_request',
+          name: 'rel_' + from + '_' + key,
+          from,
+          to: 'source_http_request_' + key,
+        });
+    }
+    for (const [index, name] of matched.companies.entries())
+      await party('company', index, { name, sunbiz_document_number: null }, ['trustee_basics']);
+    for (const [index, entry] of matched.people.entries()) {
+      const sources = ['trustee_basics'];
+      if (entry.recorder) sources.push('instrument');
+      if (entry.assessor) sources.push('card');
+      await party('person', index, entry.person, sources);
+    }
   }
 }
