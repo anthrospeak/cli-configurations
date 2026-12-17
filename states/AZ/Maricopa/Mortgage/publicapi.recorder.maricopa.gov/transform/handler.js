@@ -2465,11 +2465,12 @@ const engineTexts = (pages) =>
     .filter((engine) => pages.every((page) => typeof page[engine] === 'string'))
     .map((engine) => pages.map((page) => page[engine]).join('\n'))
 
-// The parcel the document prints, in this county's format. A wrong digit would name another
-// property, so every OCR engine has to read the same number.
+// The parcel exactly as the document prints it. Every OCR engine has to read the same number:
+// otherwise it is not known what the document prints.
 function printedParcel(pages) {
-  const read = engineTexts(pages).map((text) => countyParcel(parcelId(text) ?? ''))
-  return read.length && read.every((id) => id && id === read[0]) ? read[0] : null
+  const read = engineTexts(pages).map((text) => parcelId(text))
+  const bare = (id) => id?.replace(/[^0-9A-Z]/g, '')
+  return read.length && read.every((id) => id && bare(id) === bare(read[0])) ? read[0] : null
 }
 
 // 'Example Trustee Services, LLC, 1 Test St, City, VA 20000 (herein "Trustee")': the address stands
@@ -2517,13 +2518,6 @@ function laterPages(loan, pages, companyBorrower) {
   )
     loan.note_amount = null
   return loan
-}
-
-// This county's parcel number, as the assessor parcel number, 123-45-678A. Anything else is not one.
-function countyParcel(printed) {
-  const id = printed.toUpperCase().replace(/[^0-9A-Z]/g, '')
-  const m = /^\d{8}[A-Z]?$/.exec(id)
-  return m ? (m[1] ?? m[0]) : null
 }
 
 // ---- dates ----

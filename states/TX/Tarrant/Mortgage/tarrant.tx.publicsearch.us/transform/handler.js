@@ -2465,11 +2465,12 @@ const engineTexts = (pages) =>
     .filter((engine) => pages.every((page) => typeof page[engine] === 'string'))
     .map((engine) => pages.map((page) => page[engine]).join('\n'))
 
-// The parcel the document prints, in this county's format. A wrong digit would name another
-// property, so every OCR engine has to read the same number.
+// The parcel exactly as the document prints it. Every OCR engine has to read the same number:
+// otherwise it is not known what the document prints.
 function printedParcel(pages) {
-  const read = engineTexts(pages).map((text) => countyParcel(parcelId(text) ?? ''))
-  return read.length && read.every((id) => id && id === read[0]) ? read[0] : null
+  const read = engineTexts(pages).map((text) => parcelId(text))
+  const bare = (id) => id?.replace(/[^0-9A-Z]/g, '')
+  return read.length && read.every((id) => id && bare(id) === bare(read[0])) ? read[0] : null
 }
 
 // 'Example Trustee Services, LLC, 1 Test St, City, VA 20000 (herein "Trustee")': the address stands
@@ -2518,10 +2519,6 @@ function laterPages(loan, pages, companyBorrower) {
     loan.note_amount = null
   return loan
 }
-
-// The account printed on this county's documents ("PIN: 000...") is not saved: on a tested deed of
-// trust it named no account of the appraisal district, and the address had another one.
-const countyParcel = () => null
 
 // ---- dates ----
 // The dates clerks write -> YYYY-MM-DD. The CLI's engine has no Intl, so the zones follow the US
