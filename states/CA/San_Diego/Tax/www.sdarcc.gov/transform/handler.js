@@ -1,3 +1,40 @@
+// SanGIS Parcels dictionary, NUCLEUS codes. Generalized assessor
+// zoning can differ from the municipality's current zoning ordinance.
+function parcelProperty(row) {
+  const property = {
+    parcel_identifier: row.apn,
+    property_type: 'LandParcel',
+    property_legal_description_text: row.legldesc?.trim() || null,
+    subdivision: row.subname?.trim() || null,
+    number_of_units: Number.isInteger(row.unitqty) && row.unitqty > 0 ? row.unitqty : null,
+  }
+  if (row.total_lvg_area > 0) property.build_status = 'Improved'
+
+  const zones = {
+    '00': 'Unzoned/other',
+    10: 'Single family residential (R-1)',
+    11: 'Restricted single family residential',
+    20: 'Minor multiple (R-2)',
+    21: 'Restricted minor multiple residential',
+    30: 'Restricted multiple (R-3)',
+    31: 'Restricted multi value',
+    40: 'Multiple residential (R-4)',
+    41: 'Restricted multiple residential',
+    50: 'Restricted commercial',
+    60: 'Commercial',
+    70: 'Industrial (M-zoned)',
+    80: 'Agricultural',
+    90: 'Special and/or miscellaneous',
+  }
+  const zone = String(row.nucleus_zone_cd ?? '').trim()
+  if (/^\d{2}$/.test(zone) && zones[zone])
+    property.zoning = 'Assessor ' + zone + ' - ' + zones[zone]
+  const use = String(row.nucleus_use_cd ?? '').trim()
+  if (/^(109|11[0-9])$/.test(use)) property.property_usage_type = 'Residential'
+  if (use === '115' || use === '119') property.structure_form = 'SingleFamilyDetached'
+  return property
+}
+
 function address(row) {
   const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(row.situs_zip?.trim())
   const direction = (value) => (/^(N|NE|E|SE|S|SW|W|NW)$/.test(value) ? value : null)
@@ -31,6 +68,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (
     !/^\d{10}$/.test(row?.apn) ||
     data.features.length !== 1 ||
+    data.exceededTransferLimit ||
     where !== `apn='${row.apn}'` ||
     (input.parcel && input.parcel.parcel_identifier !== row.apn)
   )
@@ -47,15 +85,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcelSource = await source('parcel')
   await writeJson('normalized_address', address(row))
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
-  const property = {
-    parcel_identifier: row.apn,
-    property_type: 'LandParcel',
-    property_legal_description_text: row.legldesc?.trim() || null,
-    subdivision: row.subname?.trim() || null,
-    number_of_units: Number.isInteger(row.unitqty) && row.unitqty > 0 ? row.unitqty : null,
-  }
-  if (row.total_lvg_area > 0) property.build_status = 'Improved'
-  await writeJson('property', property)
+  await writeJson('property', parcelProperty(row))
   const center = data.features[0].centroid
   if (
     !Number.isFinite(center?.x) ||
@@ -71,6 +101,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     range: null,
     section: null,
     block: null,
+    lot: /^LOT\s+(\d+[A-Z]?)(?=\s|\*|\\|$)/i.exec(row.legldesc?.trim())?.[1] ?? null,
   })
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_location', 'property', 'location')
@@ -107,6 +138,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     period_start_date: null,
     period_end_date: null,
   })
+  // The secured roll gives a combined exemption total only. Its
+  // Proposition 13 text describes an assessment cap, not an exemption type.
+  if (Number.isFinite(assessment.Total_exemptions_value) && assessment.Total_exemptions_value > 0) {
+    await writeJson('tax_exemption', {
+      tax_year: Number(assessment.Assessment_year),
+      exemption_value: assessment.Total_exemptions_value,
+    })
+    await link('tax_has_exemptions', 'tax', 'tax_exemption')
+    await link('tax_exemption_has_source_http_request', 'tax_exemption', rollSource)
+  }
+  await writeJson('tax_authority', {
+    authority_name: 'County of San Diego',
+    authority_category: 'County',
+    authority_account_identifier: null,
+  })
+  await link('tax_has_authority', 'tax', 'tax_authority')
+  await link('property_has_tax_authority', 'property', 'tax_authority')
+  await link('tax_authority_has_source_http_request', 'tax_authority', rollSource)
   await link('property_has_tax', 'property', 'tax')
   await link('property_has_file', 'property', 'file')
   await link('tax_has_file', 'tax', 'file')
