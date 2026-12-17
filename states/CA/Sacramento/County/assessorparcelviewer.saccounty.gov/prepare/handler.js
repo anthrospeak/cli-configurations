@@ -4,12 +4,6 @@ function parcelId(row) {
   return id
 }
 
-export async function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map(parcel_id => ({ parcel_id }))
-  if (!Array.isArray(rows)) throw Error('Pass seed rows or parcel_ids in --params')
-  return rows.map(row => ({ ...row, request_identifier: parcelId(row) }))
-}
-
 const parcels = 'https://assessorparcelviewer.saccounty.gov/GISWebService/api/gisapps/parcels/'
 
 export async function fetch({ input, tools }) {
