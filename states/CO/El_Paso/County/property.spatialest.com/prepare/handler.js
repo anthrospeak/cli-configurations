@@ -13,13 +13,6 @@ function parcelId(input) {
   return id;
 }
 
-// Parcel snapshots are driven by the caller's seed set, independent of date range.
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }));
-  if (!Array.isArray(rows) || !rows.length) throw Error('Supply params.rows or params.parcel_ids');
-  return rows.map((row) => ({ ...row, request_identifier: parcelId(row) }));
-}
-
 export async function fetch({ input, tools }) {
   const id = parcelId(input);
   const base = 'https://property.spatialest.com/co/elpaso/';
