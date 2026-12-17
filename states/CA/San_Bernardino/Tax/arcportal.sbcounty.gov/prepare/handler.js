@@ -6,13 +6,6 @@ function parcelId(row) {
   return id.slice(0, 9)
 }
 
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }))
-  if (!Array.isArray(rows)) throw Error('Provide params.rows or params.parcel_ids')
-  rows.forEach(parcelId)
-  return rows
-}
-
 // govPIMS sends its anonymous profile (PID=5) with every public parcel report.
 // The CLI's crypto module has no cipher API. Reproduce the portal's single
 // AES-256 CBC block from its public config, without user credentials or cookies.

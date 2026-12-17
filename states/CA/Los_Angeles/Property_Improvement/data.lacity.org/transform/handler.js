@@ -20,10 +20,38 @@ function address(street, city, zip) {
   };
 }
 
+function positiveInteger(value) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
+
+function assessorProperty(parcel) {
+  const legal = parcel.LegalDescription?.trim() || null;
+  const property = {
+    parcel_identifier: parcel.AIN,
+    property_legal_description_text: legal,
+    property_type: positiveInteger(parcel.SqftMain) ? 'Building' : 'LandParcel',
+    property_structure_built_year: positiveInteger(parcel.YearBuilt),
+    number_of_units: positiveInteger(parcel.NumOfUnits),
+    zoning: parcel.ZoningPDB?.trim() || null,
+  };
+  if (/family residence|apartment|residential/i.test(parcel.UseType))
+    property.property_usage_type = 'Residential';
+  if (property.property_structure_built_year && property.property_type === 'Building')
+    property.build_status = 'Improved';
+  if (parcel.ParcelType === 'Regular Fee Parcel') property.ownership_estate_type = 'FeeSimple';
+  if (parcel.UseCode2ndDigit === 'Double, Duplex, or Two Units') property.structure_form = 'Duplex';
+  const tract = /^(TRACT\s+(?:NO\.?|#)\s*\d+)\b/i.exec(legal) ||
+    /^([A-Z][A-Z .'-]+?)\s+LOT\s+\w+\s+BLK\b/i.exec(legal);
+  if (tract) property.subdivision = tract[1];
+  return property;
+}
+
 function category(row) {
   const type = row.permit_type || '';
   if (/solar/i.test(type) || row.solar === 'Y') return 'Solar';
   if (/re-?roof|roofing/i.test(row.work_desc)) return 'Roofing';
+  if (/replace\b.*\b(?:windows?|doors?)\b/i.test(row.work_desc)) return 'ExteriorOpeningsAndFinishes';
   if (/pool|spa\b/i.test(type)) return 'PoolSpaInstallation';
   if (/addition/i.test(type)) return 'BuildingAddition';
   if (/demolition/i.test(type)) return 'Demolition';
@@ -40,8 +68,8 @@ function action(row) {
   if (/addition/i.test(row.permit_type)) return 'Addition';
   if (/demolition/i.test(row.permit_type)) return 'Remove';
   if (/re-?plaster|repair/i.test(row.work_desc)) return 'Repair';
-  if (/replace/i.test(row.work_desc)) return 'Replacement';
-  if (/alteration|remodel/i.test(row.work_desc)) return 'Alteration';
+  if (/replace|re-?roof/i.test(row.work_desc)) return 'Replacement';
+  if (/alteration|remodel|revise/i.test(row.work_desc)) return 'Alteration';
   return null;
 }
 
@@ -53,22 +81,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       (input.parcel && input.parcel.parcel_identifier.replace(/-/g, '') !== ain))
     throw Error('LADBS parcel identity mismatch');
 
-  // This group permits a single parcel-to-improvement relationship.
   const permits = rows.filter(r => r.permit_nbr && r.issue_date && r.primary_address);
   permits.sort((a, b) => b.issue_date.localeCompare(a.issue_date) || b.permit_nbr.localeCompare(a.permit_nbr));
   if (!permits.length) throw Error('No issued permits with an address');
-  const row = permits[0];
-  const finaled = row.status_desc === 'Permit Finaled';
-  const completed = finaled || /^CofO (Issued|Corrected)$/.test(row.status_desc);
-  const status = completed ? 'Completed' : /cancel|revok/i.test(row.status_desc) ? 'Cancelled' :
-    row.status_desc === 'Issued' ? 'Permitted' : null;
-  const permit = {
-    permit_number: row.permit_nbr, permit_issue_date: row.issue_date.slice(0, 10),
-    application_received_date: row.submitted_date?.slice(0, 10) || null,
-    improvement_type: category(row), improvement_action: action(row), improvement_status: status,
-    permit_close_date: finaled ? row.status_date?.slice(0, 10) || null : null,
-    completion_date: null, contractor_type: null,
-  };
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
@@ -81,26 +96,109 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Assessor address does not match the source APN');
   const normalized = address(parcel.SitusStreet, parcel.SitusCity, parcel.SitusZipCode);
   if (!normalized.street_number || !normalized.street_name) throw Error('Incomplete assessor situs');
-  // LADBS can give a range such as "520-520 1/2". Only accept a
-  // range when the assessor number is an endpoint on the same street.
-  const source = address(row.primary_address.replace(/^(\d+-\d+) 1\/2\s+/, '$1 '));
-  if (!source.street_number?.split('-').includes(normalized.street_number) ||
-      source.street_name !== normalized.street_name ||
-      source.street_suffix_type !== normalized.street_suffix_type ||
-      source.unit_identifier !== normalized.unit_identifier ||
-      ['street_pre_directional_text', 'street_post_directional_text'].some(
-        key => source[key] && normalized[key] && source[key] !== normalized[key]))
-    throw Error('Source street and assessor situs disagree');
   await writeJson('normalized_address', normalized);
   await writeJson('source_http_request_detail', detail);
   if (input.capture_documents?.detail)
     await link('source_http_request_has_source_document', 'source_http_request_detail', input.capture_documents.detail);
-  await writeJson('property_improvement', permit);
+  await writeJson('property', assessorProperty(parcel));
+  await link('property_has_source_http_request', 'property', 'source_http_request_detail');
+  await link('parcel_has_source_http_request', 'parcel', 'source_http_request_detail');
   await writeJson('source_http_request', capture.request);
   if (input.capture_documents?.permits)
     await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permits);
-  await link('parcel_has_property_improvement', 'parcel', 'property_improvement');
-  await link('property_improvement_has_address', 'property_improvement', 'normalized_address');
-  await link('property_improvement_has_source_http_request', 'property_improvement', 'source_http_request');
   await link('normalized_address_has_source_http_request', 'normalized_address', 'source_http_request_detail');
+
+  const seen = new Set();
+  for (const row of permits) {
+    // LADBS can give a range such as "520-520 1/2". Only accept a
+    // range when the assessor number is an endpoint on the same street.
+    const source = address(row.primary_address.replace(/^(\d+-\d+) 1\/2\s+/, '$1 '));
+    if (!source.street_number?.split('-').includes(normalized.street_number) ||
+        source.street_name !== normalized.street_name ||
+        source.street_suffix_type !== normalized.street_suffix_type ||
+        source.unit_identifier !== normalized.unit_identifier ||
+        ['street_pre_directional_text', 'street_post_directional_text'].some(
+          key => source[key] && normalized[key] && source[key] !== normalized[key]))
+      throw Error('Source street and assessor situs disagree');
+
+    if (seen.has(row.permit_nbr)) continue;
+    seen.add(row.permit_nbr);
+    const primary = seen.size === 1;
+    const name = primary ? 'property_improvement' : 'property_improvement_' + seen.size;
+    const finaled = row.status_desc === 'Permit Finaled';
+    const completed = finaled || /^CofO (Issued|Corrected)$/.test(row.status_desc);
+    const status = completed ? 'Completed' : /cancel|revok/i.test(row.status_desc) ? 'Cancelled' :
+      row.status_desc === 'Issued' ? 'Permitted' : null;
+    const permit = {
+      permit_number: row.permit_nbr, permit_required: true, permit_issue_date: row.issue_date.slice(0, 10),
+      application_received_date: row.submitted_date?.slice(0, 10) || null,
+      improvement_type: category(row), improvement_action: action(row), improvement_status: status,
+      permit_close_date: finaled ? row.status_date?.slice(0, 10) || null : null,
+      completion_date: null, contractor_type: null,
+    };
+    await writeJson(name, permit);
+    await link('property_has_property_improvement', 'property', name);
+    await link('property_improvement_has_source_http_request', name, 'source_http_request');
+    if (primary) {
+      await link('parcel_has_property_improvement', 'parcel', name);
+      await link('property_improvement_has_address', name, 'normalized_address');
+    }
+
+    // Scope construction facts to the work described by this permit.
+    const stories = /\b(\d+)[- ]story dwelling\b/i.exec(row.work_desc)?.[1];
+    const composition = /composition shingles/i.test(row.work_desc);
+    if (stories || composition) {
+      const structure = {
+        architectural_style_type: null,
+        attachment_type: null,
+        exterior_wall_material_primary: null,
+        exterior_wall_material_secondary: null,
+        exterior_wall_condition: null,
+        exterior_wall_insulation_type: null,
+        flooring_material_primary: null,
+        flooring_material_secondary: null,
+        subfloor_material: null,
+        flooring_condition: null,
+        interior_wall_structure_material: null,
+        interior_wall_surface_material_primary: null,
+        interior_wall_surface_material_secondary: null,
+        interior_wall_finish_primary: null,
+        interior_wall_finish_secondary: null,
+        interior_wall_condition: null,
+        roof_covering_material: null,
+        roof_underlayment_type: null,
+        roof_structure_material: null,
+        roof_design_type: null,
+        roof_condition: null,
+        roof_age_years: null,
+        gutters_material: null,
+        gutters_condition: null,
+        roof_material_type: null,
+        foundation_type: null,
+        foundation_material: null,
+        foundation_waterproofing: null,
+        foundation_condition: null,
+        ceiling_structure_material: null,
+        ceiling_surface_material: null,
+        ceiling_insulation_type: null,
+        ceiling_height_average: null,
+        ceiling_condition: null,
+        exterior_door_material: null,
+        interior_door_material: null,
+        window_frame_material: null,
+        window_glazing_type: null,
+        window_operation_type: null,
+        window_screen_material: null,
+        primary_framing_material: null,
+        secondary_framing_material: null,
+        structural_damage_indicators: null,
+      };
+      if (stories) structure.number_of_stories = Number(stories);
+      if (composition) structure.roof_material_type = 'Composition';
+      const building = 'structure_' + seen.size;
+      await writeJson(building, structure);
+      await link('property_improvement_has_structure', name, building);
+      await link('structure_has_source_http_request', building, 'source_http_request');
+    }
+  }
 }
