@@ -97,8 +97,7 @@ function stripWatermark(s, minLength = 2) {
     .filter(Boolean)
     .filter((tok) => {
       const t = tok.toUpperCase().replace(/[^A-Z]/g, '');
-      const frag =
-        t.length >= minLength && WATERMARKS.some((w) => w.includes(t) || similarity(t, w) >= 0.75);
+      const frag = t.length >= minLength && WATERMARKS.some((w) => w.includes(t) || similarity(t, w) >= 0.75);
       return !(frag && !KEEP.has(t));
     })
     .join(' ');
@@ -331,9 +330,7 @@ function extract(input) {
     if (m && m[1].length < 300 && /^[A-Z]/.test(m[1])) raw = m[1];
   }
   if (raw === null) {
-    m = /(?<![A-Za-z])by[\W_]*\s*(.+?)\s*(?:[\W_]*[[I]?NOTE:|\(individually and collectively)/is.exec(
-      text,
-    );
+    m = /(?<![A-Za-z])by[\W_]*\s*(.+?)\s*(?:[\W_]*[[I]?NOTE:|\(individually and collectively)/is.exec(text);
     if (m && m[1].length < 200) [raw, onePerLine] = [m[1].replaceAll('_', ' '), true];
   }
   if (raw === null) {
@@ -552,9 +549,7 @@ function instrumentFacts(text) {
   }
   if (legal_description)
     legal_description = tidyPhrase(
-      legal_description.split(
-        /\s+\S{0,8}\s*-?\s*(?:Sing\w*\s+Famil|Fannie\s*Ma[ce]|UNIFORM INSTRUMENT)/i,
-      )[0],
+      legal_description.split(/\s+\S{0,8}\s*-?\s*(?:Sing\w*\s+Famil|Fannie\s*Ma[ce]|UNIFORM INSTRUMENT)/i)[0],
       600,
     );
   const condominium_rider = riderTicked(flat, 'Condominium Rider');
@@ -598,13 +593,15 @@ var PARCEL_LABELS = [
   // Duval County real estate number
   String.raw`\bPIN\b`,
 ].map(
-  (label) =>
-    new RegExp(String.raw`(?:^|[^A-Za-z])(?:` + label + String.raw`)\s*[#:.]?\s*[#:]?\s*(.*)`, 'i'),
+  (label) => new RegExp(String.raw`(?:^|[^A-Za-z])(?:` + label + String.raw`)\s*[#:.]?\s*[#:]?\s*(.*)`, 'i'),
 );
 function parcelId(text) {
   // A labeled Lake folio can pass the same checksum as a MERS number.
   // Recognize the county's grouped format before checking generic identifiers.
-  const folio = /\b(?:PIN|APN|FOLIO|PARCEL(?:\s+ID)?)\s*[:;#.]?\s*(\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{3}-[A-Z0-9]{5})\b/i.exec(text);
+  const folio =
+    /\b(?:PIN|APN|FOLIO|PARCEL(?:\s+ID)?)\s*[:;#.]?\s*(\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{3}-[A-Z0-9]{5})\b/i.exec(
+      text,
+    );
   if (folio) return folio[1].toUpperCase();
   const lines = text.split('\n');
   for (const label of PARCEL_LABELS) {
@@ -1150,9 +1147,7 @@ function coverParcel(reading, texts) {
 function finish(reading, recordDate, texts) {
   const f = reading.fields;
   const term = termFromDates(f.note_date, f.maturity_date) ?? f.term_months;
-  const review = reading.review.filter(
-    (r) => !keyFields.some((k) => r === 'missing ' + k && !isBlank(f[k])),
-  );
+  const review = reading.review.filter((r) => !keyFields.some((k) => r === 'missing ' + k && !isBlank(f[k])));
   const fields = {
     loan_amount: f.loan_amount,
     note_amount: f.loan_amount,
@@ -1203,7 +1198,7 @@ function textsOf(pages) {
   }
   return texts;
 }
-var pagesToRead = 4;
+
 function record(pages, recordDate) {
   const cover = pages.length > 1 && isCoverSheet(pages[0].vision ?? pages[0].livetext ?? '');
   const start = cover ? 1 : 0;
@@ -1252,14 +1247,82 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   ) {
     throw Error('Mortgage document does not match the Lake clerk transaction');
   }
-  const pages = ocr(readCaptureBytes('document'), { engines: true, pages: pagesToRead });
+  const pages = ocr(readCaptureBytes('document'), { engines: true });
   const text = pages.map((page) => (page.tesseract ? { vision: page.tesseract } : page));
-  const { fields } = record(text, recordDate);
+  const { fields } = record(text.slice(0, 4), recordDate);
   const address = toAddress(fields.property_address, { state: 'FL', county: 'Lake' });
   if (!address.street_name || !address.street_number || address.state_code !== 'FL') {
     throw Error('No readable Florida property address in Lake mortgage');
   }
   const loan = toLoan({ ...fields, instrumentNumber, recordDate }, '12069');
+  // Keep the parcel and situs parser on the original opening pages. Later
+  // riders can have other addresses, and rate caps are not initial rates.
+  const full = pages
+    .map((p) => p.vision || p.tesseract || p.livetext || '')
+    .join(' ')
+    .replace(/\s+/g, ' ');
+  const riders = pages
+    .slice(3)
+    .map((p) => p.vision || p.tesseract || p.livetext || '')
+    .join(' ')
+    .replace(/\s+/g, ' ');
+  const parties = (label) =>
+    $('.detailLabel')
+      .filter((_, el) => $(el).text().trim() === label)
+      .next()
+      .children('span')
+      .toArray()
+      .map((el) => $(el).text().trim())
+      .filter(Boolean);
+  const grantees = parties('Grantee:').filter(
+    (s) => s && !/\bMERS\b|MORTGAGE ELECTRONIC REGISTRATION/i.test(s),
+  );
+  if (
+    !loan.lender_name &&
+    grantees.length === 1 &&
+    /\b(?:BANK|CREDIT UNION|MORTGAGE|LENDING)\b/i.test(grantees[0])
+  ) {
+    loan.lender_name = grantees[0];
+  }
+  // Do not count grantor aliases or a nominee as additional borrowers.
+  if (
+    !loan.borrower_count &&
+    /\bmortgagor is [^,;.]{2,80} and [^,;.]{2,80},\s*(?:wife and husband|husband and wife)\./i.test(full)
+  ) {
+    loan.borrower_count = 2;
+  }
+  if (/\bhome equity (?:line of credit|credit line)\b/i.test(full)) {
+    // The maximum secured commitment is not a disbursed note balance.
+    if (/maximum (?:unpaid loan indebtedness|principal sum)|fluctuating from time to time/i.test(full))
+      loan.note_amount = null;
+    if (/and a[il]{2} refinanc[-\s]*ings,? renewals/i.test(full) && loan.loan_purpose_type === 'Refinance')
+      loan.loan_purpose_type = null;
+  }
+  if (/\badjustable rate rider (?:is|to)|\bthis (?:fixed\s*\/\s*)?adjustable rate rider\b/i.test(riders)) {
+    loan.interest_rate_type = 'Adjustable';
+  }
+  const initial = full.match(/\binitial (?:fixed )?interest rate of\s*(\d{1,2})\s*\.\s*(\d{1,5})\s*%/i);
+  if (initial) loan.note_rate_percent = Number(initial[1] + '.' + initial[2]);
+  if (
+    /\b(?:planned unit development|PUD) rider (?:is|to)|\bthis (?:planned unit development|PUD) rider\b/i.test(
+      riders,
+    )
+  )
+    loan.planned_unit_development_rider_indicator = true;
+  if (/\b(?:this condominium rider|condominium rider is made)\b/i.test(riders))
+    loan.condominium_rider_indicator = true;
+  if (/\bthis second home rider\b/i.test(riders)) loan.occupancy = 'SecondHome';
+  else if (
+    /\bthis (?:1-4 family|investment property) rider\b/i.test(riders) &&
+    /occupancy.{0,80}deleted/i.test(riders)
+  )
+    loan.occupancy = 'Investment';
+  else if (
+    !loan.occupancy &&
+    !/occupancy.{0,80}deleted/i.test(riders) &&
+    /\b(?:must|shall) occupy.{0,80}property as borrower['’]?s principal residence/i.test(full)
+  )
+    loan.occupancy = 'PrimaryResidence';
   await writeJson('loan', loan);
   await writeJson('normalized_address', address);
   async function link(type, from, to) {
@@ -1276,6 +1339,52 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   }
   const detail = await source('mortgage');
   const pdf = await source('document');
+  // The clerk indexes surnames first and may include aliases. Only split
+  // names independently present in given-name order in the instrument.
+  let companyIndex = 0;
+  for (const name of new Set(parties('Grantee:'))) {
+    if (!/\b(?:BANK|CREDIT UNION|MORTGAGE|LENDING|INC|LLC|CORP|CORPORATION)\b/i.test(name)) continue;
+    const key = 'company_' + ++companyIndex;
+    await writeJson(key, { name, sunbiz_document_number: null });
+    await link('company_has_loan', key, 'loan');
+    await link('company_has_source_http_request', key, detail);
+  }
+  const grantors = [...new Set(parties('Grantor:'))];
+  if (grantors.length === loan.borrower_count) {
+    const words = ' ' + full.toUpperCase().replace(/[^A-Z]+/g, ' ') + ' ';
+    const title = (s) => s[0] + s.slice(1).toLowerCase();
+    for (const [index, name] of grantors.entries()) {
+      if (
+        !/^[A-Z]+ [A-Z]+(?: [A-Z]+)?$/.test(name) ||
+        /\b(?:LLC|INC|TRUST|CORP|BANK|JR|SR|III|II)\b/.test(name)
+      )
+        continue;
+      const [last, first, middle] = name.split(' ');
+      if (!words.includes(' ' + [first, middle, last].filter(Boolean).join(' ') + ' ')) continue;
+      const key = 'person_' + (index + 1);
+      await writeJson(key, {
+        first_name: title(first),
+        last_name: title(last),
+        middle_name: middle ? title(middle) : null,
+        prefix_name: null,
+        suffix_name: null,
+        birth_date: null,
+        us_citizenship_status: null,
+        veteran_status: null,
+      });
+      await link('person_has_loan', key, 'loan');
+      await link('person_has_source_http_request', key, detail);
+      await link('person_has_source_http_request', key, pdf);
+    }
+  }
+  const bookPage = field('Book / Page:').match(/^(\d+)\s*\/\s*(\d+)$/);
+  await writeJson('deed', {
+    deed_type: 'Mortgage',
+    instrument_number: instrumentNumber,
+    ...(bookPage ? { book: bookPage[1], page: bookPage[2] } : {}),
+  });
+  await link('loan_has_deed', 'loan', 'deed');
+  await link('deed_has_source_http_request', 'deed', detail);
   await link('loan_has_address', 'loan', 'normalized_address');
   await link('loan_has_source_http_request', 'loan', detail);
   await link('loan_has_source_http_request', 'loan', pdf);

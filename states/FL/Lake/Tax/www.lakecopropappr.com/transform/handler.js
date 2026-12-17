@@ -49,6 +49,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (/^(SINGLE FAMILY|MULTI FAMILY|RESIDENTIAL)\b/i.test(parcel.LandUseDescription)) {
     property.property_usage_type = 'Residential';
   }
+  if (
+    /^SINGLE FAMILY\b/i.test(parcel.LandUseDescription) &&
+    parcel.Vacant === 'No' &&
+    $('.property_building').length === 1
+  )
+    property.number_of_units = 1;
   await writeJson('property', property);
   await link('property_has_source_http_request', 'property', gis);
   await link('property_has_source_http_request', 'property', appraiser);
@@ -92,14 +98,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   await link('normalized_address_has_source_http_request', 'normalized_address', appraiser);
   await link('property_has_address', 'property', 'normalized_address');
+  const legal = property.property_legal_description_text || '';
+  const lot = legal.match(/\bLOT\s+([A-Z0-9-]+)(?=\s+(?:BLK|BLOCK|PB|OR[B]?)\b|,|$)/i);
+  const block = legal.match(/\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)\b/i);
   await writeJson('location', {
     township: parcel.Township || null,
     range: parcel.Range || null,
     section: parcel.Section || null,
-    block: null,
+    block: block?.[1] || null,
+    ...(lot ? { lot: lot[1] } : {}),
   });
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', gis);
+  if (lot || block) await link('location_has_source_http_request', 'location', appraiser);
 
   await writeJson('file', {
     name: 'Lake County Property Appraiser record card',
@@ -144,8 +155,81 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (municipality) tax.city_taxable_value_amount = amount(municipality[3]);
   const total = rows.find((row) => /^Total:/i.test(row[4]));
   if (total) tax.millage_rate = amount(total[4].replace(/^Total:\s*/i, ''));
+  const districts = rows.filter((r) => r.length === 6 && r[0] && r[1].startsWith('$'));
+  const hospital = districts.find((r) => /HOSPITAL DIST/i.test(r[0]));
+  if (hospital) tax.hospital_taxable_value_amount = amount(hospital[3]);
+  const special = districts.filter((r) => /WATER AUTHORITY|WATER MGMT DIST|\bMSTU\b/i.test(r[0]));
+  if (special.length && special.every((r) => r[3] === special[0][3]))
+    tax.special_district_taxable_value_amount = amount(special[0][3]);
+  const land = $('#cphMain_gvLandData tr')
+    .toArray()
+    .map((tr) => $(tr).children('td'))
+    .filter((row) => row.length === 9);
+  if (land.length)
+    tax.property_land_amount = land.reduce((sum, row) => sum + amount(row.eq(8).text().trim()), 0);
+  const values = $('.property_building')
+    .toArray()
+    .map(
+      (el) =>
+        $(el)
+          .text()
+          .match(/Building Value:\s*(\$[\d,.]+)/i)?.[1],
+    );
+  if (values.length && values.every(Boolean)) {
+    tax.property_building_amount = values.reduce((sum, v) => sum + amount(v), 0);
+  }
+  const savings = amount(county[2]) - amount(county[3]);
+  if (savings >= 0) tax.property_exemption_amount = savings;
+  if (districts.length && districts.every((r) => r[3] === county[3]))
+    tax.property_taxable_value_amount = amount(county[3]);
+  const checks = $('.exemptionline')
+    .toArray()
+    .filter((el) => $(el).find('.exemptioncheckmark').text().trim() === '✓')
+    .map((el) => $(el).find('.exemptionname').text().trim().replace(/\s+/g, ' '));
+  const homestead = checks.some((s) => /^Homestead Exemption\b/i.test(s));
+  const additional = checks.some((s) => /^Additional Homestead Exemption\b/i.test(s));
+  if (homestead && amount(county[1]) >= amount(county[2]))
+    tax.homestead_cap_loss_amount = amount(county[1]) - amount(county[2]);
+  const baseExemption = school ? amount(school[2]) - amount(school[3]) : null;
+  const split =
+    homestead && additional && checks.length === 2 && baseExemption > 0 && savings > baseExemption;
+  function category(name) {
+    if (/^CITY OF /i.test(name)) return 'Municipal';
+    if (/^SCHOOL BOARD/i.test(name)) return 'School Board';
+    if (/HOSPITAL DIST/i.test(name)) return 'Hospital District';
+    if (/WATER AUTHORITY|WATER MGMT DIST/i.test(name)) return 'Water District';
+    if (/^LAKE COUNTY\b/i.test(name)) return 'County';
+    return null;
+  }
   await writeJson('tax', tax);
   await link('tax_has_file', 'tax', 'file');
   await link('property_has_tax', 'property', 'tax');
   await link('tax_has_source_http_request', 'tax', appraiser);
+  for (const [i, row] of districts.entries()) {
+    const key = 'tax_authority_' + (i + 1);
+    await writeJson(key, {
+      authority_name: row[0],
+      authority_account_identifier: null,
+      authority_category: category(row[0]),
+    });
+    await link('tax_authority_has_source_http_request', key, appraiser);
+    if (row === county) {
+      await link('tax_has_authority', 'tax', key);
+      await link('property_has_tax_authority', 'property', key);
+    }
+  }
+  for (const [active, type, value] of [
+    [homestead, 'Homestead', baseExemption],
+    [additional, 'Add. Homestead', savings - baseExemption],
+  ]) {
+    if (!active) continue;
+    const key = type === 'Homestead' ? 'tax_exemption_1' : 'tax_exemption_2';
+    await writeJson(key, {
+      tax_year: tax.tax_year,
+      exemption_type: type,
+      ...(split ? { exemption_value: value } : {}),
+    });
+    await link('tax_exemption_has_source_http_request', key, appraiser);
+    if (type === 'Homestead') await link('tax_has_exemptions', 'tax', key);
+  }
 }

@@ -49,6 +49,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (/^(SINGLE FAMILY|MULTI FAMILY|RESIDENTIAL)\b/i.test(parcel.LandUseDescription)) {
     property.property_usage_type = 'Residential';
   }
+  if (
+    /^SINGLE FAMILY\b/i.test(parcel.LandUseDescription) &&
+    parcel.Vacant === 'No' &&
+    $('.property_building').length === 1
+  )
+    property.number_of_units = 1;
   await writeJson('property', property);
   await link('property_has_source_http_request', 'property', gis);
   await link('property_has_source_http_request', 'property', appraiser);
@@ -92,14 +98,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   await link('normalized_address_has_source_http_request', 'normalized_address', appraiser);
   await link('property_has_address', 'property', 'normalized_address');
+  const legal = property.property_legal_description_text || '';
+  const lot = legal.match(/\bLOT\s+([A-Z0-9-]+)(?=\s+(?:BLK|BLOCK|PB|OR[B]?)\b|,|$)/i);
+  const block = legal.match(/\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)\b/i);
   await writeJson('location', {
     township: parcel.Township || null,
     range: parcel.Range || null,
     section: parcel.Section || null,
-    block: null,
+    block: block?.[1] || null,
+    ...(lot ? { lot: lot[1] } : {}),
   });
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', gis);
+  if (lot || block) await link('location_has_source_http_request', 'location', appraiser);
 
   await writeJson('file', {
     name: 'Lake County Property Appraiser record card',
@@ -125,10 +136,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (/^\d+(?:\.\d+)?$/.test(price)) sale.purchase_price_amount = Number(price);
     const name = 'sales_history_' + ++count;
     await writeJson(name, sale);
-    if (!latest || latest.date < date) latest = { date, name };
+    // A book/page is an instrument identifier even when several transfers
+    // have the same date and consideration.
+    const ref = cells[0].match(/^(\d+)\s*\/\s*(\d+)$/);
+    const href = $(row).find('a').first().attr('href');
+    const url = href?.match(
+      /^https:\/\/officialrecords\.lakecountyclerk\.org\/Details\/GetDocumentByBookPage\/O\/(\d+)\/(\d+)$/i,
+    );
+    const file = ref && url && ref[1] === url[1] && ref[2] === url[2] ? 'file_' + count : null;
+    if (file) {
+      await writeJson(file, { name: cells[2] + ' ' + cells[0], original_url: href });
+      await link('file_has_source_http_request', file, appraiser);
+    }
+    if (!latest || latest.date < date)
+      latest = {
+        date,
+        name,
+        file,
+      };
     await link('sales_history_has_source_http_request', name, appraiser);
   }
   if (!latest) throw Error('No sales on Lake appraiser record');
+  if (latest.file) await link('sales_history_has_file', latest.name, latest.file);
   // Only one direct property link is allowed. Every sale retains the shared record card.
   await link('property_has_sales_history', 'property', latest.name);
 }
