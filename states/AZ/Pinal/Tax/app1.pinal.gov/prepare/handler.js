@@ -12,10 +12,3 @@ export async function fetch({ input, tools }) {
   if (actual !== apn) throw Error('Missing or mismatched Pinal parcel');
   await tools.capture.save('parcel-detail', response);
 }
-
-// This is a parcel lookup. Date windows do not filter caller-supplied seeds.
-export async function list({ params }) {
-  if (Array.isArray(params.rows)) return params.rows;
-  if (Array.isArray(params.parcel_ids)) return params.parcel_ids.map(parcel_id => ({ parcel_id }));
-  throw Error('Supply params.rows or params.parcel_ids');
-}

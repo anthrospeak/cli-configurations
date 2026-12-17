@@ -14,19 +14,6 @@ async function report(tools, url) {
   return response
 }
 
-// Supply a final report URL from the county's Prior Sales Results. The
-// date window refers to deed dates, not the auction or default notices.
-export async function list({ from, to, params, tools }) {
-  const response = await report(tools, params.report_url)
-  const rows = []
-  for (const sale of soldRows(response.body)) {
-    if (sale.date < from || sale.date > to) continue
-    if (params.parcel_ids && !params.parcel_ids.includes(sale.apn)) continue
-    rows.push({ request_identifier: sale.apn, report_url: params.report_url })
-  }
-  return rows
-}
-
 export async function fetch({ input, params, tools }) {
   const apn = input.parcel_id ?? input.request_identifier
   if (typeof apn !== 'string' || !/^\d{10}$/.test(apn)) throw Error('Expected a ten-digit San Diego APN')

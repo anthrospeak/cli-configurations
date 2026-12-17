@@ -6,12 +6,6 @@ function parcelId(row) {
   return id
 }
 
-export function list({ params }) {
-  const rows = params?.rows ?? params?.parcel_ids?.map(parcel_id => ({ parcel_id }))
-  if (!Array.isArray(rows) || !rows.length) throw Error('Supply params.rows or params.parcel_ids')
-  return rows.map(row => ({ ...row, request_identifier: parcelId(row) }))
-}
-
 export async function fetch({ input, tools }) {
   const id = parcelId(input)
   const url = 'https://www.polkflpa.gov/CamaDisplay.aspx'

@@ -6,12 +6,6 @@ function parcelId(row) {
   return id
 }
 
-export function list({ params }) {
-  const rows = params?.rows ?? params?.parcel_ids?.map(parcel_id => ({ parcel_id }))
-  if (!Array.isArray(rows) || !rows.length) throw Error('Supply params.rows or params.parcel_ids')
-  return rows.map(row => ({ ...row, request_identifier: parcelId(row) }))
-}
-
 async function query(tools, layer, field, id, columns) {
   const url = 'https://map.polkflpa.gov/proxy.ashx?https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/' +
     layer + '/query?f=json&returnGeometry=false&outFields=' + columns +
