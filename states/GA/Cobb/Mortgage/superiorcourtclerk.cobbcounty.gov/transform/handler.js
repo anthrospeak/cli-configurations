@@ -2581,26 +2581,30 @@ export function countyHandler(county, counties, readRecord) {
 export const counties = { cobb: { state: 'GA', fips: '13067' } }
 
 export function readRecord(text) {
-  const raw = JSON.parse(text)
-  // A column's values, without Landmark's display prefix.
-  const values = (i) => {
-    const html = String(raw[i] ?? '').replace(/^(nobreak_|hidden_|legalfield_|unclickable_)/i, '')
-    const texts = html
-      .split(/<div class=['"]nameSeperator['"]><\/div>/i)
-      .map((part) => load(part, null, false).text().trim())
-    return texts.filter((t) => t && t !== '...')
-  }
-  const value = (i) => values(i)[0] ?? ''
-  const [book, page] = [value(10), value(11)]
-  // Older records have no instrument number: the book and page identify them, or the document.
-  const docId = /^doc_(\d+)/.exec(String(raw.DT_RowId ?? ''))?.[1] ?? ''
+  // The clerk's page for this one document: a table of labels, each with its values on lines.
+  const $ = load(text)
+  const values = (label) =>
+    (
+      $('td.boldTD')
+        .filter((_, td) => $(td).text().replace(/\s+/g, ' ').trim() === label)
+        .first()
+        .next('td')
+        .html() ?? ''
+    )
+      .split(/<br\s*\/?>/i)
+      .map((part) => load(part, null, false).text().replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  const [, book, page] = /(\d+)\s*\/\s*(\d+)/.exec(values('Book/Page')[0] ?? '') ?? []
   // One security deed can cover several parcels: then none of them is the loan's one parcel.
-  const parcels = [...new Set(values(15).flatMap((t) => /\bParcel:\s*(\S+)/.exec(t)?.[1] ?? []))]
+  const parcels = [
+    ...new Set(values('Doc. Legals').flatMap((t) => /\bParcel:\s*(\S+)/.exec(t)?.[1] ?? [])),
+  ]
   return {
-    instrumentNumber: value(12) || (book && page ? `${book}-${page}` : docId),
-    recordDate: usToIso(value(7)),
-    grantors: values(5),
-    grantees: values(6),
+    // Older records have no instrument number: the book and page identify them.
+    instrumentNumber: values('Instrument #')[0] ?? (book && page ? `${book}-${page}` : ''),
+    recordDate: usToIso(values('Record Date')[0] ?? ''),
+    grantors: values('Grantor'),
+    grantees: values('Grantee'),
     book,
     page,
     parcel: parcels.length === 1 ? parcels[0] : null,

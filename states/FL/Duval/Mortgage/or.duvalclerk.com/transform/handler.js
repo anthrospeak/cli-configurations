@@ -10,6 +10,7 @@
 // No model calls. One parser for every OCR engine and county; the rules describe document
 // wording (Fannie Mae/Freddie Mac uniform instruments, state-agency and commercial deeds of
 // trust, home-equity liens), not a particular source.
+import { load } from 'cheerio'
 
 // [text, left, top, height, width, confidence?], fractions of the page, top-left origin.
 
@@ -2585,13 +2586,28 @@ export function countyHandler(county, counties, readRecord) {
 export const counties = { duval: { state: 'FL', fips: '12031' } }
 
 export function readRecord(text) {
-  const item = JSON.parse(text)
-  const [, book, page] = /^(\d+)\/(\d+)$/.exec(item.BookPage ?? '') ?? []
+  // The clerk's page for this one instrument: each value follows its label.
+  const $ = load(text)
+  const cell = (label) =>
+    $('.detailLabel')
+      .filter((_, el) => $(el).text().replace(/\s+/g, ' ').trim().startsWith(label))
+      .next('.formInput, .listDocDetails')
+      .first()
+  const value = (label) => cell(label).text().replace(/\s+/g, ' ').trim()
+  const names = (label) => {
+    const listed = cell(label)
+      .children('span')
+      .toArray()
+      .map((el) => $(el).text().trim())
+      .filter(Boolean)
+    return listed.length ? listed : [value(label)].filter(Boolean)
+  }
+  const [, book, page] = /^(\d+)\s*\/\s*(\d+)$/.exec(value('Book / Page:')) ?? []
   return {
-    instrumentNumber: String(item.InstrumentNumber ?? '').trim(),
-    recordDate: acclaimDate(item.RecordDate, easternDate),
-    grantors: [item.DirectName].filter(Boolean),
-    grantees: [item.IndirectName].filter(Boolean),
+    instrumentNumber: String($('#hdnInstrumentNumber').val() ?? '').trim(),
+    recordDate: usToIso(value('Record Date:')),
+    grantors: names('Grantor:'),
+    grantees: names('Grantee:'),
     book,
     page,
   }

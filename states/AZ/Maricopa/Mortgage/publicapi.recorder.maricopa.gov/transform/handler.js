@@ -2585,10 +2585,14 @@ export function countyHandler(county, counties, readRecord) {
 export const counties = { maricopa: { state: 'AZ', fips: '04013' } }
 
 export function readRecord(text) {
+  // The recorder's record of this one document. It lists every party without saying which side.
   const item = JSON.parse(text)
+  const names = (item.names ?? []).map(String)
   return {
-    instrumentNumber: String(item.recordingNumber ?? '') + (item.recordingSuffix ?? ''),
+    instrumentNumber: String(item.recordingNumber ?? ''),
     recordDate: usToIso(String(item.recordingDate ?? '')),
+    grantors: names,
+    grantees: names,
   }
 }
 

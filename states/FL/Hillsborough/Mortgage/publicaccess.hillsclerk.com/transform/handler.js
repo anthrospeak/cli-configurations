@@ -2607,7 +2607,10 @@ export function countyHandler(county, counties, readRecord) {
 export const counties = { hillsborough: { state: 'FL', fips: '12057' } }
 
 export function readRecord(text) {
-  const item = JSON.parse(text)
+  // The clerk's answer to a search for this one instrument.
+  const found = JSON.parse(text).ResultList
+  if (!Array.isArray(found) || found.length !== 1) throw new Error('Expected one clerk record')
+  const [item] = found
   return {
     instrumentNumber: String(item.Instrument ?? '').trim(),
     recordDate: easternDate(item.RecordDate * 1000),

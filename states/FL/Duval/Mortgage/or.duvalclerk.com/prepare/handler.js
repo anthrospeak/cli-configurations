@@ -3,14 +3,7 @@
 // session, so both accept the disclaimer first.
 const root = 'https://or.duvalclerk.com'
 const gridUrl = root + '/Search/GridResults'
-// The request that returned the clerk's records, kept with each record as its source.
 const gridBody = 'page=1&pageSize=5000&sort=&group=&filter='
-const gridRequest = {
-  method: 'POST',
-  url: gridUrl,
-  headers: { 'content-type': 'application/x-www-form-urlencoded' },
-  body: gridBody,
-}
 /** @type {Record<string,number>} */
 const typeIds = { MTG: 110, MTGTF: 114, MTGCU: 111, EMTG: 93, MTGG: 112, MTGND: 155, MTGNI: 113 }
 const approvalRequired = 'Duval requires operator approval (params.disclaimerApproved === true)'
@@ -98,12 +91,6 @@ function indexRow(item, capturedAt) {
       transactionItemId: item.TransactionItemId ?? null,
       detailUrl: detailUrl(instrumentNumber),
       capturedAt,
-      record: {
-        type: 'application/json',
-        text: JSON.stringify(item),
-        url: gridUrl,
-        request: gridRequest,
-      },
     },
   }
 }
@@ -178,10 +165,10 @@ export async function fetch({ input: row, params, tools: cli }) {
   if (!/^\d+$/.test(instrument)) throw new Error('missing: Invalid Acclaim instrument')
   const tools = session(cli)
   const sourceUrl = detailUrl(instrument)
-  let pdf
+  let pdf, record
   try {
     await open({ params, tools })
-    pdf = await download(tools, sourceUrl, instrument)
+    ;({ pdf, record } = await download(tools, sourceUrl, instrument))
   } catch (error) {
     if (
       tools.session.duvalAccepted &&
@@ -195,54 +182,20 @@ export async function fetch({ input: row, params, tools: cli }) {
   }
   if (pdf.body.subarray(0, 5).toString() !== '%PDF-') throw new Error('Expected an Acclaim PDF')
   await cli.capture.save('document', pdf)
-  await saveRecord(cli.capture, row)
+  await cli.capture.save('index-record', record)
 }
 
 /** @param {Tools} tools @param {string} sourceUrl @param {string} instrument */
 async function download(tools, sourceUrl, instrument) {
   await request(tools, sourceUrl)
-  const html = await request(tools, root + '/details/JumpToInstrumentNumber/2/' + instrument)
-  const $ = tools.cheerio.load(html.toString())
+  // The clerk's own page for this one instrument, saved as the site sent it.
+  const record = await reply(tools, root + '/details/JumpToInstrumentNumber/2/' + instrument)
+  const $ = tools.cheerio.load(record.body.toString())
   const token = $('#hdnTransactionItemId').val()
   if (typeof token !== 'string' || !token || $('#hdnInstrumentNumber').val() !== instrument) {
     throw new Error('Stale or missing Acclaim detail')
   }
   const id = encodeURIComponent(token)
   await request(tools, root + '/Image/StartImageRetrieval/' + id + '/0')
-  return reply(tools, root + '/Image/DocumentPdfAllPages/' + id)
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
-  })
-}
-
-/** The CLI's Buffer cannot encode base64. @param {Uint8Array} bytes */
-function base64(bytes) {
-  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    text += digits[n >> 18] + digits[(n >> 12) & 63] + digits[(n >> 6) & 63] + digits[n & 63]
-  }
-  const padding = (3 - (bytes.length % 3)) % 3
-  return text.slice(0, text.length - padding) + '='.repeat(padding)
+  return { record, pdf: await reply(tools, root + '/Image/DocumentPdfAllPages/' + id) }
 }
