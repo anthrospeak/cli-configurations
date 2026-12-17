@@ -1225,7 +1225,8 @@ async function handler({ readCapture, readCaptureBytes, ocr, writeJson, writeRel
   )
     throw Error('Invalid Osceola mortgage index record');
   const pages = ocr(readCaptureBytes('document'), { engines: true, pages: pagesToRead });
-  const { fields } = record(pages, recordDate);
+  const texts = pages.map((p) => (p.tesseract ? { vision: p.tesseract } : p));
+  const { fields } = record(texts, recordDate);
   if (!fields.property_address) throw Error('Mortgage has no readable property address');
   const address = toAddress(fields.property_address, { state: 'FL', county: 'Osceola' });
   if (!address.street_name || !address.street_number || address.state_code !== 'FL')
