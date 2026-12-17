@@ -934,6 +934,47 @@ export function amountInWords(text) {
   return null
 }
 
+// Florida clerks print the two taxes a mortgage paid on its first page: "INT. TAX PD (F.S. 199)
+// $200.00, DOC TAX PD (F.S. 201.08) $350.00", "MORTGAGE DOC ST $350.00 INTANGIBLE TAX $200.00",
+// "MTG DOC: $350.00 INT TAX: $200.00". Both follow from the amount: 0.2% of it, and 35 cents for
+// each $100 or part of it. Null unless both are printed, each with one value.
+export function floridaTaxes(text) {
+  const flat = text.replace(/\s+/g, ' ')
+  const only = (label) => {
+    const found = new Set(
+      [
+        ...flat.matchAll(new RegExp(label + String.raw`[^$]{0,24}?[$S]\s?([\d,]+\.\d{2})\b`, 'gi')),
+      ].map((m) => Number(m[1].replace(/,/g, ''))),
+    )
+    return found.size === 1 ? [...found][0] : null
+  }
+  const intangible = only(String.raw`\bINT(?:ANGIBLE|\.)?\s+TAX`)
+  const stamps = only(String.raw`\b(?:DOC\.?\s+TAX|MORTGAGE\s+DOC\.?\s+ST|MTG\s+DOC)`)
+  return intangible && stamps ? { intangible, stamps } : null
+}
+
+const taxed = (amount, tax) =>
+  Math.abs(amount * 0.002 - tax.intangible) < 0.0051 &&
+  Math.abs(Math.ceil(amount / 100) * 0.35 - tax.stamps) < 0.0051
+
+// A misread digit in the loan amount ("$180,000.00" for $100,000.00), found by the taxes paid on
+// it. Corrected only when changing one digit gives exactly one amount that both taxes agree with;
+// null when they disagree and nothing else supports the figure. A renewal may be taxed on its new
+// money only, so a figure that equals the amount in words is kept whatever the taxes.
+export function amountByTaxes(amount, texts) {
+  const taxes = texts.map(floridaTaxes).filter((t) => t !== null)
+  if (!taxes.length || taxes.some((t) => taxed(amount, t))) return amount
+  if (texts.some((t) => Math.abs((amountInWords(t) ?? 0) - amount) < 0.5)) return amount
+  const cents = amount.toFixed(2)
+  const close = new Set()
+  for (let i = 0; i < cents.length; i++)
+    for (let d = i ? 0 : 1; d < 10 && cents[i] !== '.'; d++) {
+      const other = Number(cents.slice(0, i) + d + cents.slice(i + 1))
+      if (other !== amount && taxes.some((t) => taxed(other, t))) close.add(other)
+    }
+  return close.size === 1 ? [...close][0] : null
+}
+
 const days = (a, b) => (Date.parse(b) - Date.parse(a)) / 86400000
 
 export function checkRecord(
@@ -1254,13 +1295,17 @@ export function coverParcel(reading, texts) {
 // The record's fields and checks. `texts` is each engine's text of every page read.
 export function finish(reading, recordDate, texts) {
   const f = reading.fields
+  const all = Object.values(texts).filter((t) => typeof t === 'string')
+  const amount = f.loan_amount === null ? null : amountByTaxes(f.loan_amount, all)
   const term = termFromDates(f.note_date, f.maturity_date) ?? f.term_months
   const review = reading.review.filter(
     (r) => !keyFields.some((k) => r === 'missing ' + k && !isBlank(f[k])),
   )
+  if (amount !== f.loan_amount)
+    review.push(`loan_amount ${f.loan_amount} does not match the taxes paid, used ${amount}`)
   const fields = {
-    loan_amount: f.loan_amount,
-    note_amount: f.loan_amount,
+    loan_amount: amount,
+    note_amount: amount,
     note_date: f.note_date,
     end_date: f.maturity_date,
     term_months: term,
@@ -1284,13 +1329,13 @@ export function finish(reading, recordDate, texts) {
   }
   const checks = checkRecord(
     {
-      loan_amount: f.loan_amount,
+      loan_amount: amount,
       note_date: f.note_date,
       end_date: f.maturity_date,
       term_months: term,
       review,
     },
-    Object.values(texts).filter((t) => typeof t === 'string'),
+    all,
     recordDate,
   )
   return { fields, sources: reading.sources, review, checks }
