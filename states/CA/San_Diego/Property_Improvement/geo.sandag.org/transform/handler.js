@@ -1,3 +1,77 @@
+function layout(space_type, index, fields = {}) {
+  return {
+    flooring_material_type: null,
+    size_square_feet: null,
+    has_windows: null,
+    window_design_type: null,
+    window_material_type: null,
+    window_treatment_type: null,
+    is_finished: true,
+    furnished: null,
+    paint_condition: null,
+    flooring_wear: null,
+    clutter_level: null,
+    visible_damage: null,
+    countertop_material: null,
+    cabinet_style: null,
+    fixture_finish_quality: null,
+    design_style: null,
+    natural_light_quality: null,
+    decor_elements: null,
+    pool_type: null,
+    pool_equipment: null,
+    spa_type: null,
+    safety_features: null,
+    view_type: null,
+    lighting_features: null,
+    condition_issues: null,
+    is_exterior: false,
+    pool_condition: null,
+    pool_surface_type: null,
+    pool_water_quality: null,
+    ...fields,
+    space_type,
+    space_type_index: String(index),
+  }
+}
+
+// SanGIS Parcels dictionary, NUCLEUS codes. Generalized assessor
+// zoning can differ from the municipality's current zoning ordinance.
+function parcelProperty(row) {
+  const property = {
+    parcel_identifier: row.apn,
+    property_type: 'LandParcel',
+    property_legal_description_text: row.legldesc?.trim() || null,
+    subdivision: row.subname?.trim() || null,
+    number_of_units: Number.isInteger(row.unitqty) && row.unitqty > 0 ? row.unitqty : null,
+  }
+  if (row.total_lvg_area > 0) property.build_status = 'Improved'
+
+  const zones = {
+    '00': 'Unzoned/other',
+    10: 'Single family residential (R-1)',
+    11: 'Restricted single family residential',
+    20: 'Minor multiple (R-2)',
+    21: 'Restricted minor multiple residential',
+    30: 'Restricted multiple (R-3)',
+    31: 'Restricted multi value',
+    40: 'Multiple residential (R-4)',
+    41: 'Restricted multiple residential',
+    50: 'Restricted commercial',
+    60: 'Commercial',
+    70: 'Industrial (M-zoned)',
+    80: 'Agricultural',
+    90: 'Special and/or miscellaneous',
+  }
+  const zone = String(row.nucleus_zone_cd ?? '').trim()
+  if (/^\d{2}$/.test(zone) && zones[zone])
+    property.zoning = 'Assessor ' + zone + ' - ' + zones[zone]
+  const use = String(row.nucleus_use_cd ?? '').trim()
+  if (/^(109|11[0-9])$/.test(use)) property.property_usage_type = 'Residential'
+  if (use === '115' || use === '119') property.structure_form = 'SingleFamilyDetached'
+  return property
+}
+
 function address(row) {
   const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(row.situs_zip?.trim())
   const direction = (value) => (/^(N|NE|E|SE|S|SW|W|NW)$/.test(value) ? value : null)
@@ -31,6 +105,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (
     !/^\d{10}$/.test(row?.apn) ||
     data.features.length !== 1 ||
+    data.exceededTransferLimit ||
     where !== `apn='${row.apn}'` ||
     (input.parcel && input.parcel.parcel_identifier !== row.apn)
   )
@@ -55,15 +130,39 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!addition && row.pool !== 'Y') throw Error('No recorded addition or pool')
   await writeJson('parcel', { parcel_identifier: row.apn })
   await link('parcel_has_source_http_request', 'parcel', parcelSource)
-  const name = 'property_improvement'
-  await writeJson(name, {
-    improvement_type: addition ? 'BuildingAddition' : 'PoolSpaInstallation',
-    ...(addition && { improvement_action: 'Addition' }),
-    improvement_status: 'Completed',
-    contractor_type: null,
-    completion_date: null,
-  })
-  await link('parcel_has_property_improvement', 'parcel', name)
-  await link('property_improvement_has_address', name, 'normalized_address')
-  await link('property_improvement_has_source_http_request', name, parcelSource)
+
+  await writeJson('property', parcelProperty(row))
+  await link('property_has_source_http_request', 'property', parcelSource)
+  async function improvement(name, type) {
+    await writeJson(name, {
+      improvement_type: type,
+      ...(type === 'BuildingAddition' && { improvement_action: 'Addition' }),
+      improvement_status: 'Completed',
+      contractor_type: null,
+      completion_date: null,
+    })
+    await link('property_has_property_improvement', 'property', name)
+    await link('property_improvement_has_source_http_request', name, parcelSource)
+  }
+  if (addition) {
+    await improvement('property_improvement', 'BuildingAddition')
+    // ADDITION_AREA is the part added to total living area.
+    await writeJson(
+      'layout',
+      layout('Living Area', 1, {
+        size_square_feet: row.addition_area,
+        livable_area_sq_ft: row.addition_area,
+      }),
+    )
+    await link('property_improvement_has_layout', 'property_improvement', 'layout')
+    await link('layout_has_source_http_request', 'layout', parcelSource)
+  }
+  if (row.pool === 'Y')
+    await improvement(
+      addition ? 'property_improvement_pool' : 'property_improvement',
+      'PoolSpaInstallation',
+    )
+  // Only these two relationships are singletons.
+  await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
+  await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
 }

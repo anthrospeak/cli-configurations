@@ -1,3 +1,67 @@
+// Only inspect the single notice that passed the instrument, APN and
+// street checks. The trustee can be a successor to the original trustee.
+function noticeTrustee(text) {
+  const labelled =
+    /Duly Appointed Trustee: ([A-Z][A-Z &.'-]{1,100}?,? (?:LLC|INC\.?|CORP\.?|CORPORATION)) (?=\d)/i.exec(
+      text,
+    )
+  const appointed =
+    /\b(?:AM|PM), ([A-Z][A-Z &.'-]{1,100}?,? (?:LLC|INC\.?|CORP\.?|CORPORATION)), as duly appointed trustee under and pursuant to Deed of Trust recorded/i.exec(
+      text,
+    )
+  if (labelled || appointed) return (labelled || appointed)[1]
+  // For the signature format, require the same corporation as the
+  // recipient of trustee auction submissions.
+  const signature = /\bDate: ([A-Z][A-Z &.'-]{1,100}? LOAN SERVICE CORPORATION) \d/i.exec(text)
+  if (
+    signature &&
+    text.includes('to ' + signature[1] + ' by ') &&
+    /held by duly appointed trustee\./i.test(text)
+  )
+    return signature[1]
+  return null
+}
+
+// A named trustor is a party to the secured loan. This does not determine
+// how many borrowers signed the note. Ignore ambiguous lists and titles.
+function trustors(text) {
+  const label = /\bTrustor(?:\(s\))?: (.{1,180}?) (?:Duly Appointed Trustee:|Recorded:)/i.exec(text)
+  const execution =
+    /\bState of California executed by: (.{1,180}?) WILL SELL AT PUBLIC AUCTION/i.exec(text)
+  if (!label && !execution) return []
+  const names = (label || execution)[1].replace(/&amp;|&#0*38;/gi, '&')
+  const company = /^([A-Z0-9][A-Z0-9 .&'-]+ LLC), A CALIFORNIA LIMITED LIABILITY COMPANY$/i.exec(
+    names,
+  )
+  if (company)
+    return [{ kind: 'company', data: { name: company[1], sunbiz_document_number: null } }]
+  const people = names
+    .replace(/, (?:HUSBAND (?:AND|&) WIFE\b.*|AN UNMARRIED (?:MAN|WOMAN))$/i, '')
+    .split(/ (?:AND|&) /i)
+  const title = (value) => value[0].toUpperCase() + value.slice(1).toLowerCase()
+  const results = []
+  for (const person of people) {
+    if (/\b(?:LLC|INC|TRUST|TRUSTEE|CORP|COMPANY|ET AL|AKA|DBA)\b/i.test(person)) return []
+    const match = /^([A-Z]+) (?:([A-Z]+\.?) )?([A-Z]+)(?: (JR\.?|SR\.?|II|III|IV))?$/i.exec(person)
+    if (!match) return []
+    const suffix = match[4]?.replace('.', '').toUpperCase()
+    results.push({
+      kind: 'person',
+      data: {
+        first_name: title(match[1]),
+        middle_name: match[2] ? title(match[2]) : null,
+        last_name: title(match[3]),
+        suffix_name: suffix === 'JR' ? 'Jr.' : suffix === 'SR' ? 'Sr.' : (suffix ?? null),
+        prefix_name: null,
+        birth_date: null,
+        us_citizenship_status: null,
+        veteran_status: null,
+      },
+    })
+  }
+  return results
+}
+
 // Match a single published notice, never an instrument or address elsewhere
 // in the same issue. Reject assignments, loan modifications, multiple APNs
 // and ambiguous recordings rather than choosing the closest number.
@@ -74,7 +138,7 @@ function recordedTrust(html, row, id) {
     ]
       .filter(Boolean)
       .join(' ')
-    if (normalize(site) === normalize(expected)) matches.push({ date, site })
+    if (normalize(site) === normalize(expected)) matches.push({ date, site, text })
   }
   if (matches.length !== 1)
     throw Error('Expected one recorded trust deed with matching APN and situs')
@@ -114,6 +178,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (
     !/^\d{10}$/.test(row?.apn) ||
     data.features.length !== 1 ||
+    data.exceededTransferLimit ||
     where !== `apn='${row.apn}'` ||
     (input.parcel && input.parcel.parcel_identifier !== row.apn)
   )
@@ -132,14 +197,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
 
   const notice = input.captures.captures.find((c) => /^notice-\d{4}-\d{7}$/.test(c.name))
-  if (!notice || data.exceededTransferLimit)
-    throw Error('Missing notice or incomplete parcel search')
+  if (!notice) throw Error('Missing notice')
   const id = notice.name.slice('notice-'.length)
   const posts = JSON.parse(await readCapture(notice.name))
   const issue = request(notice.name).multiValueQueryString.slug[0]
   if (posts.length !== 1 || posts[0].link !== 'https://thecoastnews.com/' + issue + '/')
     throw Error('Publication mismatch')
-  const { date, site } = recordedTrust(posts[0].content.rendered, row, id)
+  const { date, site, text } = recordedTrust(posts[0].content.rendered, row, id)
   // Unpaid debt in a public notice is not the original principal. The
   // trust deed date does not establish the promissory note date either.
   await writeJson('loan', {
@@ -161,7 +225,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     mers_mortgage_identification_number: null,
     loan_term_months: null,
     interest_rate_type: null,
-    trustee_name: null,
+    trustee_name: noticeTrustee(text),
     property_address_as_written: site,
     condominium_rider_indicator: null,
     planned_unit_development_rider_indicator: null,
@@ -175,4 +239,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('parcel_has_source_http_request', 'parcel', parcelSource)
   await link('loan_has_source_http_request', 'loan', noticeSource)
   await link('deed_has_source_http_request', 'deed', noticeSource)
+
+  for (const [i, party] of trustors(text).entries()) {
+    const name = party.kind + '_' + (i + 1)
+    await writeJson(name, party.data)
+    await link(party.kind + '_has_loan', name, 'loan')
+    await link(party.kind + '_has_source_http_request', name, noticeSource)
+  }
 }
