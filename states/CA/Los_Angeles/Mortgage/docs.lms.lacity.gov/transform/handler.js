@@ -1,3 +1,5 @@
+export const config = { timeoutMs: 300000 };
+
 function address(street, city, zip) {
   const parts = String(street || '').trim().toUpperCase().replace(/\./g, '').split(/\s+/);
   const number = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/.test(parts[0]) ? parts.shift() : null;
@@ -32,20 +34,22 @@ function date(raw) {
 // or a notice of sale can reference the same debt with a different instrument.
 function debts(text) {
   const loans = [];
-  for (const block of text.split(/Type of Instrument\s*:/i).slice(1)) {
-    if (!/^\s*A deed of trust to secure an indebtedness/i.test(block)) continue;
-    const original = block.split(/The assignment|A Substitution|A Notice of/i)[0];
-    const amount = /Amount\s*:\s*\$([\d,]+\.\d{2})\b/i.exec(original);
-    const recorded = /Recorded\s*:\s*([\d/]+)\s+Instr No\.?\s*:\s*(\d{4}\d{7})\b/i.exec(original);
+  for (const block of text.split(/Type of (?:Instrument|Document)\b\s*:?/i).slice(1)) {
+    if (!/^\s*(?:A deed of trust to secure an indebtedness|DEED OF TRUST(?: AND ASSIGNMENT OF RENTS)?\s*(?:\n|Trustor))/i.test(block)) continue;
+    const original = block.split(/(?:The )?Assignment of the above|The assignment|A Substitution|A Notice of|MAILING ADDRESS|SUBORDINATION AGREEMENT/i)[0];
+    const amount = /Amount\s*:\s*\$\s*((?:\d+|\d{1,3}(?:,\d{3})+)\.\d{2})\b/i.exec(original);
+    const when = date(/Recorded\s*[:;]\s*([\d/]+)/i.exec(original)?.[1]);
+    // Some title reports put the instrument before the amount and date.
+    // Older reports print a two-digit year followed by the seven-digit serial.
+    const instrument = /\b(?:Instr\s*No\.?|Instrument)\s*[:;]\s*(\d{4}|\d{2})[ -]?(\d{7})\b/i.exec(original);
     const principal = amount && Number(amount[1].replace(/,/g, ''));
-    const when = recorded && date(recorded[1]);
-    if (!when || !when.startsWith(recorded[2].slice(0, 4)) || !(principal > 0))
+    if (!when || !instrument || !when.slice(0, 4).endsWith(instrument[1]) || !(principal > 0))
       throw Error('Cannot verify original deed amount, recording date and instrument');
-    const trustee = /Trustee:\s*([^\n]+)/i.exec(original)?.[1].trim().replace(/,$/, '');
+    const trustee = /Trustee\s*:\s*([^\n]+)/i.exec(original)?.[1].trim().replace(/,$/, '');
     loans.push({
-      loan_identifier: '06037:' + recorded[2],
+      loan_identifier: '06037:' + when.slice(0, 4) + instrument[2],
       loan_amount: principal, recording_date: when, trustee_name: trustee || null,
-      end_date: date(/Maturity Date is:\s*([\d/]+)/i.exec(original)?.[1]),
+      end_date: date(/Maturity Date(?: is)?\s*:\s*([\d/]+)/i.exec(original)?.[1]),
       interest_rate_type: /This Deed of Trust is an ARM/i.test(original) ? 'Adjustable' : null,
       borrower_count: null, lien_priority_type: null, loan_closing_date: null, loan_purpose_type: null,
       lender_name: null, mortgage_type: null, note_amount: null, note_date: null, note_rate_percent: null,
@@ -63,11 +67,13 @@ export async function handler({ input, readCaptureBytes, ocr, writeJson, writeRe
   if (!capture) throw Error('Missing LADBS title report');
   const ain = capture.name.slice(7);
   const text = ocr(readCaptureBytes(capture.name), { pages: 6 }).join('\n');
-  const apns = [...text.matchAll(/\bAPN\b[^\d\n]*(\d{4}-\d{3}-\d{3})/gi)];
-  if (!apns.length || apns.some(m => m[1].replace(/-/g, '') !== ain) ||
+  // Check both the schedule header and the legal description. Ignore spaces
+  // within a printed number, but never infer digits obscured by a check mark.
+  const apns = [...text.matchAll(/\b(?:APN|Assessor['’]s Parcel No)\b[^\d\n]*(\d{4}-\d *\d *\d-\d{3})\b/gi)];
+  if (!apns.length || apns.some(m => m[1].replace(/[- ]/g, '') !== ain) ||
       (input.parcel && input.parcel.parcel_identifier.replace(/-/g, '') !== ain))
     throw Error('Missing or conflicting title report APN');
-  const situs = /Property Address:\s*([^\n]+?)\s+City:\s*([^\n]+?)\s+County:\s*Los Angeles/i.exec(text);
+  const situs = /Property Address\s*:?\s*(\d[^\n]+?)(?:\s+\/)?\s+City\s*:\s*([^\n]+?)\s+County\s*:\s*Los Angeles/i.exec(text);
   if (!situs) throw Error('Missing Los Angeles County property address');
   const loans = debts(text);
   async function link(type, from, to) {

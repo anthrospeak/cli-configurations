@@ -14,13 +14,21 @@ export function list({ params }) {
 // LADBS issued permits cover the City of Los Angeles only.
 export async function fetch({ input, tools }) {
   const ain = identifier(input);
-  const url = 'https://data.lacity.org/resource/pi9x-tg5x.json?apn=' + ain +
-    '&$order=permit_nbr&$limit=10001';
-  const response = await tools.http.get(url);
-  if (response.status !== 200) throw Error('LADBS HTTP ' + response.status);
-  const rows = response.json();
-  if (!Array.isArray(rows) || !rows.length || rows.some(row => row.apn !== ain))
-    throw Error('No matching LADBS permits or APN mismatch');
-  if (rows.length > 10000) throw Error('Permit response exceeds supported parcel size');
-  await tools.capture.save('permits', response);
+  // LADBS partitions issued permits by issue date. The latest usable permit
+  // must come from the first matching period (2020+, 2010–2019, pre-2010).
+  for (const dataset of ['pi9x-tg5x', 'dyxf-7hc4', 'e67z-kt2n']) {
+    const url = 'https://data.lacity.org/resource/' + dataset + '.json?apn=' + ain +
+      '&$order=permit_nbr&$limit=10001';
+    const response = await tools.http.get(url);
+    if (response.status !== 200) throw Error('LADBS HTTP ' + response.status);
+    const rows = response.json();
+    if (!Array.isArray(rows) || rows.some(row => row.apn !== ain))
+      throw Error('Invalid LADBS response or APN mismatch');
+    if (rows.length > 10000) throw Error('Permit response exceeds supported parcel size');
+    if (rows.some(row => row.permit_nbr && row.issue_date && row.primary_address)) {
+      await tools.capture.save('permits', response);
+      return;
+    }
+  }
+  throw Error('No matching LADBS issued permits with an address');
 }
