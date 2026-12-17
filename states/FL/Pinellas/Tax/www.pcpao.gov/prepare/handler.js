@@ -7,14 +7,6 @@ function parcelId(row) {
   return id.trim().replace(/ /g, '').toUpperCase()
 }
 
-// This is a parcel lookup. Date ranges do not restrict historical rows.
-export async function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map(parcel_id => ({ parcel_id }))
-  if (!Array.isArray(rows) || !rows.length) throw Error('Supply params.rows or params.parcel_ids')
-  rows.forEach(parcelId)
-  return rows
-}
-
 export async function fetch({ input, tools }) {
   const strap = parcelId(input)
   const response = await tools.http.request({
