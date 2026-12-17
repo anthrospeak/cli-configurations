@@ -42,6 +42,25 @@ export async function fetch({ input, tools }) {
   const rows = response.json()
   if (!Array.isArray(rows) || rows.length !== 1 || rows[0].Account !== id)
     throw Error('Expected a single RivCoView assessment matching the requested APN')
-  await tools.capture.save('assessment', response)
+  // The public JSON includes a Maps key and a Street View URL containing it.
+  // Omit those two presentation fields before embedding the assessment.
+  delete rows[0].key
+  delete rows[0].strview
+  const encoded = encodeCapture(JSON.stringify(rows))
+  await tools.capture.save('assessment', { ...response, encoded })
   await siteAddress(id, tools)
+}
+
+// CLI 2.7 accepts base64 capture bytes but only decodes base64 in Buffer.
+function encodeCapture(text) {
+  const bytes = Buffer.from(text)
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  let encoded = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const block = (bytes[i] << 16) | (bytes[i + 1] << 8) | (bytes[i + 2] | 0)
+    encoded += alphabet[block >>> 18] + alphabet[(block >>> 12) & 63]
+    encoded += i + 1 < bytes.length ? alphabet[(block >>> 6) & 63] : '='
+    encoded += i + 2 < bytes.length ? alphabet[block & 63] : '='
+  }
+  return encoded
 }

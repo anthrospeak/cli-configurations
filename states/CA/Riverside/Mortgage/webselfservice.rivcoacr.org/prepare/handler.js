@@ -1,6 +1,6 @@
 const root = 'https://webselfservice.rivcoacr.org/Web/'
 const search = 'DOCSEARCH2111S3'
-const docId = /^DOC(?:\d+S\d+|C\d+)$/
+const docId = /^DOC(?:\d+S\d+|C\d+|CCRIS\d+-\d+)$/
 const instrument = /^\d{4}-\d{7}$/
 
 function check(response) {
@@ -83,4 +83,99 @@ export async function fetch({ input, tools }) {
   if (type !== 'DEED OF TRUST' || number !== 'Document Number: ' + request_identifier)
     throw Error('Recorder detail did not match the requested deed of trust')
   await tools.capture.save('instrument', response)
+
+  // Date-list rows can still fetch a standalone index entry. A parcel match
+  // requires both the public notice ID and the expected nine-digit APN.
+  if (input.notice_id == null && input.parcel_id == null) return
+  if (!/^\d{5,10}$/.test(input.notice_id) || !/^\d{9}$/.test(input.parcel_id))
+    throw Error('Supply both a CNPA notice ID and a Riverside APN')
+  const date = /Recording Date:\s*(\d\d)\/(\d\d)\/(\d{4})/.exec(
+    $('#documentPresentation td').eq(1).text(),
+  )
+  if (!date) throw Error('Missing recorder date')
+  const notice = await tools.http.get(
+    'https://www.capublicnotice.com/advert/-notices_' + input.notice_id,
+  )
+  // Strip the map widget's public API keys from the embedded page.
+  const html = check(notice).replace(/AIza[\w-]{35}/g, '[redacted]')
+  const parcel = collateral(
+    tools.cheerio.load(html),
+    request_identifier,
+    date[3] + '-' + date[1] + '-' + date[2],
+  )
+  if (parcel.apn !== input.parcel_id) throw Error('Notice does not match requested APN')
+  await tools.capture.save('notice', { ...notice, encoded: encodeCapture(html) })
+  await siteAddress(parcel.apn, tools)
+}
+
+// Link the original instrument, never a later modification, default notice,
+// or the address of the auction venue. Only accept single-parcel notices.
+function collateral($, number, recorded) {
+  const body = $('p[itemprop="description"]')
+  const text = body.text().replace(/\s+/g, ' ').trim()
+  if (
+    body.length !== 1 ||
+    !/NOTICE OF TRUSTEE['’]S SALE/i.test(text) ||
+    !/Recorder of Riverside County/i.test(text) ||
+    !/Deed of Trust/i.test(text)
+  )
+    throw Error('Expected a Riverside trustee sale notice')
+  const recordings = [
+    ...text.matchAll(
+      /(?:Deed of Trust recorded |Recorded: )(\d{1,2})\/(\d{1,2})\/(\d{4}) as Instrument No\. (\d{4}-\d{7})\b/gi,
+    ),
+  ]
+  if (recordings.length !== 1) throw Error('Ambiguous original trust deed')
+  const [, month, day, year, instrument] = recordings[0]
+  if (
+    instrument !== number ||
+    year + '-' + month.padStart(2, '0') + '-' + day.padStart(2, '0') !== recorded
+  )
+    throw Error('Notice instrument or recording date differs from recorder')
+  const ids = [
+    ...text.matchAll(
+      /(?:\bAPN:|Assessor['’]s Parcel No\.\s*:)\s*(\d{3}-\d{3}-\d{3})(?= (?:NOTICE OF TRUSTEE|All bidders|Legal Description))/gi,
+    ),
+  ]
+  const addresses = [
+    ...text.matchAll(
+      /(?:purported to be: |purported property address is: )([^,]+), ([^,]+), CA (\d{5})(?:-\d{4})? (?=The undersigned|Assessor['’]s Parcel)/gi,
+    ),
+  ]
+  if (ids.length !== 1 || addresses.length !== 1) throw Error('Missing or ambiguous collateral')
+  return {
+    apn: ids[0][1].replace(/-/g, ''),
+    street: addresses[0][1],
+    city: addresses[0][2],
+    zip: addresses[0][3],
+  }
+}
+
+async function siteAddress(id, tools) {
+  const url =
+    'https://gis.conserveriverside.com/arcgis/rest/services/PublicServices/Parcel_Info_Public/FeatureServer/0/query' +
+    '?f=json&where=apn%3D%27' +
+    id +
+    '%27&returnGeometry=false' +
+    '&outFields=apn,street_number,street_predirection,street_name,street_type,street_suffix,unit_number,zip_code,city'
+  const response = await tools.http.get(url)
+  if (response.status !== 200) throw Error('Parcel service HTTP ' + response.status)
+  const { features, exceededTransferLimit } = response.json()
+  if (exceededTransferLimit || features?.length !== 1 || features[0].attributes.apn !== id)
+    throw Error('Expected one matching parcel situs')
+  await tools.capture.save('situs', response)
+}
+
+// CLI 2.7 accepts base64 capture bytes but only decodes base64 in Buffer.
+function encodeCapture(text) {
+  const bytes = Buffer.from(text)
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
+  let encoded = ''
+  for (let i = 0; i < bytes.length; i += 3) {
+    const block = (bytes[i] << 16) | (bytes[i + 1] << 8) | (bytes[i + 2] | 0)
+    encoded += alphabet[block >>> 18] + alphabet[(block >>> 12) & 63]
+    encoded += i + 1 < bytes.length ? alphabet[(block >>> 6) & 63] : '='
+    encoded += i + 2 < bytes.length ? alphabet[block & 63] : '='
+  }
+  return encoded
 }
