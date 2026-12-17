@@ -25,6 +25,28 @@ function positiveInteger(value) {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+function assessorProperty(parcel) {
+  const legal = parcel.LegalDescription?.trim() || null;
+  const property = {
+    parcel_identifier: parcel.AIN,
+    property_legal_description_text: legal,
+    property_type: positiveInteger(parcel.SqftMain) ? 'Building' : 'LandParcel',
+    property_structure_built_year: positiveInteger(parcel.YearBuilt),
+    number_of_units: positiveInteger(parcel.NumOfUnits),
+    zoning: parcel.ZoningPDB?.trim() || null,
+  };
+  if (/family residence|apartment|residential/i.test(parcel.UseType))
+    property.property_usage_type = 'Residential';
+  if (property.property_structure_built_year && property.property_type === 'Building')
+    property.build_status = 'Improved';
+  if (parcel.ParcelType === 'Regular Fee Parcel') property.ownership_estate_type = 'FeeSimple';
+  if (parcel.UseCode2ndDigit === 'Double, Duplex, or Two Units') property.structure_form = 'Duplex';
+  const tract = /^(TRACT\s+(?:NO\.?|#)\s*\d+)\b/i.exec(legal) ||
+    /^([A-Z][A-Z .'-]+?)\s+LOT\s+\w+\s+BLK\b/i.exec(legal);
+  if (tract) property.subdivision = tract[1];
+  return property;
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const parcel = JSON.parse(await readCapture('detail')).Parcel;
   const ain = parcel.AIN;
@@ -46,16 +68,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   const detail = await source('detail');
-  const property = {
-    parcel_identifier: ain,
-    property_legal_description_text: parcel.LegalDescription?.trim() || null,
-    property_type: positiveInteger(parcel.SqftMain) ? 'Building' : 'LandParcel',
-    property_structure_built_year: positiveInteger(parcel.YearBuilt),
-    number_of_units: positiveInteger(parcel.NumOfUnits),
-    zoning: parcel.ZoningPDB?.trim() || null,
-  };
-  if (/family residence|apartment|residential/i.test(parcel.UseType))
-    property.property_usage_type = 'Residential';
+  const property = assessorProperty(parcel);
   await writeJson('property', property);
   await link('property_has_source_http_request', 'property', detail);
 
@@ -66,7 +79,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const location = {
     latitude: parcel.Latitude, longitude: parcel.Longitude,
-    township: null, range: null, section: null, block: null,
+    township: null, range: null, section: null,
+    block: /\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)\b/i.exec(parcel.LegalDescription)?.[1] || null,
     lot: /\bLOT\s+([A-Z0-9-]+)\b/i.exec(parcel.LegalDescription)?.[1] || null,
   };
   await writeJson('location', location);
@@ -85,7 +99,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // are separate assessments and must not be counted as annual assessments.
   const years = new Set();
   for (const row of data.Parcel_AssessmentHistory) {
-    if (row.BillType !== 'R' || row.BillStatusCode !== 'A') continue;
+    // A corrected annual roll replaces its inactive original. Corrections
+    // to transfer bills, by contrast, remain supplemental assessments.
+    const regular = row.BillType === 'R' ||
+      (row.BillType === 'C' && row.BillTypeDesc?.trim() === 'Correction to Bill Type R');
+    if (!regular || row.BillStatusCode !== 'A') continue;
     if (!/^\d{4}$/.test(row.TaxYear) || !/^\d+$/.test(row.LandValue) || !/^\d+$/.test(row.ImpValue))
       throw Error('Incomplete annual assessment');
     if (years.has(row.TaxYear)) throw Error('Multiple active regular bills for ' + row.TaxYear);
@@ -98,8 +116,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       monthly_tax_amount: null, period_start_date: null, period_end_date: null,
     };
     const exemptions = [row.HomeOwnerExemption, row.RealEstateExemption];
-    if (exemptions.every(value => /^\d+$/.test(value)))
+    if (exemptions.every(value => /^\d+$/.test(value))) {
       tax.property_exemption_amount = Number(exemptions[0]) + Number(exemptions[1]);
+      const taxable = tax.property_assessed_value_amount - tax.property_exemption_amount;
+      if (taxable >= 0) tax.property_taxable_value_amount = taxable;
+    }
     const name = 'tax_' + row.TaxYear;
     await writeJson(name, tax);
     await link('property_has_tax', 'property', name);

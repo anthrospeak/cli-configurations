@@ -25,6 +25,28 @@ function positiveInteger(value) {
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
+function assessorProperty(parcel) {
+  const legal = parcel.LegalDescription?.trim() || null;
+  const property = {
+    parcel_identifier: parcel.AIN,
+    property_legal_description_text: legal,
+    property_type: positiveInteger(parcel.SqftMain) ? 'Building' : 'LandParcel',
+    property_structure_built_year: positiveInteger(parcel.YearBuilt),
+    number_of_units: positiveInteger(parcel.NumOfUnits),
+    zoning: parcel.ZoningPDB?.trim() || null,
+  };
+  if (/family residence|apartment|residential/i.test(parcel.UseType))
+    property.property_usage_type = 'Residential';
+  if (property.property_structure_built_year && property.property_type === 'Building')
+    property.build_status = 'Improved';
+  if (parcel.ParcelType === 'Regular Fee Parcel') property.ownership_estate_type = 'FeeSimple';
+  if (parcel.UseCode2ndDigit === 'Double, Duplex, or Two Units') property.structure_form = 'Duplex';
+  const tract = /^(TRACT\s+(?:NO\.?|#)\s*\d+)\b/i.exec(legal) ||
+    /^([A-Z][A-Z .'-]+?)\s+LOT\s+\w+\s+BLK\b/i.exec(legal);
+  if (tract) property.subdivision = tract[1];
+  return property;
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const parcel = JSON.parse(await readCapture('detail')).Parcel;
   const ain = parcel.AIN;
@@ -46,16 +68,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   const detail = await source('detail');
-  const property = {
-    parcel_identifier: ain,
-    property_legal_description_text: parcel.LegalDescription?.trim() || null,
-    property_type: positiveInteger(parcel.SqftMain) ? 'Building' : 'LandParcel',
-    property_structure_built_year: positiveInteger(parcel.YearBuilt),
-    number_of_units: positiveInteger(parcel.NumOfUnits),
-    zoning: parcel.ZoningPDB?.trim() || null,
-  };
-  if (/family residence|apartment|residential/i.test(parcel.UseType))
-    property.property_usage_type = 'Residential';
+  const property = assessorProperty(parcel);
   await writeJson('property', property);
   await link('property_has_source_http_request', 'property', detail);
 
@@ -66,7 +79,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const location = {
     latitude: parcel.Latitude, longitude: parcel.Longitude,
-    township: null, range: null, section: null, block: null,
+    township: null, range: null, section: null,
+    block: /\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)\b/i.exec(parcel.LegalDescription)?.[1] || null,
     lot: /\bLOT\s+([A-Z0-9-]+)\b/i.exec(parcel.LegalDescription)?.[1] || null,
   };
   await writeJson('location', location);
@@ -79,7 +93,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const area = positiveInteger(parcel.SqftLot);
   if (area) {
     await writeJson('lot', {
-      lot_area_sqft: area,
+      lot_area_sqft: area, lot_size_acre: area / 43560,
       lot_width_feet: positiveInteger(parcel.LandWidth),
       lot_length_feet: positiveInteger(parcel.LandDepth),
       lot_type: area > 10890 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
@@ -88,5 +102,84 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     });
     await link('property_has_lot', 'property', 'lot');
     await link('lot_has_source_http_request', 'lot', detail);
+  }
+
+  // SqftMain describes the main building, without a heated/gross area split.
+  // The assessor's aggregate bath count does not distinguish bathroom types.
+  async function layout(type, index, size, year) {
+    const name = 'layout_' + type.toLowerCase() + '_' + index;
+    await writeJson(name, {
+      space_type: type, space_type_index: String(index), size_square_feet: size,
+      built_year: year,
+      flooring_material_type: null,
+      has_windows: null,
+      window_design_type: null,
+      window_material_type: null,
+      window_treatment_type: null,
+      is_finished: true,
+      furnished: null,
+      paint_condition: null,
+      flooring_wear: null,
+      clutter_level: null,
+      visible_damage: null,
+      countertop_material: null,
+      cabinet_style: null,
+      fixture_finish_quality: null,
+      design_style: null,
+      natural_light_quality: null,
+      decor_elements: null,
+      pool_type: null,
+      pool_equipment: null,
+      spa_type: null,
+      safety_features: null,
+      view_type: null,
+      lighting_features: null,
+      condition_issues: null,
+      is_exterior: false,
+      pool_condition: null,
+      pool_surface_type: null,
+      pool_water_quality: null,
+    });
+    await link('property_has_layout', 'property', name);
+    await link('layout_has_source_http_request', name, detail);
+    return name;
+  }
+  const parts = parcel.SubParts?.length ? parcel.SubParts : [parcel];
+  let bedrooms = 0;
+  for (const [i, part] of parts.entries()) {
+    const size = positiveInteger(part.SqftMain);
+    if (!size) continue;
+    const building = await layout('Building', i + 1, size, positiveInteger(part.YearBuilt));
+    const count = positiveInteger(part.NumOfBeds);
+    for (let b = 0; b < count; b++) {
+      const bedroom = await layout('Bedroom', ++bedrooms, null, null);
+      await link('layout_has_layout', building, bedroom);
+    }
+  }
+
+  const sewer = parcel.LotSewer === 'Y';
+  const central = parts.some(part => part.DesignType3rdDigit === 'Central Heat');
+  if (sewer || central) {
+    await writeJson('utility', {
+      public_utility_type: sewer ? 'SewerAvailable' : null,
+      heating_system_type: central ? 'Central' : null,
+      cooling_system_type: null,
+      sewer_type: null,
+      water_source_type: null,
+      plumbing_system_type: null,
+      plumbing_system_type_other_description: null,
+      electrical_panel_capacity: null,
+      electrical_wiring_type: null,
+      hvac_condensing_unit_present: null,
+      electrical_wiring_type_other_description: null,
+      solar_panel_type: null,
+      solar_panel_type_other_description: null,
+      smart_home_features: null,
+      smart_home_features_other_description: null,
+      hvac_unit_condition: null,
+      hvac_unit_issues: null,
+    });
+    await link('property_has_utility', 'property', 'utility');
+    await link('utility_has_source_http_request', 'utility', detail);
   }
 }
