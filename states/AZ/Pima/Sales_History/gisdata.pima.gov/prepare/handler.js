@@ -7,13 +7,6 @@ function parcelId(row) {
   return id
 }
 
-// Parcel-driven workflows use the caller's batch, independently of date range.
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }))
-  if (!Array.isArray(rows)) throw Error('Supply rows or parcel_ids in params')
-  return rows.map((row) => ({ ...row, request_identifier: parcelId(row) }))
-}
-
 const service = 'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer'
 
 async function query(tools, layer, where, fields, spatial = {}) {
