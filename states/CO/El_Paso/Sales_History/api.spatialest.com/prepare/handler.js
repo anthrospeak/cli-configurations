@@ -13,12 +13,6 @@ function parcelId(input) {
   return id;
 }
 
-function seeds({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }));
-  if (!Array.isArray(rows) || !rows.length) throw Error('Supply params.rows or params.parcel_ids');
-  return rows.map((row) => ({ ...row, request_identifier: parcelId(row) }));
-}
-
 async function captureCard({ input, tools }) {
   const id = parcelId(input);
   const base = 'https://property.spatialest.com/co/elpaso/';
@@ -69,18 +63,6 @@ async function history(id, tools) {
   const table = response.json().payload?.table;
   if (!Array.isArray(table?.body)) throw Error('Missing sales table');
   return { response, rows: sales(table, id) };
-}
-
-// Each Sales_History group permits one property-to-sale link.
-export async function list({ params, tools, from, to }) {
-  const out = [];
-  for (const seed of seeds({ params })) {
-    const { rows } = await history(parcelId(seed), tools);
-    for (const row of rows) {
-      if (row.date >= from && row.date <= to) out.push({ ...seed, sale_key: row.key });
-    }
-  }
-  return out;
 }
 
 export async function fetch({ input, tools }) {
