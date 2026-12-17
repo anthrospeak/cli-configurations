@@ -1,37 +1,3 @@
-import { load } from 'cheerio';
-function propertyCard($) {
-  const heading = $('h1');
-  const parts = heading
-    .text()
-    .trim()
-    .match(
-      /^Property Record\s*-\s*(\d{2})-(\d{2})-(\d{2})-([A-Z0-9]{4})-([A-Z0-9]{2})-([A-Z0-9]{3})\b/i,
-    );
-  if (heading.length !== 1 || !parts) throw Error('Missing unique OCPA property heading');
-  const id = parts[3] + parts[2] + parts[1] + parts.slice(4).join('');
-  const physical = $('fieldset')
-    .filter((_, el) => $(el).children('legend').text().trim() === 'Physical Address')
-    .clone();
-  if (physical.length !== 1) throw Error('Missing unique physical address');
-  physical.find('legend').remove();
-  physical.find('br').replaceWith('\n');
-  const lines = physical
-    .text()
-    .split(/\n/)
-    .map((s) => s.trim().replace(/\s+/g, ' '))
-    .filter(Boolean);
-  const city = lines[1]?.match(/^([A-Z][A-Z .'-]*),\s*FL\s+(\d{5})(?:-(\d{4}))?$/i);
-  if (lines.length !== 2 || !city || city[2] === '00000')
-    throw Error('Incomplete OCPA physical address');
-  const situs = address(lines[0], city[1], city[2], city[3]);
-  if (
-    /\b(?:condo|condominium)\b/i.test($('#PropertyUse').text()) &&
-    !situs.unit_identifier &&
-    /\bUNIT\s+[A-Z0-9]/i.test($('#PropertyDescription').text())
-  )
-    throw Error('Missing condominium unit');
-  return { id, situs, street: lines[0].toUpperCase() };
-}
 function address(line, city, zip = null, plus = null) {
   const parts = line.trim().toUpperCase().split(/\s+/);
   const num = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null;
@@ -57,7 +23,6 @@ function address(line, city, zip = null, plus = null) {
     !num ||
     !/^[1-9]/.test(num) ||
     !parts.length ||
-    !city ||
     !/[A-Z]/.test(parts.join(' ')) ||
     /^(?:UNKNOWN|UNASSIGNED|TBD|NONE|N\/A|NO ADDRESS)$/.test(parts.join(' ')) ||
     (unit >= 0 && !/^[A-Z0-9][A-Z0-9.-]*$/.test(unitId || ''))
@@ -71,7 +36,7 @@ function address(line, city, zip = null, plus = null) {
     street_post_directional_text: post,
     unit_identifier: unitId,
     route_number: null,
-    city_name: city.toUpperCase(),
+    city_name: city?.toUpperCase() ?? null,
     state_code: 'FL',
     country_code: 'US',
     county_name: 'Orange',
@@ -101,21 +66,12 @@ function issuedPermit(rows, id) {
     throw Error('Missing or invalid issued permit evidence');
   return row;
 }
-function confirm(row, $) {
-  const { id, street, situs } = propertyCard($);
-  const line = row.permit_address.trim().replace(/\s+/g, ' ').toUpperCase();
-  if (row.parcel_number !== id || line !== street)
-    throw Error('Permit and property card disagree on parcel or street/unit');
-  return situs;
-}
-
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures;
   const source = captures.find((c) => c.name === 'permit')?.request;
-  const card = captures.find((c) => c.name === 'property-card')?.request;
   const id = source?.multiValueQueryString?.permit_number;
   if (
-    captures.length !== 2 ||
+    captures.length !== 1 ||
     source?.url !== 'https://data.cityoforlando.net/resource/ryhf-m453.json' ||
     !Array.isArray(id) ||
     id.length !== 1 ||
@@ -123,18 +79,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Wrong permit query');
   const row = issuedPermit(JSON.parse(await readCapture('permit')), id[0]);
-  if (
-    card?.url !==
-    'https://prc.ocpafl.org/Searches/vabparcel.aspx/PDF/false/PID/' + row.parcel_number
-  )
-    throw Error('Wrong permit card');
-  const situs = confirm(row, load(await readCapture('property-card')));
+  const situs = address(row.permit_address);
   for (const [key, request, name] of [
     ['permit', source, 'source_http_request'],
-    ['property-card', card, 'source_http_request_card'],
   ]) {
     const doc = input.capture_documents?.[key];
-    if (!doc || request.method !== 'GET') throw Error('Need embedded permit and card');
+    if (!doc || request.method !== 'GET') throw Error('Need embedded permit');
     await writeJson(name, request);
     await writeRelationship({
       type: 'source_http_request_has_source_document',
@@ -189,7 +139,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property_improvement', permit);
   for (const from of ['parcel', 'normalized_address']) {
     const type = from + '_has_source_http_request';
-    await writeRelationship({ type, name: type, from, to: 'source_http_request_card' });
+    await writeRelationship({ type, name: type, from, to: 'source_http_request' });
   }
   await writeRelationship({
     type: 'property_improvement_has_source_http_request',

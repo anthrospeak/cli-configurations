@@ -1158,7 +1158,6 @@ function textsOf(pages) {
 
 // How many pages the host should OCR: up to two of the instrument, a cover sheet before them,
 // and the page after them, where the property clause often continues.
-export const pagesToRead = 4
 
 // The extraction record of one document from its first pages. A short county cover sheet is
 // skipped (its parcel number still counts); fields still blank after the first two pages of
@@ -1945,28 +1944,6 @@ export function personName(name) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// OCR can misread a lone initial ("T." as "I"). The clerk typed the same name: when all its other
-// words agree, the clerk's initial wins. Any other difference keeps the document's name.
-export function clerkInitial(name, grantors) {
-  const words = name.split(' ')
-  const at = words.findIndex((w) => w.length === 1)
-  if (at < 0 || words.filter((w) => w.length === 1).length > 1) return name
-  const rest = words.filter((_, i) => i !== at)
-  const initials = new Set(
-    grantors.flatMap((grantor) => {
-      const typed = grantor
-        .toUpperCase()
-        .split(/[^A-Z0-9'-]+/)
-        .filter(Boolean)
-      const one = typed.filter((w) => w.length === 1)
-      const others = typed.filter((w) => w.length > 1)
-      return one.length === 1 && others.sort().join(' ') === [...rest].sort().join(' ') ? one : []
-    }),
-  )
-  if (initials.size === 1) words[at] = [...initials][0]
-  return words.join(' ')
-}
-
 // ---- dates ----
 // The dates clerks write -> YYYY-MM-DD. The CLI's engine has no Intl, so the zones follow the US
 // rules since 2007: daylight time from 2:00 on the second Sunday of March to 2:00 on the first
@@ -2062,7 +2039,7 @@ function partyKey(name) {
 function supportedParties(rec, item) {
   const grantors = item.PartiesOne ?? []
   const grantees = item.PartiesTwo ?? []
-  const names = (rec.borrower_names ?? []).map((n) => clerkInitial(n, grantors))
+  const names = rec.borrower_names ?? []
   const corroborated = (n) => grantors.some((g) => partyKey(n) === partyKey(g))
   rec.borrower_names = names.every(corroborated) ? names : null
   if (!rec.lender_name || !grantees.some((g) => partyKey(rec.lender_name) === partyKey(g)))
@@ -2072,7 +2049,8 @@ function supportedParties(rec, item) {
 export async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
   if (input.address || input.parcel || input.source_http_request) throw new Error('Unexpected external property data')
   const { item, recordDate, index, pdf } = readRecord(await readCapture('index-record'), input.captures)
-  const pages = ocr(readCaptureBytes('document'), { engines: true, pages: pagesToRead })
+  const pages = ocr(readCaptureBytes('document'), { engines: true, pages: 4 })
+  if (item.PageCount != null && pages.length !== Math.min(4, Number(item.PageCount))) throw Error('Incomplete mortgage PDF')
   checkStamp(pages, item, recordDate)
   const texts = Object.values(textsOf(pages)).map((t) => t
     .replace(/\[(?:Type|Name) of Recording Jurisdiction\]/gi, ' ')

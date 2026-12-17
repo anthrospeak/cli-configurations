@@ -67,8 +67,5 @@ export async function fetch({ input, params, tools }) {
   if (more || rows.length !== 1 || String(row.OBJECTID) !== id || row.Application !== number ||
       row.Rpt_Status !== 'Issued' || !issueDate(row.Status_Date) || typeof row.Parcel_No !== 'string' || !/^\d{14}$/.test(row.Parcel_No))
     throw Error('No matching issued permit')
-  const parcel = await tools.http.get('https://assessorparcelviewer.saccounty.gov/GISWebService/api/gisapps/parcels/public/' + row.Parcel_No)
-  if (parcel.status !== 200 || parcel.json()?.APN !== row.Parcel_No) throw Error('Permit assessor parcel mismatch')
   await tools.capture.save('permit', response)
-  await tools.capture.save('parcel', parcel)
 }

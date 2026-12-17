@@ -1,58 +1,20 @@
-// SanGIS Parcels dictionary, NUCLEUS codes. Generalized assessor
-// zoning can differ from the municipality's current zoning ordinance.
-function parcelProperty(row) {
-  const property = {
-    parcel_identifier: row.apn,
-    property_type: 'LandParcel',
-    property_legal_description_text: row.legldesc?.trim() || null,
-    subdivision: row.subname?.trim() || null,
-    number_of_units: Number.isInteger(row.unitqty) && row.unitqty > 0 ? row.unitqty : null,
-  }
-  if (Number.isInteger(row.total_lvg_area) && row.total_lvg_area > 0 && row.total_lvg_area < 99999)
-    property.build_status = 'Improved'
-
-  const zones = {
-    '00': 'Unzoned/other',
-    10: 'Single family residential (R-1)',
-    11: 'Restricted single family residential',
-    20: 'Minor multiple (R-2)',
-    21: 'Restricted minor multiple residential',
-    30: 'Restricted multiple (R-3)',
-    31: 'Restricted multi value',
-    40: 'Multiple residential (R-4)',
-    41: 'Restricted multiple residential',
-    50: 'Restricted commercial',
-    60: 'Commercial',
-    70: 'Industrial (M-zoned)',
-    80: 'Agricultural',
-    90: 'Special and/or miscellaneous',
-  }
-  const zone = String(row.nucleus_zone_cd ?? '').trim()
-  if (/^\d{2}$/.test(zone) && zones[zone])
-    property.zoning = 'Assessor ' + zone + ' - ' + zones[zone]
-  const use = String(row.nucleus_use_cd ?? '').trim()
-  if (/^(109|11[0-9])$/.test(use)) property.property_usage_type = 'Residential'
-  if (use === '115' || use === '119') property.structure_form = 'SingleFamilyDetached'
-  return property
-}
-
 function address(row) {
   const clean = (v) => v?.trim() || ''
-  const street = clean(row.situs_street),
-    city = clean(row.situs_community),
-    unit = clean(row.situs_suite)
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(clean(row.situs_zip))
+  const street = clean(row.Situs_st_name),
+    city = clean(row.Situs_Community),
+    unit = clean(row.Situs_unit_nbr)
+  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(clean(row.Situs_zip))
   const dir = (v) => {
     if (!clean(v)) return null
     if (!/^(N|NE|E|SE|S|SW|W|NW)$/.test(clean(v))) throw Error('Unsupported situs direction')
     return clean(v)
   }
-  const suffix = clean(row.situs_suffix)
+  const suffix = clean(row.Situs_st_type)
   const placeholder =
     /^(?:UNKNOWN|NONE|NULL|N\/?A|VACANT|NO (?:SITUS|ADDRESS)|UNASSIGNED|UNNAMED|TBD|0+)$/i
   if (
-    !Number.isInteger(row.situs_address) ||
-    row.situs_address <= 0 ||
+    !Number.isInteger(row.Situs_st_nbr) ||
+    row.Situs_st_nbr <= 0 ||
     !street ||
     !/[A-Z]/i.test(street) ||
     placeholder.test(street) ||
@@ -61,11 +23,7 @@ function address(row) {
     placeholder.test(city) ||
     !zip ||
     !/^9[12]/.test(zip[1]) ||
-    clean(row.situs_fraction) ||
-    clean(row.situs_building) ||
-    clean(row.nucleus_situs_thru_fractn) ||
-    (row.nucleus_situs_from_nbr && row.nucleus_situs_from_nbr !== row.situs_address) ||
-    (row.nucleus_situs_thru_nbr && row.nucleus_situs_thru_nbr !== row.situs_address) ||
+    clean(row.Situs_fraction) ||
     (unit && placeholder.test(unit))
   )
     throw Error('Missing or ambiguous parcel situs')
@@ -74,10 +32,10 @@ function address(row) {
     county_name: 'San Diego',
     country_code: 'US',
     city_name: city,
-    street_number: String(row.situs_address),
+    street_number: String(row.Situs_st_nbr),
     street_name: street,
-    street_pre_directional_text: dir(row.situs_pre_dir),
-    street_post_directional_text: dir(row.situs_post_dir),
+    street_pre_directional_text: dir(row.Situs_prfx_dir),
+    street_post_directional_text: dir(row.Situs_sffx_dir),
     street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
     unit_identifier: unit || null,
     route_number: null,
@@ -94,51 +52,20 @@ function requestFor(input, name) {
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const data = JSON.parse(await readCapture('parcel'))
-  const row = data.features?.[0]?.attributes
+  if (input.captures.captures.length !== 1) throw Error('Expected only the secured assessment')
   const request = (name) => requestFor(input, name)
-  const query = request('parcel')
-  if (
-    query.url !==
-      'https://geo.sandag.org/server/rest/services/Hosted/Parcels/FeatureServer/0/query' ||
-    data.error ||
-    data.exceededTransferLimit ||
-    !Array.isArray(data.features) ||
-    typeof row?.apn !== 'string' ||
-    row.apn_8 !== row.apn.slice(0, 8)
-  )
-    throw Error('Invalid parcel source')
-  const where = query.multiValueQueryString.where.join()
-  if (
-    !/^\d{10}$/.test(row?.apn) ||
-    data.features.length !== 1 ||
-    where !== `apn='${row.apn}'` ||
-    (input.parcel && input.parcel.parcel_identifier !== row.apn)
-  )
-    throw Error('Ambiguous or mismatched APN')
-
-  const siteAddress = address(row)
-  const center = data.features[0].centroid
-  if (
-    !Number.isFinite(center?.x) ||
-    !Number.isFinite(center?.y) ||
-    data.spatialReference?.wkid !== 4326 ||
-    query.multiValueQueryString.outSR?.join() !== '4326' ||
-    center.x < -118 ||
-    center.x > -116 ||
-    center.y < 32 ||
-    center.y > 34
-  )
-    throw Error('Missing geographic centroid')
   const rows = JSON.parse(await readCapture('assessment'))
   const assessment = rows[0]
   const roll = request('assessment')
   if (
     !Array.isArray(rows) ||
     rows.length !== 1 ||
-    assessment.Parcel_number !== row.apn ||
+    typeof assessment?.Parcel_number !== 'string' ||
+    !/^(?!0{10})\d{10}$/.test(assessment.Parcel_number) ||
+    (input.parcel && input.parcel.parcel_identifier !== assessment.Parcel_number) ||
+    assessment.Situs_state?.trim() !== 'CA' ||
     roll.url !== 'https://www.sdarcc.gov/bin/cosd/parcel-request' ||
-    roll.multiValueQueryString.parcelNumber?.join() !== row.apn ||
+    roll.multiValueQueryString.parcelNumber?.join() !== assessment.Parcel_number ||
     !/^(19|20)\d{2}$/.test(assessment.Assessment_year) ||
     Number(assessment.Assessment_year) > new Date().getUTCFullYear() + 1 ||
     !Number.isFinite(assessment.Total_assessed_value) ||
@@ -151,52 +78,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     ].some((k) => assessment[k] != null && (!Number.isFinite(assessment[k]) || assessment[k] < 0))
   )
     throw Error('Mismatched or incomplete assessment')
-  const equal = (a, b) => String(a ?? '').trim() === String(b ?? '').trim()
-  if (
-    !equal(assessment.Situs_state, 'CA') ||
-    !equal(assessment.Situs_st_nbr, row.situs_address) ||
-    !equal(assessment.Situs_st_name, row.situs_street) ||
-    !equal(assessment.Situs_st_type, row.situs_suffix) ||
-    !equal(assessment.Situs_unit_nbr, row.situs_suite) ||
-    !equal(assessment.Situs_fraction, row.situs_fraction) ||
-    !equal(assessment.Situs_prfx_dir, row.situs_pre_dir) ||
-    !equal(assessment.Situs_sffx_dir, row.situs_post_dir) ||
-    !equal(assessment.Situs_Community, row.situs_community) ||
-    !equal(assessment.Situs_zip?.trim().slice(0, 5), row.situs_zip?.slice(0, 5))
-  )
-    throw Error('Assessment and parcel situs disagree')
+  const siteAddress = address(assessment)
 
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
-  async function source(name) {
-    const stem = 'source_http_request_' + name
-    await writeJson(stem, request(name))
-    await link('source_http_request_has_source_document', stem, input.capture_documents[name])
-    return stem
-  }
-  const parcelSource = await source('parcel')
+  const rollSource = 'source_http_request_assessment'
+  await writeJson(rollSource, roll)
+  await link('source_http_request_has_source_document', rollSource, input.capture_documents.assessment)
   await writeJson('normalized_address', siteAddress)
-  await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
-  await writeJson('property', parcelProperty(row))
-  await writeJson('location', {
-    longitude: center.x,
-    latitude: center.y,
-    township: null,
-    range: null,
-    section: null,
-    block: null,
-    lot: /^LOT\s+(\d+[A-Z]?)(?=\s|\*|\\|$)/i.exec(row.legldesc?.trim())?.[1] ?? null,
+  await link('normalized_address_has_source_http_request', 'normalized_address', rollSource)
+  await writeJson('property', {
+    parcel_identifier: assessment.Parcel_number,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
   })
+  // Tax requires this relationship. ARCC supplies no cadastral fields or coordinates.
+  await writeJson('location', { township: null, range: null, section: null, block: null })
   await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_location', 'property', 'location')
-  await link('location_has_source_http_request', 'location', parcelSource)
-  await link('property_has_source_http_request', 'property', parcelSource)
+  await link('property_has_source_http_request', 'property', rollSource)
 
   // The secured assessment roll does not state the tax due.
-  const rollSource = await source('assessment')
   await writeJson('file', {
     name: assessment.Assessment_year + ' San Diego secured assessment roll entry',
-    original_url: request('assessment').url + '?parcelNumber=' + row.apn,
+    original_url: request('assessment').url + '?parcelNumber=' + assessment.Parcel_number,
   })
   await writeJson('tax', {
     tax_year: Number(assessment.Assessment_year),

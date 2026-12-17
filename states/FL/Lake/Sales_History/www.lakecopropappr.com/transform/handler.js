@@ -1,26 +1,20 @@
 import { load } from 'cheerio';
 
-// The request identifies the capture. Parcel facts must agree in both response bodies.
-function verifyRequest(input, name, id, key) {
-  const matches = input.captures.captures.filter((c) => c.name === name);
-  const request = matches[0]?.request;
-  const urls = {
-    appraiser: 'https://www.lakecopropappr.com/property-details.aspx',
-    parcel: 'https://gis.lakecountyfl.gov/lakegis/rest/services/InteractiveMap/MapServer/20/query',
-    permits:
-      'https://gis.lakecountyfl.gov/lakegis/rest/services/PropertyAppraiser/PermitMap_Working/MapServer/1/query',
-  };
+function verifyRequest(input, key) {
+  const captures = input.captures.captures;
+  const request = captures[0]?.request;
   const query = request?.multiValueQueryString;
-  const values = name === 'appraiser' ? query?.AltKey : query?.where;
   if (
-    matches.length !== 1 ||
+    captures.length !== 1 ||
+    captures[0].name !== 'appraiser' ||
     request?.method !== 'GET' ||
-    request.url !== urls[name] ||
-    !Array.isArray(values) ||
-    values.length !== 1 ||
-    values[0] !== (name === 'appraiser' ? key : "ParcelNumber='" + id + "'")
+    request.url !== 'https://www.lakecopropappr.com/property-details.aspx' ||
+    Object.keys(query || {}).length !== 1 ||
+    !Array.isArray(query.AltKey) ||
+    query.AltKey.length !== 1 ||
+    query.AltKey[0] !== key
   )
-    throw Error('Mismatched Lake source request for ' + name);
+    throw Error('Expected only the requested Lake appraiser report');
 }
 
 function readSitus($) {
@@ -105,26 +99,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const id = field('Parcel Number:').replace(/-/g, '');
   const key = field('Alternate Key:');
   const selector = input.captures.request_identifier;
-  if (
-    !/^\d{6}[A-Z0-9]{12}$/.test(id) ||
-    !/^\d+$/.test(key) ||
-    (selector != null && selector.replace(/-/g, '').toUpperCase() !== id)
-  )
+  if (!/^\d{6}[A-Z0-9]{12}$/.test(id) || !/^\d{7}$/.test(key) || (selector != null && selector !== key))
     throw Error('Invalid Lake appraiser identity');
-  verifyRequest(input, 'appraiser', id, key);
+  verifyRequest(input, key);
   const address = readSitus($);
-  verifyRequest(input, 'parcel', id, key);
-  const lookup = JSON.parse(await readCapture('parcel'));
-  const parcel = lookup.features?.[0]?.attributes;
-  if (
-    lookup.error ||
-    lookup.exceededTransferLimit ||
-    !Array.isArray(lookup.features) ||
-    lookup.features.length !== 1 ||
-    parcel?.ParcelNumber !== id ||
-    parcel.AltKey !== key
-  )
-    throw Error('Lake GIS and appraiser parcel identifiers must match');
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
@@ -139,7 +117,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return stem;
   }
 
-  const gis = await source('parcel');
   const appraiser = await source('appraiser');
   const property = {
     parcel_identifier: id,
@@ -152,17 +129,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         ? 'Unit'
         : 'LandParcel',
   };
-  if (parcel.Vacant === 'Yes') property.build_status = 'VacantLand';
-  if (parcel.Vacant === 'No') property.build_status = 'Improved';
-  if (parcel.SubdivisionName) property.subdivision = parcel.SubdivisionName;
-  if (/^\d{4}$/.test(parcel.YearBuilt) && Number(parcel.YearBuilt) > 0) {
-    property.property_structure_built_year = Number(parcel.YearBuilt);
+  const land = $('#cphMain_gvLandData tr')
+    .toArray()
+    .map((row) =>
+      $(row)
+        .children('td')
+        .toArray()
+        .map((el) => $(el).text().trim()),
+    )
+    .filter((row) => row.length === 9);
+  const uses = land.map((row) => row[1]);
+  const summaries = $('.property_building_summary');
+  if (summaries.length) property.build_status = 'Improved';
+  else if (uses.length && uses.every((use) => /^VACANT\b/i.test(use))) property.build_status = 'VacantLand';
+  if (summaries.length === 1) {
+    const year = summaries.text().match(/\bYear Built:\s*((?:1[0-9]|20)\d{2})\b/i);
+    if (year) property.property_structure_built_year = Number(year[1]);
   }
-  if (/^(SINGLE FAMILY|MULTI FAMILY|RESIDENTIAL)\b/i.test(parcel.LandUseDescription)) {
+  if (
+    uses.length &&
+    uses.every((use) => /^(?:SINGLE FAMILY|MULTI FAMILY|(?:VACANT )?RESIDENTIAL)\b/i.test(use))
+  ) {
     property.property_usage_type = 'Residential';
   }
   await writeJson('property', property);
-  await link('property_has_source_http_request', 'property', gis);
   await link('property_has_source_http_request', 'property', appraiser);
 
   await writeJson('normalized_address', address);
@@ -171,20 +161,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const legal = property.property_legal_description_text || '';
   const lot = legal.match(/\bLOT\s+([A-Z0-9-]+)(?=\s+(?:BLK|BLOCK|PB|OR[B]?)\b|,|$)/i);
   const block = legal.match(/\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)\b/i);
+  // The appraiser labels the first three parcel segments section, township and range.
   await writeJson('location', {
-    township: parcel.Township || null,
-    range: parcel.Range || null,
-    section: parcel.Section || null,
+    township: id.slice(2, 4),
+    range: id.slice(4, 6),
+    section: id.slice(0, 2),
     block: block?.[1] || null,
     ...(lot ? { lot: lot[1] } : {}),
   });
   await link('property_has_location', 'property', 'location');
-  await link('location_has_source_http_request', 'location', gis);
-  if (lot || block) await link('location_has_source_http_request', 'location', appraiser);
+  await link('location_has_source_http_request', 'location', appraiser);
 
   await writeJson('file', {
     name: 'Lake County Property Appraiser record card',
-    original_url: 'https://www.lakecopropappr.com/property-details.aspx?AltKey=' + parcel.AltKey,
+    original_url: 'https://www.lakecopropappr.com/property-details.aspx?AltKey=' + key,
   });
   await link('property_has_file', 'property', 'file');
   await link('file_has_source_http_request', 'file', appraiser);

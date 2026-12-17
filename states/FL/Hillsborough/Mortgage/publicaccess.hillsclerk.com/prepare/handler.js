@@ -80,11 +80,8 @@ function indexRow(item, capturedAt, request) {
 
 /** @param {CliListInput} input */
 export async function list({ from, to, params, tools }) {
-  if (Object.keys(params ?? {}).some((key) => key !== 'docTypes') ||
-      (params?.docTypes != null && !Array.isArray(params.docTypes)))
-    throw new Error('Only docTypes may be supplied to list')
-  const docTypes = params?.docTypes
-  const codes = docTypes?.length ? docTypes : Object.keys(labels)
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  const codes = Object.keys(labels)
   const DocType = codes.map((code) => {
     if (!Object.hasOwn(labels, code)) throw new Error('Unknown Hillsborough document type')
     return `(${code}) ${labels[code]}`
@@ -131,6 +128,7 @@ export async function list({ from, to, params, tools }) {
 // The clerk rotates ID on every search. Resolve the instrument again and use the
 // new ID for the PDF. Neither the listed text nor any caller metadata is a capture.
 export async function fetch({ input: row, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (!tools.capture) throw new Error('fetch needs the CLI capture tools')
   const number = Number(row.instrumentNumber)
   if (Object.keys(params ?? {}).length || row.schemaVersion !== 'elephant.mortgage-index.v1' ||

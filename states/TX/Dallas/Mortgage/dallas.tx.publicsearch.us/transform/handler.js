@@ -1183,7 +1183,6 @@ function textsOf(pages) {
 
 // How many pages the host should OCR: up to two of the instrument, a cover sheet before them,
 // and the page after them, where the property clause often continues.
-export const pagesToRead = 4
 
 // The extraction record of one document from its first pages. A short county cover sheet is
 // skipped (its parcel number still counts); fields still blank after the first two pages of
@@ -1980,7 +1979,7 @@ export const config = { timeoutMs: 300000 }
 
 async function writeLoan(helpers, fips, loan, pdf) {
   const { ocr, writeJson, writeRelationship } = helpers
-  const pages = ocr(pdf, { engines: true, pages: pagesToRead })
+  const pages = ocr(pdf, { engines: true, pages: 4 })
   const { fields, addresses, checks } = record(pages, loan.recordDate)
   // A conflicting recording stamp is grounds to stop even if the viewer metadata agrees.
   for (const page of pages) {

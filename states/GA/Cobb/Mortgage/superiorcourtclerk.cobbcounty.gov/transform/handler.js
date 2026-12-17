@@ -1699,10 +1699,10 @@ export async function handler({ input, readCapture, ocr, writeJson, writeRelatio
   const count = Number(
     /^var\s+imageCount\s*=\s*(\d+)\s*;$/.exec(await readCapture('viewer-count'))?.[1],
   )
-  if (!Number.isSafeInteger(count) || count < 1 || count > 1000 || entries.length !== count + 2)
+  if (!Number.isSafeInteger(count) || count < 1 || count > 1000 || entries.length !== Math.min(4, count) + 2)
     throw Error('Incomplete Cobb page set')
   const pages = []
-  for (let p = 1; p <= count; p++) {
+  for (let p = 1; p <= Math.min(4, count); p++) {
     const name = 'page-' + p
     const req = sources.get(name)
     const pairs = Object.entries(req?.multiValueQueryString ?? {})
@@ -1730,7 +1730,7 @@ export async function handler({ input, readCapture, ocr, writeJson, writeRelatio
       bytes.subarray(-12).toString('hex') !== '0000000049454e44ae426082'
     )
       throw Error('Incomplete Cobb PNG')
-    const reading = ocr(bytes, { engines: true })[0]
+    const reading = ocr(bytes, { engines: true, pages: 1 })[0]
     if (!reading) throw Error('No Cobb page OCR')
     pages.push(reading)
   }

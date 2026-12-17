@@ -3,14 +3,19 @@ const base = 'https://app.pascoclerk.com/appdot-public-sup-svcs-results-or-';
 async function readPage(tools, start) {
   const body = 'instrStart=' + start + '&sort=instrument&dir=asc';
   const response = await tools.http.request({
-    url: base + 'instrument-list-v2.asp?' + body, method: 'POST', body,
+    url: base + 'instrument-list-v2.asp?' + body,
+    method: 'POST',
+    body,
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
   });
   if (response.status !== 200) throw Error('Pasco index HTTP ' + response.status);
   const $ = tools.cheerio.load(response.text());
   const rows = [];
   $('tr').each((_, tr) => {
-    const cells = $(tr).children('td').map((_, td) => $(td).text().trim()).get();
+    const cells = $(tr)
+      .children('td')
+      .map((_, td) => $(td).text().trim())
+      .get();
     if (cells.length < 10 || !/^\d{10}$/.test(cells[3])) return;
     const date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(cells[4]);
     if (!date || !fullDate(cells[4])) throw Error('Unknown Clerk date');
@@ -28,7 +33,20 @@ async function readPage(tools, start) {
 
 // The Clerk indexes by sequential annual instrument, without a date filter.
 // Locate the first day with a lower-bound search, then follow each page.
-export async function list({ from, to, tools }) {
+export async function list({ from, to, params, tools }) {
+  if (Object.keys(params || {}).length) throw Error('Pasco list accepts dates only');
+  if (
+    ![from, to].every(
+      (day) =>
+        typeof day === 'string' &&
+        /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+        Number.isFinite(Date.parse(day)) &&
+        new Date(day).toISOString().slice(0, 10) === day,
+    ) ||
+    from > to
+  ) {
+    throw Error('Invalid recording date range');
+  }
   const year = Number(from.slice(0, 4));
   if (year !== Number(to.slice(0, 4))) throw Error('Use one calendar year per search');
   let low = year * 1000000;
@@ -48,10 +66,12 @@ export async function list({ from, to, tools }) {
       gaps.push('End of available index before next date could be confirmed');
       break;
     }
+    if (Number(page.at(-1).request_identifier) < cursor) throw Error('Pasco index stopped advancing');
     for (const item of page) {
       const number = Number(item.request_identifier);
       if (number < cursor) throw Error('Pasco instrument index out of order');
-      if (number > cursor && item.recording_date >= from) gaps.push('Missing instruments ' + cursor + '-' + (number - 1));
+      if (number > cursor && item.recording_date >= from)
+        gaps.push('Missing instruments ' + cursor + '-' + (number - 1));
       if (item.recording_date > to) return { rows, truncated: gaps.length > 0, gaps };
       if (item.recording_date >= from && item.document === 'MORTGAGE') rows.push(item);
       cursor = number + 1;
@@ -61,7 +81,7 @@ export async function list({ from, to, tools }) {
 }
 
 function recording($) {
-  const fields = { first: [], second: [] };
+  const fields = {};
   $('#orInstrumentDetails tr').each((_, row) => {
     const cells = $(row).children('td');
     const key = $(row).children('th').text().trim();
@@ -69,8 +89,6 @@ function recording($) {
       if (Object.hasOwn(fields, key)) throw Error('Duplicate Clerk field');
       fields[key] = cells.text().trim();
     }
-    if (cells.eq(1).text().trim() === 'Party 1') fields.first.push(cells.eq(0).text().trim());
-    if (cells.eq(1).text().trim() === 'Party 2') fields.second.push(cells.eq(0).text().trim());
   });
   return fields;
 }
@@ -83,92 +101,89 @@ function fullDate(text) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
-function pair(deed, loan) {
-  if (deed.Document !== 'DEED / PROPERTY TRANSFER' || loan.Document !== 'MORTGAGE' ||
-      ![deed, loan].every(item => /^\d{10}$/.test(item.Instrument) && fullDate(item.Date) &&
-        /^(?:0?[1-9]|1[0-2]):[0-5]\d[AP]M$/.test(item.Time) &&
-        [item.Book, item.Page, item['# Pages']].every(value => /^\d+$/.test(value) && Number(value) > 0)) ||
-      Number(loan.Instrument) !== Number(deed.Instrument) + 1 ||
-      deed.Date !== loan.Date || deed.Time !== loan.Time || deed.Book !== loan.Book ||
-      Number(deed.Page) + Number(deed['# Pages']) !== Number(loan.Page) ||
-      !loan.first.some(name => name && deed.second.includes(name)) ||
-      !deed.Legal || loan.Legal !== deed.Legal || !/^LT\s*\d/i.test(deed.Legal)) {
-    throw Error('No corroborating co-recorded deed for this mortgage');
+const origin = 'https://app.pascoclerk.com/';
+
+// The Clerk requires the operator to verify and open each individual image.
+// Never submit the verification form, save its token, or construct an image URL.
+async function image(tools, href) {
+  const { page } = tools;
+  if (!page)
+    throw Error('Pasco requires a browser and human verification to open the recorded mortgage');
+  await page.goto(origin + href);
+  if (!page.url().startsWith(origin)) throw Error('Unexpected Pasco viewer origin');
+  tools.logger.info('Complete Pasco human verification and choose Open Image in the attached tab.');
+  // Re-read the public viewer after the operator navigates. Do not read the
+  // challenge frame or allow the browser to follow an unrelated document.
+  await page.waitForSelector(
+    'object[data], embed[type="application/pdf"], iframe[src*=".pdf" i], iframe[src*="or-image" i]',
+  );
+  if (!page.url().startsWith(origin)) throw Error('Unexpected Pasco image origin');
+  const urls = await page.evaluate(() => {
+    const matches = new Set();
+    const elements = document.querySelectorAll(
+      'object[data], embed[type="application/pdf"], iframe[src*=".pdf" i], iframe[src*="or-image" i]',
+    );
+    for (const node of elements) {
+      const raw = node.getAttribute('data') || node.getAttribute('src');
+      const url = new URL(raw, location.href);
+      if (url.origin === location.origin) matches.add(url.href);
+    }
+    if (document.contentType === 'application/pdf') matches.add(location.href);
+    return [...matches];
+  });
+  if (urls.length !== 1 || !urls[0].startsWith(origin))
+    throw Error('No unique Clerk-hosted mortgage PDF in Pasco viewer');
+  const pdf = await page.fetch(urls[0]);
+  if (
+    pdf.status !== 200 ||
+    !pdf.url.startsWith(origin) ||
+    pdf.body.subarray(0, 5).toString() !== '%PDF-'
+  ) {
+    throw Error('Pasco did not return an original mortgage PDF after verification');
   }
+  return pdf;
 }
 
-function lookupParcel($, deed) {
-  const heading = /Official Records Book:\s*(\d+)\s+Page:\s*(\d+)/i.exec($('.searchtitle').text());
-  const links = $('table.results a[href^="parcel.aspx?parcel="]');
-  const id = /([0-9]{2}-[0-9]{2}-[0-9]{2}-[A-Z0-9]{4}-[A-Z0-9]{5}-[A-Z0-9]{4})$/.exec(links.text().trim())?.[1];
-  if (!heading || Number(heading[1]) !== Number(deed.Book) || Number(heading[2]) !== Number(deed.Page) ||
-      !/Displaying\s+1 record\b/i.test($.text()) || links.length !== 1 || !id) {
-    throw Error('Expected one appraiser parcel for Clerk deed book and page');
+export async function fetch({ input, params, tools }) {
+  if (
+    Object.keys(params || {}).length ||
+    Object.keys(input).length !== 3 ||
+    typeof input.request_identifier !== 'string' ||
+    !/^\d{10}$/.test(input.request_identifier) ||
+    input.document !== 'MORTGAGE' ||
+    typeof input.recording_date !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(input.recording_date)
+  ) {
+    throw Error('Expected an unchanged Pasco Clerk mortgage list row');
   }
-  return id;
-}
-
-function verifyCard(card, id, deed) {
-  if (card('#lblParcelID').text().trim() !== id) throw Error('Mortgage parcel mismatch');
-  const rows = card('#tblSaleLines tbody tr').toArray().filter(row =>
-    card(row).children('td').first().find('a').attr('href') ===
-      'https://app.pascoclerk.com/public-pa-results-or-image-view.asp?instrument=' + deed.Instrument);
-  if (rows.length !== 1) throw Error('Expected unique deed on parcel card');
-  const cells = card(rows[0]).children('td');
-  const period = card(rows[0]).children('th').text().trim();
-  const parts = cells.first().text().match(/\d+/g);
-  const amount = cells.last().text().trim().replace(/^\$/, '').replace(/,/g, '');
-  const month = /^(\d{1,2})\/(\d{4})$/.exec(period);
-  if (parts?.length !== 2 || Number(parts[0]) !== Number(deed.Book) || Number(parts[1]) !== Number(deed.Page) ||
-      !/^(?:Special )?Warranty Deed$/i.test(cells.eq(1).text().trim()) ||
-      !/^\d+(?:\.\d+)?$/.test(amount) || Number(amount) <= 0 ||
-      (month ? month[2] + '-' + month[1].padStart(2, '0') !== fullDate(deed.Date).slice(0, 7) :
-        fullDate(period) !== fullDate(deed.Date))) throw Error('No matching priced warranty deed for recording period');
-
-  // Clerk legal descriptions may omit a plat phase. Never relax lot or block.
-  const legal = card('#lblLegalDescription').text().trim().replace(/\s+/g, ' ');
-  const plat = /^(.+?) PB \d+ PGS? \d+(?:-\d+)?(?: BLOCK (\w+))? LOT (\w+)(?: OR (\d+) PG (\d+))?$/i.exec(legal);
-  const indexed = /^LT\s*(\d+\w*) (?:BLK\s*(\w+) )?(.+)$/i.exec(deed.Legal);
-  if (!plat || !indexed || indexed[1] !== plat[3] || indexed[2] !== plat[2] ||
-      (plat[4] && (Number(plat[4]) !== Number(deed.Book) || Number(plat[5]) !== Number(deed.Page))) ||
-      (indexed[3] !== plat[1] && indexed[3] !== plat[1].replace(/ (?:REPLAT|(?:SUBDIVISION )?(?:PHASES?|UNIT|PARCEL) \w+(?: AND \w+)?)$/i, ''))) {
-    throw Error('Unverified subdivision, block or lot');
+  const number = input.request_identifier;
+  const detail = await tools.http.get(base + 'instr-detail-v2.asp?tbqs=' + number);
+  if (detail.status !== 200) throw Error('Pasco Clerk HTTP ' + detail.status);
+  const $ = tools.cheerio.load(detail.text());
+  const fields = recording($);
+  if (
+    fields.Instrument !== number ||
+    fields.Document !== input.document ||
+    fullDate(fields.Date) !== input.recording_date
+  ) {
+    throw Error('Clerk mortgage instrument, type or date mismatch');
   }
-}
-
-async function detail(tools, number) {
-  const response = await tools.http.get(base + 'instr-detail-v2.asp?tbqs=' + number);
-  if (response.status !== 200) throw Error('Pasco Clerk HTTP ' + response.status);
-  const fields = recording(tools.cheerio.load(response.text()));
-  if (fields.Instrument !== number) throw Error('Clerk instrument mismatch');
-  return { response, fields };
-}
-
-export async function fetch({ input, tools }) {
-  const number = input.request_identifier ?? input.instrument_number;
-  const direct = Object.keys(input).length === 1;
-  const listed = Object.keys(input).length === 3 && input.request_identifier && input.document === 'MORTGAGE' &&
-    typeof input.recording_date === 'string';
-  if ((!direct && !listed) || typeof number !== 'string' || !/^\d{10}$/.test(number)) {
-    throw Error('Expected only a Clerk mortgage instrument or a Clerk list row');
+  const link = $('#orInstrumentDetails #viewDocBtn');
+  const href = link.attr('href');
+  const match =
+    /^appdot-public-sup-svcs-form-or-image-validate-v2\.asp\?instrument=(\d+)&pageCt=(\d+)(?:&|$)/.exec(
+      href,
+    );
+  if (
+    link.length !== 1 ||
+    !match ||
+    match[1] !== number ||
+    match[2] !== fields['# Pages'] ||
+    Number(match[2]) < 1
+  ) {
+    throw Error('Missing or mismatched Clerk mortgage image link');
   }
-  const loan = await detail(tools, number);
-  if (loan.fields.Document !== 'MORTGAGE' || (listed && fullDate(loan.fields.Date) !== input.recording_date)) {
-    throw Error('Clerk mortgage type or date mismatch');
-  }
-  const purchase = await detail(tools, String(Number(number) - 1));
-  const deed = purchase.fields;
-  pair(deed, loan.fields);
-  const root = 'https://search.pascopa.com/';
-  const lookup = await tools.http.get(root + 'default.aspx?pid=orb&key=MSI&orb=' + deed.Book +
-    '&orp=' + deed.Page + '&orsearch=Submit');
-  if (lookup.status !== 200) throw Error('Appraiser deed lookup HTTP ' + lookup.status);
-  const id = lookupParcel(tools.cheerio.load(lookup.text()), deed);
-  const parcel = await tools.http.get(root + 'parcel.aspx?parcel=' + id);
-  if (parcel.status !== 200) throw Error('Appraiser parcel HTTP ' + parcel.status);
-  verifyCard(tools.cheerio.load(parcel.text()), id, deed);
-  await tools.capture.save('instrument', loan.response);
-  await tools.capture.save('purchase', purchase.response);
-  await tools.capture.save('lookup', lookup);
-  await tools.capture.save('parcel', parcel);
+  const document = await image(tools, href);
+  await tools.capture.save('instrument', detail);
+  await tools.capture.save('document', document);
 }

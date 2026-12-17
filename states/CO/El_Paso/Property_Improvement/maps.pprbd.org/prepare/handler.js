@@ -39,11 +39,13 @@ function issueDate(ms) {
 
 function eligible(p) {
   return p.PermitDept === 'B' && p.EPC_BOCC_DistrictNum > 0 && p.StreetState === 'CO' &&
-    typeof p.parcel === 'string' && /^\d{10}$/.test(p.parcel) &&
     typeof p.PermitNum === 'string' && /^[A-Z0-9]+$/.test(p.PermitNum);
 }
 
-export async function list({ tools, from, to }) {
+export async function list({ tools, from, to, params = {} }) {
+  if (Object.keys(params).length || from > to ||
+      ![from, to].every(s => /^\d{4}-\d\d-\d\d$/.test(s) && new Date(s).toISOString().startsWith(s)))
+    throw Error('Expected only valid permit dates');
   const next = new Date(Date.parse(to + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
   // The ArcGIS layer uses Mountain time for date literals.
   const { rows } = await permits("PermitDate >= DATE '" + from + "' AND PermitDate < DATE '" + next + "'", tools);
@@ -55,47 +57,19 @@ export async function list({ tools, from, to }) {
     if (day < from || day > to) throw Error('Permit outside requested range');
     if (seen.has(row.PermitNum)) throw Error('Ambiguous permit number');
     seen.add(row.PermitNum);
-    out.push({ request_identifier: row.PermitNum });
+    out.push({ request_identifier: row.PermitNum, issue_date: day });
   }
   return out;
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ input, tools, params = {} }) {
   const number = input.request_identifier;
-  if (Object.keys(input).length !== 1 || typeof number !== 'string' || !/^[A-Z0-9]+$/.test(number))
-    throw Error('Expected only a building permit number');
+  if (Object.keys(params).length || Object.keys(input).sort().join() !== 'issue_date,request_identifier' || typeof number !== 'string' || !/^[A-Z0-9]+$/.test(number))
+    throw Error('Expected an unchanged PPRBD list row');
   const selected = await permits("PermitNum='" + number + "'", tools);
   const [permit] = selected.rows;
   if (selected.rows.length !== 1 || !eligible(permit) || permit.PermitNum !== number)
     throw Error('Missing or ambiguous building permit');
-  const { rows, response } = await permits("parcel='" + permit.parcel + "'", tools);
-  const matches = rows.filter(p => p.PermitNum === number);
-  if (matches.length !== 1 || matches[0].OBJECTID !== permit.OBJECTID)
-    throw Error('Conflicting permit schedule');
-  await tools.capture.save('selection', selected.response);
-  await tools.capture.save('permit-' + number.toLowerCase(), response);
-  await captureSitus(permit.parcel, tools);
-}
-
-async function captureSitus(id, tools) {
-  const base = 'https://property.spatialest.com/co/elpaso/';
-  const home = await tools.http.get(base);
-  if (home.status !== 200) throw Error('Assessor homepage HTTP ' + home.status);
-  const token = tools.cheerio.load(home.text())('meta[name="csrf-token"]').attr('content');
-  if (!token) throw Error('Assessor session unavailable');
-  const response = await tools.http.request({
-    url: base + 'api/v1/recordcard/' + id,
-    method: 'GET',
-    headers: {
-      Referer: base,
-      Accept: 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-      'X-CSRF-TOKEN': token,
-    },
-  });
-  if (response.status !== 200) throw Error('Assessor record HTTP ' + response.status);
-  const card = response.json();
-  if (card.id !== id || card.parcel?.header?.par !== id || !card.active)
-    throw Error('Inactive or mismatched parcel');
-  await tools.capture.save('card', response);
+  if (issueDate(permit.PermitDate) !== input.issue_date) throw Error('Permit issue date mismatch');
+  await tools.capture.save('permit', selected.response);
 }

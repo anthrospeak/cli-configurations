@@ -19,8 +19,8 @@ async function exhibits(tools, { matter_id, matter_guid }) {
   const rows = []
   $('#ctl00_ContentPlaceHolder1_lblAttachments2 a').each((_, a) => {
     const label = $(a).text().trim()
-    // Subordination exhibits can identify an earlier mortgage in their recitals.
-    if (!/\b(?:mortgage|mort|subordination)\b/i.test(label) || /release|satisfaction|assignment|draft|amendment|omb[. ]?review/i.test(label)) return
+    // Candidate original instruments only. Verify the recording stamp and grant in transform.
+    if (!/\b(?:mortgage|mort)\b/i.test(label) || /release|satisfaction|assignment|subordination|modification|draft|amendment|omb[. ]?review/i.test(label)) return
     const path = $(a).attr('href')
     const match = /^View\.ashx\?M=F&ID=(\d+)&GUID=([a-f0-9-]+)(?:&G=[a-f0-9-]+)?$/i.exec(path)
     if (!match || !guid.test(match[2])) throw Error('Unexpected mortgage attachment link')
@@ -43,7 +43,10 @@ async function search(tools, url, fields) {
 // The public legislative search filters by year. Use Final Action, not file
 // creation or a presumed mortgage recording date, for the inclusive bounds.
 export async function list({ from, to, params, tools }) {
-  if (Object.keys(params || {}).length || from.slice(0,4) !== to.slice(0,4)) throw Error('Search one calendar year at a time without parameters')
+  if (Object.keys(params || {}).length || ![from, to].every(day =>
+      typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+      Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day)) ||
+      from > to || from.slice(0,4) !== to.slice(0,4)) throw Error('Search one calendar year at a time without parameters')
   const year = from.slice(0,4)
   const page = await get(tools, 'Legislation.aspx')
   const $ = tools.cheerio.load(page.text())
@@ -86,70 +89,15 @@ export async function list({ from, to, params, tools }) {
   return rows
 }
 
-function streetKey(value) {
-  const words = {
-    AVENUE: 'AVE', BOULEVARD: 'BLVD', CIRCLE: 'CIR', COURT: 'CT', DRIVE: 'DR', HIGHWAY: 'HWY',
-    LANE: 'LN', PARKWAY: 'PKWY', PLACE: 'PL', ROAD: 'RD', STREET: 'ST', TERRACE: 'TER',
-    TRAIL: 'TRL', SOUTH: 'S', NORTH: 'N', EAST: 'E', WEST: 'W'
-  }
-  return value.toUpperCase().replace(/\./g,'').trim().split(/\s+/).map(part => words[part] || part).join(' ')
-    .replace(/\s+(?:UNIT |APT |#\s*)/g, ' #')
-}
-
-function projectStreets(text) {
-  return [...new Set([...text.matchAll(/\blocated at\s+(\d+[A-Z]?\s+[\w .#'-]{1,70}?)(?=,|\s+in\s+|\s+within\s+)/gi)]
-    .map(match => streetKey(match[1])))]
-}
-
-// Search results only locate a candidate. An agenda/owner match alone never
-// proves collateral. The transform must verify the exhibit independently.
-async function discover(tools, $) {
-  const text = $('#ctl00_ContentPlaceHolder1_divText').text().replace(/\s+/g, ' ')
-  const title = $('#ctl00_ContentPlaceHolder1_lblTitle2').text().replace(/\s+/g, ' ')
-  const queries = projectStreets(text).map(street => ['address', street])
-  const owner = title.match(/\b(?:with|to|for) ([\w &.'-]{2,65}?),? (?:LLC|LLLP|LTD|INC)\b/i)
-  if (owner) queries.push(['owner', owner[1].trim()])
-  const tried = new Set()
-  for (const [searchsort, input] of queries) {
-    if (tried.has(input)) continue
-    if (tried.size >= 4) break
-    tried.add(input)
-    const result = await search(tools, 'https://www.pcpao.gov/dal/quicksearch/searchProperty', {
-      input, searchsort, start: 0, length: 20, draw: 1, url: 'https://www.pcpao.gov'
-    })
-    const data = result.json()
-    if (data.recordsTotal !== 1 || data.data.length !== 1) continue
-    if (searchsort === 'address' && streetKey(data.data[0][5]) !== input) continue
-    const strap = tools.cheerio.load(data.data[0][0])('input[id^="select_strap_"]').attr('value')
-    if (!/^\d{6}[A-Z0-9]{12}$/.test(strap)) throw Error('Invalid appraiser result')
-    return { strap, result }
-  }
-  throw Error('No unique appraiser candidate from public agenda')
-}
-
 export async function fetch({ input, params, tools }) {
   if (Object.keys(params || {}).length || Object.keys(input).sort().join() !== 'matter_guid,matter_id,request_identifier' ||
       ![input.matter_guid, input.matter_id, input.request_identifier].every(v => typeof v === 'string') ||
       !/^\d+$/.test(input.request_identifier)) throw Error('Expected only legislative matter and attachment identifiers')
-  const { response, rows, $ } = await exhibits(tools, input)
+  const { response, rows } = await exhibits(tools, input)
   const attachment = rows.find(row => row.request_identifier === input.request_identifier)
   if (!attachment) throw Error('No matching mortgage exhibit on this agenda')
-  const { strap, result } = await discover(tools, $)
   const pdf = await get(tools, attachment.path)
   if (pdf.body.subarray(0, 5).toString() !== '%PDF-') throw Error('Expected recorded mortgage PDF')
   await tools.capture.save('agenda', response)
   await tools.capture.save('mortgage', pdf)
-  await tools.capture.save('parcel-search', result)
-  const detail = await tools.http.request({
-    method: 'GET',
-    url: 'https://www.pcpao.gov/property-details',
-    multiValueQueryString: { s: [strap] },
-    headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36' }
-  })
-  if (detail.status !== 200) throw Error('Property Appraiser HTTP ' + detail.status)
-  const actual = detail.text().match(/\bvar\s+g_strap\s*=\s*["']([A-Z0-9]{18})["']/i)?.[1]
-  const local = strap.replace(/^(..)(..)(..)(.....)(...)(....)$/, '$3-$2-$1-$4-$5-$6')
-  const page = tools.cheerio.load(detail.text())
-  if (actual !== strap || page('#pacel_no').text().trim() !== local) throw Error('Mismatched or missing Pinellas parcel')
-  await tools.capture.save('property-detail', detail)
 }

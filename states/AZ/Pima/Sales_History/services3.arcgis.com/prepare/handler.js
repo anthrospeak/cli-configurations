@@ -10,33 +10,9 @@ function parcelId(row) {
   return value.replace(/-/g, '').toUpperCase()
 }
 
-async function captureAddress(id, tools) {
-  const response = await tools.http.request({
-    method: 'GET',
-    url: 'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/Addresses/MapServer/3/query',
-    multiValueQueryString: {
-      where: [`PARCEL='${id}'`],
-      outFields: [
-        'PARCEL,ADR_PRIM,ADDRESS,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
-      ],
-      returnGeometry: ['false'],
-      f: ['json'],
-    },
-  })
-  if (response.status !== 200) throw Error('Pima addresses HTTP ' + response.status)
-  const data = response.json()
-  if (
-    data.error ||
-    data.exceededTransferLimit ||
-    !data.features?.length ||
-    data.features.some((f) => f.attributes.PARCEL !== id)
-  )
-    throw Error('No matching parcel address')
-  await tools.capture.save('addresses', response)
-}
-
 // City of Tucson GIS republishes the Pima Assessor's sales affidavits by parcel.
-export async function fetch({ input, tools }) {
+export async function fetch({ input, tools, params }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected Pima fetch parameters')
   const id = parcelId(input)
   const response = await tools.http.request({
     method: 'GET',
@@ -47,6 +23,8 @@ export async function fetch({ input, tools }) {
         'OBJECTID,PARCEL,ADDRESS,SalePrice,RecordingDate,SaleDate,PropertyType,Deed,ZIP,PartialInterest,PersonalProperty,ValidationDescription',
       ],
       returnGeometry: ['false'],
+      returnCentroid: ['true'],
+      outSR: ['4326'],
       f: ['json'],
     },
   })
@@ -66,6 +44,5 @@ export async function fetch({ input, tools }) {
   ) {
     throw Error('No priced, recorded affidavit')
   }
-  await captureAddress(id, tools)
   await tools.capture.save('sales', response)
 }

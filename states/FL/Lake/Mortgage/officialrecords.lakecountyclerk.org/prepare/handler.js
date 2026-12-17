@@ -37,6 +37,7 @@ function usDate(iso) {
 }
 
 export async function list({ from, to, tools, params }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   for (const date of [from, to]) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || new Date(date).toISOString().slice(0, 10) !== date)
       throw Error('Invalid Lake search date');
@@ -69,14 +70,12 @@ export async function list({ from, to, tools, params }) {
 }
 
 export async function fetch({ input, tools, params }) {
-  const id = input.instrumentNumber ?? input.request_identifier;
-  if (Object.keys(input).some(k => !['request_identifier', 'instrumentNumber', 'docType'].includes(k)) ||
-      ('instrumentNumber' in input && input.instrumentNumber !== id) ||
-      ('docType' in input && !Object.hasOwn(types, input.docType)) ||
-      typeof id !== 'string' || !/^\d{1,12}$/.test(id) ||
-      ('request_identifier' in input && id !== input.request_identifier)) {
-    throw Error('Supply the Lake Clerk instrument number as text');
-  }
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
+  const id = input.instrumentNumber;
+  if (Object.keys(input).sort().join() !== 'docType,instrumentNumber,request_identifier' ||
+      !Object.hasOwn(types, input.docType) || typeof id !== 'string' ||
+      !/^\d{1,12}$/.test(id) || id !== input.request_identifier)
+    throw Error('Expected an unchanged Lake Clerk list row');
   await openSession(tools, params);
   // The clerk designates book type 1 as O (Official Records).
   const detail = await tools.http.get(host + '/details/JumpToInstrumentNumber/1/' + id);

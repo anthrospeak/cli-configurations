@@ -216,22 +216,10 @@ async function search(from, docTypes, tools) {
   return { rows, listedCount: rows.length, portalTotal: total, truncated: rows.length !== total }
 }
 
-function validateParams(params) {
-  if (
-    params?.county !== 'bexar' ||
-    Object.keys(params).some((k) => !['county', 'docTypes'].includes(k)) ||
-    !Array.isArray(params.docTypes) ||
-    !params.docTypes.length ||
-    new Set(params.docTypes).size !== params.docTypes.length ||
-    params.docTypes.some((code) => !mortgages.includes(code))
-  )
-    throw Error('Expected Bexar mortgage search configuration')
-}
-
 export async function list({ from, to, params, tools }) {
-  validateParams(params)
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (from !== to || !validDate(from)) throw Error('Expected one recording day')
-  const result = await search(from, params.docTypes, tools)
+  const result = await search(from, mortgages, tools)
   return { ...result, rows: result.rows.map((row) => row.selector) }
 }
 
@@ -242,6 +230,7 @@ function viewer(frame) {
 }
 
 export async function fetch({ input: row, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
   const { docId, instrumentNumber, recordDate, docTypeCode } = row ?? {}
   if (
@@ -255,10 +244,6 @@ export async function fetch({ input: row, params, tools }) {
     Object.keys(row).length !== 5
   )
     throw Error('missing: Unexpected Bexar mortgage selector')
-  if (params && Object.keys(params).length) {
-    validateParams(params)
-    if (!params.docTypes.includes(docTypeCode)) throw Error('Unexpected mortgage type')
-  }
   const result = await search(recordDate, [docTypeCode], tools)
   const found = result.rows.find((r) => r.selector.docId === docId)
   if (result.truncated || !found || found.selector.instrumentNumber !== instrumentNumber)
@@ -299,10 +284,10 @@ export async function fetch({ input: row, params, tools }) {
       throw Error('Unexpected viewer document image')
     paths.add(url.split('?')[0])
   }
-  // Download and check every page before saving any, so a failed call leaves no partial document.
+  // Download and check up to four pages before saving any, so a failed call leaves no partial document.
   /** @type {CliReply[]} */
   const images = []
-  for (const path of doc.urls) {
+  for (const path of doc.urls.slice(0, 4)) {
     const image = await page.fetch(origin + path)
     if (
       image.status !== 200 ||

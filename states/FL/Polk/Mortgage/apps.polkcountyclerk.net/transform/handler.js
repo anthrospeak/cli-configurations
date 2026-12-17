@@ -190,9 +190,11 @@ function terms(text, rows) {
   if (term) fields.term_months = +term[1] * (/years/i.test(term[2]) ? 12 : 1)
   // A revolving credit limit does not establish a draw or a note amount.
   if (!/Home Equity Line of Credit|maximum principal balance|credit limit/i.test(text)) {
-    const amount = /(?:principal (?:sum|amount) of|promissory note dated.{0,90}?in the amount of|Dollars\s*\(U\.S\.)\s*\$\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?![\d,.]\d)/i.exec(text)
-    if (amount && /promissory note/i.test(text)) {
-      fields.note_amount = fields.loan_amount = Number(amount[1].replace(/,/g,'') + (amount[2] || ''))
+    const figures = [...text.matchAll(/(?:principal (?:sum|amount) of|promissory note dated.{0,90}?in the amount of|Dollars\s*\(U\.S\.)\s*\$\s*(\d{1,3}(?:,\d{3})+|\d+)(\.\d{2})?(?![\d,.]\d)/gi)];
+    const amounts = new Set(figures.map(m => Number(m[1].replace(/,/g, '') + (m[2] || ''))))
+    if (amounts.size === 1 && /promissory note/i.test(text)) {
+      const [principal] = amounts
+      if (principal > 0) fields.note_amount = fields.loan_amount = principal
     }
   }
   const min = /\bMIN\s*[:#]?\s*(\d(?:[ -]?\d){17})(?!\d)/i.exec(text)?.[1].replace(/[ -]/g,'')
@@ -243,6 +245,9 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const pages = ocr(bytes, { engines: true, pages: 4 })
   const texts = pages.map(p => p.vision || p.tesseract || p.livetext || '')
   checkStamp(texts[0], doc, instrumentNumber, recordDate)
+  const stamp = /\bPGS?\s*(\d+)\s*[-–]\s*(\d+)\b/i.exec(texts[0].slice(0, 360))
+  if (stamp && (Number(stamp[1]) !== doc.page || Math.min(4, Number(stamp[2]) - Number(stamp[1]) + 1) !== pages.length))
+    throw Error('Incomplete Polk instrument')
   const text = texts.join(' ').replace(/\s+/g, ' ')
   const { site, printed } = collateral(text)
   const parcel = parcelNumber(text)

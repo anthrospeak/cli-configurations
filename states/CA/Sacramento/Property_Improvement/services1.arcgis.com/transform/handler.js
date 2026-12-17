@@ -2,7 +2,7 @@ function clean(value) {
   return String(value ?? '').trim() || null
 }
 
-function address(line, city, postal, unit) {
+function parseAddress(line, city, postal, unit) {
   const town = clean(city)?.toUpperCase()
   const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
   const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
@@ -12,7 +12,7 @@ function address(line, city, postal, unit) {
   if (secondary && separate && secondary[1] !== separate) throw Error('Conflicting unit identifiers')
   const identifier = separate ?? secondary?.[1] ?? null
   if (secondary) street = street.slice(0, secondary.index)
-  if (!town || !/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town) || !zip || !/^9[56]/.test(zip[1]) ||
+  if ((town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) || (clean(postal) && !zip) ||
       !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
       /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
       (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
@@ -33,27 +33,9 @@ function address(line, city, postal, unit) {
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
     street_name: name, street_suffix_type: suffix ?? null, route_number: null, unit_identifier: identifier,
-    city_name: town, county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
-    postal_code: zip[1], plus_four_postal_code: zip[2] ?? null,
+    city_name: town ?? null, county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
+    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
   }
-}
-
-function situs(parcel, request) {
-  if (typeof parcel?.APN !== 'string' || !/^\d{14}$/.test(parcel.APN) || /^0+$/.test(parcel.APN) ||
-      request?.url !== 'https://assessorparcelviewer.saccounty.gov/GISWebService/api/gisapps/parcels/public/' + parcel.APN ||
-      request.method !== 'GET' || (parcel.APN_DASH && parcel.APN_DASH.replace(/-/g, '') !== parcel.APN))
-    throw Error('Assessor parcel mismatch')
-  const site = address(parcel.SitusAddress1, parcel.City, parcel.SitusZip, parcel.Unit)
-  if (clean(parcel.FullAddress)) {
-    const full = address(parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit)
-    if (Object.keys(site).some(key => full[key] !== site[key])) throw Error('Conflicting assessor street or unit')
-  }
-  const locality = clean(parcel.SitusAddress2)?.toUpperCase()
-  const cityZip = /^([A-Z '-]+),?\s+CA\s+(\d{5})(?:-?(\d{4}))?$/.exec(locality)
-  if (locality && (!cityZip || cityZip[1].trim() !== site.city_name || cityZip[2] !== site.postal_code ||
-      (cityZip[3] && site.plus_four_postal_code && cityZip[3] !== site.plus_four_postal_code)))
-    throw Error('Conflicting assessor city or ZIP')
-  return site
 }
 
 const endpoint = 'https://services1.arcgis.com/5NARefyPVtAeuJPU/arcgis/rest/services/Permits/FeatureServer/0/query'
@@ -89,14 +71,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       !Number.isSafeInteger(record.OBJECTID) || where[0] !== 'OBJECTID=' + record.OBJECTID ||
       !record.Application?.trim() || !issueDate(record.ISSUED_DATE))
     throw Error('Issued permit mismatch')
-  const parcel = JSON.parse(await readCapture('parcel'))
-  const site = situs(parcel, requestFor('parcel'))
-  if (record.Parcel_Number !== parcel.APN) throw Error('Permit parcel mismatch')
+  if (!/^\d{14}$/.test(record.Parcel_Number)) throw Error('Invalid permit parcel')
   const parts = /^(.*?),\s*([^,]+),\s*CA\s+(\d{5}(?:-?\d{4})?)$/i.exec(record.Address?.trim())
-  const permitSite = address(parts?.[1], parts?.[2], parts?.[3])
-  if (Object.keys(site).some(k => site[k] !== permitSite[k] &&
-      (k !== 'plus_four_postal_code' || (site[k] && permitSite[k])))) throw Error('Permit situs mismatch')
-
+  const site = parseAddress(parts?.[1], parts?.[2], parts?.[3])
   const activity = String(record.ActivityCode || '')
   const categories = [
     [/demolition|wreck/i, 'Demolition'], [/re-?roof/i, 'Roofing'], [/solar/i, 'Solar'],
@@ -128,6 +105,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('parcel', { parcel_identifier: record.Parcel_Number })
   await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
   await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
-  await source('parcel', ['parcel', 'normalized_address'])
   await source('permit', ['property_improvement', 'parcel', 'normalized_address'])
 }

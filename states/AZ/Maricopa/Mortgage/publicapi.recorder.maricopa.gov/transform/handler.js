@@ -1971,7 +1971,7 @@ function requests(input, id) {
 // The first-page unofficial watermark obscures the recording stamp. Subsequent
 // pages carry the instrument number alone at the top, including the legal exhibit.
 function checkDocument(pages, detail) {
-  if (pages.length !== detail.pageAmount) throw new Error('Recorder PDF page count mismatch')
+  if (pages.length !== Math.min(4, detail.pageAmount)) throw new Error('Recorder PDF page count mismatch')
   let stamped = false
   for (const page of pages) {
     for (const e of engineOrder(page)) {
@@ -2102,10 +2102,10 @@ export async function handler({
   const sources = requests(input, detail.instrumentNumber)
   const bytes = readCaptureBytes('document')
   if (bytes.subarray(0, 5).toString() !== '%PDF-') throw new Error('Expected a recorder PDF')
-  const pages = ocr(bytes, { engines: true })
+  const pages = ocr(bytes, { engines: true, pages: 4 })
   checkDocument(pages, detail)
   const { address, written, parcel } = collateral(pages)
-  const { fields, checks } = record(pages.slice(0, pagesToRead), detail.recordDate)
+  const { fields, checks } = record(pages, detail.recordDate)
   if (fields.condominium_rider && !address.unit_identifier)
     throw new Error('Missing condominium unit')
   if (checks.amount_words === 'fail') fields.loan_amount = fields.note_amount = null

@@ -1254,7 +1254,6 @@ function textsOf(pages) {
 
 // How many pages the host should OCR: up to two of the instrument, a cover sheet before them,
 // and the page after them, where the property clause often continues.
-export const pagesToRead = 4
 
 // The extraction record of one document from its first pages. A short county cover sheet is
 // skipped (its parcel number still counts); fields still blank after the first two pages of
@@ -2047,28 +2046,6 @@ export function personName(name) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// OCR can misread a lone initial ("T." as "I"). The clerk typed the same name: when all its other
-// words agree, the clerk's initial wins. Any other difference keeps the document's name.
-export function clerkInitial(name, grantors) {
-  const words = name.split(' ')
-  const at = words.findIndex((w) => w.length === 1)
-  if (at < 0 || words.filter((w) => w.length === 1).length > 1) return name
-  const rest = words.filter((_, i) => i !== at)
-  const initials = new Set(
-    grantors.flatMap((grantor) => {
-      const typed = grantor
-        .toUpperCase()
-        .split(/[^A-Z0-9'-]+/)
-        .filter(Boolean)
-      const one = typed.filter((w) => w.length === 1)
-      const others = typed.filter((w) => w.length > 1)
-      return one.length === 1 && others.sort().join(' ') === [...rest].sort().join(' ') ? one : []
-    }),
-  )
-  if (initials.size === 1) words[at] = [...initials][0]
-  return words.join(' ')
-}
-
 export const config = { timeoutMs: 300000 }
 const origin = 'https://tarrant.tx.publicsearch.us'
 
@@ -2082,9 +2059,7 @@ export function readRecord(text) {
       (doc.instrumentNumber != null && String(doc.instrumentNumber).trim() !== instrumentNumber) ||
       (doc.pageCount != null && (!Number.isSafeInteger(doc.pageCount) || doc.pageCount <= 0)))
     throw Error('Invalid Tarrant mortgage index record')
-  const grantors = (doc.parties ?? []).filter((p) => p.type === 'grantor' && typeof p.name === 'string')
-    .map((p) => p.name)
-  return { docId, instrumentNumber, recordDate, grantors, docTypeCode: doc.docTypeCode,
+  return { docId, instrumentNumber, recordDate, docTypeCode: doc.docTypeCode,
     pageCount: doc.pageCount, legals: (doc.legals ?? []).map((l) => l.description ?? '') }
 }
 
@@ -2129,7 +2104,7 @@ export async function handler(helpers) {
   const loan = readRecord(await readCapture('index-record'))
   const pdf = readCaptureBytes('document')
   const requests = sources(input, loan, pdf)
-  const pages = ocr(pdf, { engines: true, pages: pagesToRead })
+  const pages = ocr(pdf, { engines: true, pages: 4 })
   const { fields, addresses, checks } = record(pages, loan.recordDate)
   if (!addresses.length) throw Error('No explicit property address on recorded instrument')
   const normalized = addresses.map(({ line }) => normalizeAddress(line, 'TX', 'tarrant'))
@@ -2181,12 +2156,11 @@ export async function handler(helpers) {
   let b = 0
   for (const printed of rec.borrower_names ?? []) {
     b++
-    const raw = clerkInitial(printed, loan.grantors ?? [])
+    const raw = printed
     if (ORG.test(raw)) {
       const name = `company_1_${b}`
       await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
       await cite('company', name, 'document')
-      if (raw !== printed) await cite('company', name, 'index')
       await writeRelationship({
         type: 'company_has_loan',
         name: `company_has_loan_1_${b}`,
@@ -2206,7 +2180,6 @@ export async function handler(helpers) {
       veteran_status: null,
     })
     await cite('person', name, 'document')
-    if (raw !== printed) await cite('person', name, 'index')
     await writeRelationship({
       type: 'person_has_loan',
       name: `person_has_loan_1_${b}`,

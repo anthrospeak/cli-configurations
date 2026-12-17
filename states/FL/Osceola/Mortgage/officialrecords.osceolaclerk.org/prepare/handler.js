@@ -24,7 +24,8 @@ function day(value) {
   return d;
 }
 
-export async function list({ from, to, tools }) {
+export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (day(from) > day(to)) throw Error('Invalid recording range');
   const rows = await search(tools, {
     DocTypes: mortgages.join(','),
@@ -54,11 +55,13 @@ export async function list({ from, to, tools }) {
   return [...records.values()];
 }
 
-export async function fetch({ input, tools }) {
-  if (Object.keys(input).some(k => !['request_identifier','instrumentNumber','doc_id','recording_date'].includes(k)) ||
-      (input.request_identifier != null && input.instrumentNumber != null)) throw Error('Expected clerk identifiers only');
-  const instrument = String(input.request_identifier ?? input.instrumentNumber ?? '').trim();
-  if (!/^\d+$/.test(instrument)) throw Error('Expected a clerk instrument number');
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  if (Object.keys(input).sort().join() !== 'doc_id,recording_date,request_identifier' ||
+      typeof input.request_identifier !== 'string' || !/^\d+$/.test(input.request_identifier) ||
+      typeof input.doc_id !== 'string' || !/^\d+$/.test(input.doc_id) ||
+      day(input.recording_date) !== input.recording_date) throw Error('Expected an unchanged Osceola list row');
+  const instrument = input.request_identifier;
   const rows = await search(tools, { FileNumber: instrument });
   if (rows.some(r => String(r.file_num).trim() !== instrument || !mortgages.includes(r.doc_type)))
     throw Error('Unexpected search result');
@@ -69,7 +72,7 @@ export async function fetch({ input, tools }) {
   );
   if (ids.size !== 1) throw Error('No unique mortgage for instrument');
   const [id] = ids;
-  if (!/^\d+$/.test(id) || (input.doc_id != null && String(input.doc_id) !== id))
+  if (!/^\d+$/.test(id) || input.doc_id !== id)
     throw Error('Document ID mismatch');
   // BrowserView expects leading spaces in the image request fields.
   const ID = ' ' + id;
@@ -81,7 +84,7 @@ export async function fetch({ input, tools }) {
     !mortgages.includes(doc.type) ||
     rows.some(r => day(r.rec_date) !== day(doc.rec_date) || r.doc_type !== doc.type ||
       String(r.book) !== String(doc.book) || String(r.page) !== String(doc.page)) ||
-    (input.recording_date != null && day(doc.rec_date) !== input.recording_date)
+    day(doc.rec_date) !== input.recording_date
   )
     throw Error('Clerk returned a different document');
   const pages = Number(doc.doc_pages);
@@ -93,7 +96,7 @@ export async function fetch({ input, tools }) {
     pages < 1
   )
     throw Error('No public image available');
-  const pdf = await post(tools, 'pdf', { ID, StartPage: ' 1', Pages: ' ' + pages });
+  const pdf = await post(tools, 'pdf', { ID, StartPage: ' 1', Pages: ' ' + Math.min(4, pages) });
   if (pdf.body.subarray(0, 5).toString() !== '%PDF-') throw Error('Expected a mortgage PDF');
   await tools.capture.save('index-record', index);
   await tools.capture.save('document', pdf);

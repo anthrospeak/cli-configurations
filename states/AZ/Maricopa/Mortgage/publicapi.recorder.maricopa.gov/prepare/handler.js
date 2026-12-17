@@ -83,11 +83,9 @@ async function search(tools, url) {
 
 /** @param {CliListInput} input */
 export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   const window = { from, to }
-  if (params?.docTypes?.some((code) => code !== 'DT')) throw new Error('Maricopa requires DT')
-  const size = params?.pageSize ?? 50
-  if (!Number.isInteger(size) || size < 1 || size > 200)
-    throw new Error('Invalid Maricopa pageSize')
+  const size = 50
   const rows = []
   const gaps = []
   const seenPages = new Set()
@@ -136,10 +134,16 @@ export async function list({ from, to, params, tools }) {
 }
 
 // The viewer sometimes serves the PDF directly. Only follow a redirect for this exact instrument.
-export async function fetch({ input: row, tools }) {
+export async function fetch({ input: row, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   const id = row?.instrumentNumber
   const parts = typeof id === 'string' && /^(\d{8,11})([A-Z]?)$/.exec(id)
-  if (!parts || row.county !== 'maricopa' || row.state !== 'AZ' ||
+  if (!parts || row.schemaVersion !== 'elephant.mortgage-index.v1' ||
+      Object.keys(row).some(k => !['schemaVersion','state','county','instrumentNumber','requestIdentifier',
+        'recordDate','book','page','docTypeCode','docType','names','grantors',
+        'grantees','legalDescriptions','source'].includes(k)) ||
+      row.source?.vendor !== 'maricopa-recorder-api' ||
+      row.county !== 'maricopa' || row.state !== 'AZ' ||
       row.docTypeCode !== 'DT' || !['DEED TRST', 'DEED TRST+'].includes(row.docType) ||
       row.requestIdentifier !== 'maricopa-or:' + id ||
       !/^\d{4}-\d{2}-\d{2}$/.test(row.recordDate) ||

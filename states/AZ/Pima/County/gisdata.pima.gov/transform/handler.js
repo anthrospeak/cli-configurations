@@ -19,12 +19,8 @@ function property(row) {
   }
 }
 
-function normalize(row) {
-  const text = (value) =>
-    String(value ?? '')
-      .trim()
-      .toUpperCase() || null
-  const suffix = text(row.AD_SUFFIX)
+// Parse only the situs printed on this record. No city or ZIP is inferred.
+function normalize(raw, separateUnit) {
   const suffixes = {
     RD: 'Rd',
     TE: 'Ter',
@@ -56,39 +52,55 @@ function normalize(row) {
     HY: 'Hwy',
     HWY: 'Hwy',
   }
-  function dir(value) {
-    const token = text(value)
-    if (token && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(token)) throw Error('Unknown street direction')
-    return token
-  }
-  if (suffix && !Object.hasOwn(suffixes, suffix)) throw Error('Unrecognized street type: ' + suffix)
-  if (!/^[1-9]\d*[A-Z]?$/.test(text(row.STREET_NO))) throw Error('Missing street number')
-  const city = text(row.ZIPCITY)
-  const street = text(row.AD_STREET)
+
+  const clean = (s) =>
+    String(s ?? '')
+      .toUpperCase()
+      .replace(/\./g, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+  const line = clean(raw)
+  const unitPattern = /(?:,?\s+)(?:UNIT\s+|APT\s+|STE\s+|SUITE\s+|#\s*)([A-Z0-9-]+)$/
+  const printed = unitPattern.exec(line)?.[1]
+  const unit = clean(separateUnit).replace(/^(?:UNIT |APT |STE |SUITE |#\s*)/, '')
+  if ((unit && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit)) || (printed && unit && printed !== unit))
+    throw Error('Ambiguous situs unit')
+  const words = line.replace(unitPattern, '').split(' ')
+  const number = words.shift()
+  const dir = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const pre = dir.test(words[0]) ? words.shift() : null
+  const post = dir.test(words.at(-1)) ? words.pop() : null
+  const suffix =
+    words.length > 1 && Object.hasOwn(suffixes, words.at(-1)) ? suffixes[words.pop()] : null
+  const street = words.join(' ')
   if (
-    !street ||
-    !/[A-Z0-9]/.test(street) ||
-    /^(UNKNOWN|NOT ASSIGNED|NONE|TBD|N\/A|UNASSIGNED|UNNAMED|VACANT)$/.test(street) ||
-    /\b(N|S|E|W|NE|NW|SE|SW)\b/.test(street)
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/^[A-Z0-9][A-Z0-9 '\-]*$/.test(street) ||
+    !/[A-Z]/.test(street) ||
+    /\b(?:UNKNOWN|NOT ASSIGNED|NONE|TBD|NA|UNASSIGNED|UNNAMED|VACANT|UNIT|APT|STE|SUITE|PO BOX)\b/.test(
+      street,
+    ) ||
+    words.some((word) => dir.test(word)) ||
+    (!suffix && words.length === 1 && Object.hasOwn(suffixes, street)) ||
+    words.slice(1).some((word) => Object.hasOwn(suffixes, word))
   )
-    throw Error('Ambiguous street name')
+    throw Error('Missing or ambiguous property street')
   return {
-    street_number: text(row.STREET_NO),
+    street_number: number,
     street_name: street,
-    street_pre_directional_text: dir(row.STREET_DIR),
-    street_post_directional_text: dir(row.SUFFIX_DIR),
-    street_suffix_type: suffixes[suffix] ?? null,
-    unit_identifier: row.unit ?? null,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    street_suffix_type: suffix,
+    unit_identifier: printed || unit || null,
     route_number: null,
-    city_name: city && /^[A-Z '\-]+$/.test(city) ? city : null,
+    city_name: null,
     county_name: 'Pima',
     state_code: 'AZ',
     country_code: 'US',
-    postal_code: /^[1-9]\d{4}$/.test(row.ZIPCODE) ? String(row.ZIPCODE) : null,
+    postal_code: null,
     plus_four_postal_code: null,
   }
 }
-
 function features(data) {
   if (
     data.error ||
@@ -100,55 +112,29 @@ function features(data) {
   return data.features
 }
 
-function checkStreet(row, raw, separateUnit) {
-  const clean = (value) =>
-    String(value ?? '')
-      .trim()
-      .toUpperCase()
-      .replace(/\./g, '')
-      .replace(/\s+/g, ' ')
-  const components = [row.STREET_NO, row.STREET_DIR, row.AD_STREET, row.AD_SUFFIX, row.SUFFIX_DIR]
-    .map(clean)
-    .filter(Boolean)
-    .join(' ')
-  const line = clean(raw)
-  const suffix = line.slice(components.length)
-  const unit = /^(?:,?\s+)(?:UNIT\s*|APT\s*|STE\s*|SUITE\s*|#\s*)([A-Z0-9-]+)$/.exec(suffix)?.[1]
-  const explicit = clean(separateUnit).replace(/^(?:UNIT |APT |STE |SUITE |#\s*)/, '')
-  if (
-    !line.startsWith(components) ||
-    (suffix && !unit) ||
-    (explicit && !/^[A-Z0-9-]+$/.test(explicit)) ||
-    (explicit && unit && explicit !== unit) ||
-    (row.unit && (unit || explicit) !== row.unit)
-  )
-    throw Error('Street or unit conflicts with Pima address')
-  row.unit = unit || explicit || null
-}
-
-async function primaryAddress(readCapture, id) {
-  const rows = features(JSON.parse(await readCapture('addresses'))).map((f) => f.attributes)
-  if (typeof id !== 'string' || !/^\d{8}[A-Z0-9]$/.test(id) || rows.some((r) => r.PARCEL !== id))
-    throw Error('Address parcel mismatch')
-  const primary = rows.length === 1 ? rows : rows.filter((row) => row.ADR_PRIM === 'Y')
-  if (primary.length !== 1) throw Error('No unique primary address')
-  const row = primary[0]
-  checkStreet(row, row.ADDRESS)
-  normalize(row)
-  return row
-}
-
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const records = features(JSON.parse(await readCapture('parcel')))
   if (records.length !== 1) throw Error('Expected exactly one parcel')
   const row = records[0].attributes
   const id = row.PARCEL
   if (!/^\d{8}[A-Z0-9]$/.test(id)) throw Error('Missing Pima parcel identifier')
+  const recordsCaptured = input.captures?.captures
+  const capture = recordsCaptured?.[0]
+  const query = capture?.request?.multiValueQueryString?.where
+  if (
+    recordsCaptured?.length !== 1 ||
+    capture.name !== 'parcel' ||
+    capture.request?.url !==
+      'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer/12/query' ||
+    !Array.isArray(query) ||
+    query.length !== 1 ||
+    query[0] !== "PARCEL='" + id + "'"
+  )
+    throw Error('Pima capture mismatch')
   const selector = input.captures?.request_identifier
   if (selector && selector.replace(/-/g, '').toUpperCase() !== id)
     throw Error('Captured parcel differs from the request')
-  const address = await primaryAddress(readCapture, id)
-  if (row.ADDRESS_OL?.trim()) checkStreet(address, row.ADDRESS_OL)
+  const address = normalize(row.ADDRESS_OL)
   const details = property(row)
   const description = plat(details.property_legal_description_text)
   await writeJson('property', { ...details, zoning: row.CURZONE_OL?.trim() || null })
@@ -162,7 +148,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       to: name,
     })
   }
-  await writeJson('normalized_address', normalize(address))
+  await writeJson('normalized_address', address)
   await writeRelationship({
     type: 'property_has_address',
     name: 'rel_property_address',
@@ -170,16 +156,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     to: 'normalized_address',
   })
   await attach('parcel', { parcel_identifier: id })
-  // The address point and the parcel centroid are different observations.
-  if (Number.isFinite(address.LAT) && Number.isFinite(address.LON)) {
-    await writeJson('geometry_address', { latitude: address.LAT, longitude: address.LON })
-    await writeRelationship({
-      type: 'normalized_address_has_geometry',
-      name: 'rel_address_geometry',
-      from: 'normalized_address',
-      to: 'geometry_address',
-    })
-  }
   {
     const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
     await attach('location', {

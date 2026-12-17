@@ -1,9 +1,5 @@
-function normalize(row) {
-  const text = (value) =>
-    String(value ?? '')
-      .trim()
-      .toUpperCase() || null
-  const suffix = text(row.AD_SUFFIX)
+// Parse only the situs printed on this record. No city or ZIP is inferred.
+function normalize(raw, separateUnit) {
   const suffixes = {
     RD: 'Rd',
     TE: 'Ter',
@@ -37,39 +33,55 @@ function normalize(row) {
     HY: 'Hwy',
     HWY: 'Hwy',
   }
-  function dir(value) {
-    const token = text(value)
-    if (token && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(token)) throw Error('Unknown street direction')
-    return token
-  }
-  if (suffix && !Object.hasOwn(suffixes, suffix)) throw Error('Unrecognized street type: ' + suffix)
-  if (!/^[1-9]\d*[A-Z]?$/.test(text(row.STREET_NO))) throw Error('Missing street number')
-  const city = text(row.ZIPCITY)
-  const street = text(row.AD_STREET)
+
+  const clean = (s) =>
+    String(s ?? '')
+      .toUpperCase()
+      .replace(/\./g, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+  const line = clean(raw)
+  const unitPattern = /(?:,?\s+)(?:UNIT\s+|APT\s+|STE\s+|SUITE\s+|#\s*)([A-Z0-9-]+)$/
+  const printed = unitPattern.exec(line)?.[1]
+  const unit = clean(separateUnit).replace(/^(?:UNIT |APT |STE |SUITE |#\s*)/, '')
+  if ((unit && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit)) || (printed && unit && printed !== unit))
+    throw Error('Ambiguous situs unit')
+  const words = line.replace(unitPattern, '').split(' ')
+  const number = words.shift()
+  const dir = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const pre = dir.test(words[0]) ? words.shift() : null
+  const post = dir.test(words.at(-1)) ? words.pop() : null
+  const suffix =
+    words.length > 1 && Object.hasOwn(suffixes, words.at(-1)) ? suffixes[words.pop()] : null
+  const street = words.join(' ')
   if (
-    !street ||
-    !/[A-Z0-9]/.test(street) ||
-    /^(UNKNOWN|NOT ASSIGNED|NONE|TBD|N\/A|UNASSIGNED|UNNAMED|VACANT)$/.test(street) ||
-    /\b(N|S|E|W|NE|NW|SE|SW)\b/.test(street)
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/^[A-Z0-9][A-Z0-9 '\-]*$/.test(street) ||
+    !/[A-Z]/.test(street) ||
+    /\b(?:UNKNOWN|NOT ASSIGNED|NONE|TBD|NA|UNASSIGNED|UNNAMED|VACANT|UNIT|APT|STE|SUITE|PO BOX)\b/.test(
+      street,
+    ) ||
+    words.some((word) => dir.test(word)) ||
+    (!suffix && words.length === 1 && Object.hasOwn(suffixes, street)) ||
+    words.slice(1).some((word) => Object.hasOwn(suffixes, word))
   )
-    throw Error('Ambiguous street name')
+    throw Error('Missing or ambiguous property street')
   return {
-    street_number: text(row.STREET_NO),
+    street_number: number,
     street_name: street,
-    street_pre_directional_text: dir(row.STREET_DIR),
-    street_post_directional_text: dir(row.SUFFIX_DIR),
-    street_suffix_type: suffixes[suffix] ?? null,
-    unit_identifier: row.unit ?? null,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    street_suffix_type: suffix,
+    unit_identifier: printed || unit || null,
     route_number: null,
-    city_name: city && /^[A-Z '\-]+$/.test(city) ? city : null,
+    city_name: null,
     county_name: 'Pima',
     state_code: 'AZ',
     country_code: 'US',
-    postal_code: /^[1-9]\d{4}$/.test(row.ZIPCODE) ? String(row.ZIPCODE) : null,
+    postal_code: null,
     plus_four_postal_code: null,
   }
 }
-
 function features(data) {
   if (
     data.error ||
@@ -79,44 +91,6 @@ function features(data) {
   )
     throw Error('Missing or incomplete Pima features')
   return data.features
-}
-
-function checkStreet(row, raw, separateUnit) {
-  const clean = (value) =>
-    String(value ?? '')
-      .trim()
-      .toUpperCase()
-      .replace(/\./g, '')
-      .replace(/\s+/g, ' ')
-  const components = [row.STREET_NO, row.STREET_DIR, row.AD_STREET, row.AD_SUFFIX, row.SUFFIX_DIR]
-    .map(clean)
-    .filter(Boolean)
-    .join(' ')
-  const line = clean(raw)
-  const suffix = line.slice(components.length)
-  const unit = /^(?:,?\s+)(?:UNIT\s*|APT\s*|STE\s*|SUITE\s*|#\s*)([A-Z0-9-]+)$/.exec(suffix)?.[1]
-  const explicit = clean(separateUnit).replace(/^(?:UNIT |APT |STE |SUITE |#\s*)/, '')
-  if (
-    !line.startsWith(components) ||
-    (suffix && !unit) ||
-    (explicit && !/^[A-Z0-9-]+$/.test(explicit)) ||
-    (explicit && unit && explicit !== unit) ||
-    (row.unit && (unit || explicit) !== row.unit)
-  )
-    throw Error('Street or unit conflicts with Pima address')
-  row.unit = unit || explicit || null
-}
-
-async function primaryAddress(readCapture, id) {
-  const rows = features(JSON.parse(await readCapture('addresses'))).map((f) => f.attributes)
-  if (typeof id !== 'string' || !/^\d{8}[A-Z0-9]$/.test(id) || rows.some((r) => r.PARCEL !== id))
-    throw Error('Address parcel mismatch')
-  const primary = rows.length === 1 ? rows : rows.filter((row) => row.ADR_PRIM === 'Y')
-  if (primary.length !== 1) throw Error('No unique primary address')
-  const row = primary[0]
-  if (row.ADDRESS != null) checkStreet(row, row.ADDRESS)
-  normalize(row)
-  return row
 }
 
 function date(value) {
@@ -149,8 +123,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     row.ISSUEDATE <= 0
   )
     throw Error('Expected one matching dated permit')
-  const address = await primaryAddress(readCapture, row.PARCEL)
-  checkStreet(address, row.ADDRESS, row.UNITORSUITE)
+  const recordsCaptured = input.captures?.captures
+  const capture = recordsCaptured?.[0]
+  const query = capture?.request?.multiValueQueryString?.where
+  if (
+    recordsCaptured?.length !== 1 ||
+    capture.name !== 'permits' ||
+    capture.request?.url !==
+      'https://gis.tucsonaz.gov/arcgis/rest/services/PublicMaps/PermitsCode/MapServer/85/query' ||
+    !Array.isArray(query) ||
+    query.length !== 1 ||
+    query[0] !== "NUMBER='" + number + "'"
+  )
+    throw Error('Pima capture mismatch')
+  const address = normalize(row.ADDRESS, row.UNITORSUITE)
   if (
     (row.APPLYDATE != null &&
       (!Number.isSafeInteger(row.APPLYDATE) ||
@@ -178,8 +164,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     completion_date: date(row.COMPLETEDATE),
     contractor_type: null,
   }
-  await writeJson('normalized_address', normalize(address))
-  await writeJson('parcel', { parcel_identifier: address.PARCEL })
+  await writeJson('normalized_address', address)
+
   await writeJson('property_improvement', improvement)
   await writeRelationship({
     type: 'property_improvement_has_address',
@@ -187,6 +173,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     from: 'property_improvement',
     to: 'normalized_address',
   })
+  if (!/^\d{8}[A-Z0-9]$/.test(row.PARCEL)) return
+  await writeJson('parcel', { parcel_identifier: row.PARCEL })
   await writeRelationship({
     type: 'parcel_has_property_improvement',
     name: 'rel_parcel_improvement',

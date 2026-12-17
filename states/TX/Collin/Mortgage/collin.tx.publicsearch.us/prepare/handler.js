@@ -117,9 +117,8 @@ function indexEntry(doc, date, url) {
 
 // List only selectors. Never pass an index payload, parties, or a source URL through fetch input.
 export async function list({ from, to, params, tools }) {
-  if (from !== to || !validDay(from) || params?.county !== 'collin' ||
-      !Array.isArray(params.docTypes) || params.docTypes.length !== 1 || params.docTypes[0] !== 'DT')
-    throw Error('Expected one recording day and Collin DT configuration')
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  if (from !== to || !validDay(from)) throw Error('Expected one recording day')
   const result = await search(from, tools)
   return { ...result, rows: result.rows.map(({ selector }) => selector) }
 }
@@ -215,7 +214,8 @@ function viewer(frame) {
   if (event?.type === 'document') return event.payload
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   const { docId, request_identifier, recordDate } = input
   if (
     Object.keys(input).length !== 3 || !validDay(recordDate) ||
@@ -262,10 +262,10 @@ export async function fetch({ input, tools }) {
       throw Error('Unexpected viewer document image')
     paths.add(url.split('?')[0])
   }
-  // Download and check every page before saving any, so a failed call leaves no partial document.
+  // Download and check up to four pages before saving any, so a failed call leaves no partial document.
   /** @type {CliReply[]} */
   const images = []
-  for (const path of doc.urls) {
+  for (const path of doc.urls.slice(0, 4)) {
     const image = await page.fetch(origin + path)
     if (image.status !== 200 || image.url !== origin + path ||
         image.body.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')

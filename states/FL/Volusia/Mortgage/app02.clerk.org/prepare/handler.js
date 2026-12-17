@@ -1,8 +1,8 @@
+import { createHash } from 'crypto'
+
 // Only run after the operator has reviewed and approved the Volusia Clerk agreement.
 const clerk = 'https://app02.clerk.org/or_m/'
-const vcpa = 'https://vcpa.vcgov.org'
 const prefix = 'ctl00$ContentPlaceHolder1$'
-const parcelPattern = /^\d{4}[A-Z0-9]{8}$/
 const instrumentPattern = /^\d{10}$/
 
 async function page(tools, path, data) {
@@ -35,6 +35,12 @@ async function search(tools, params, filters) {
   if (params?.disclaimerApproved !== true || Object.keys(params).length !== 1)
     throw Error('Volusia Clerk requires explicit params.disclaimerApproved === true')
   const home = await page(tools, 'Default.aspx')
+  const notice = home.$('#disclaimer-para').text().replace(/\s+/g, ' ').trim()
+  if (
+    createHash('sha256').update(notice).digest('hex') !==
+    '5ea4bb9cf9d3ea51a777fb115e72ed354b18df56c283f1f4eaca8eaee117cd1d'
+  )
+    throw Error('Volusia Clerk agreement changed. Review before accepting')
   if (home.$('#accept').attr('value') !== 'Accept') throw Error('Unexpected Clerk landing page')
   await page(tools, 'Default.aspx', { ...fields(home.$), [prefix + 'accept']: 'Accept' })
   let { $ } = await page(tools, 'inquiry.aspx')
@@ -85,6 +91,15 @@ async function search(tools, params, filters) {
 }
 
 export async function list({ from, to, params, tools }) {
+  for (const day of [from, to]) {
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+      !Number.isFinite(Date.parse(day)) ||
+      new Date(day).toISOString().slice(0, 10) !== day
+    )
+      throw Error('Expected valid Volusia search dates')
+  }
+  if (from > to) throw Error('Reversed Volusia date range')
   const format = (date) => date.slice(5, 7) + '/' + date.slice(8) + '/' + date.slice(0, 4)
   const found = await search(tools, params, { fromDateTxt: format(from), toDateTxt: format(to) })
   // The grid has one row per indexed name. Return each instrument once.
@@ -92,23 +107,21 @@ export async function list({ from, to, params, tools }) {
 }
 
 export async function fetch({ input, params, tools }) {
-  const raw = input.request_identifier
-  const instrument = input.instrument ?? raw
+  const instrument = input.instrument
   if (
-    Object.keys(input).some((key) => !['instrument', 'request_identifier'].includes(key)) ||
+    Object.keys(input).length !== 2 ||
     typeof instrument !== 'string' ||
     !instrumentPattern.test(instrument) ||
-    (raw !== undefined && raw !== instrument) ||
-    ('instrument' in input && input.instrument !== instrument)
+    input.request_identifier !== instrument
   )
-    throw Error('Supply one Volusia mortgage instrument without property hints')
+    throw Error('Expected an unchanged Volusia mortgage list row')
 
   const entries = await search(tools, params, { instrument })
   if (entries.size !== 1 || !entries.has(instrument)) throw Error('Wrong instrument in Clerk index')
   const token = entries.get(instrument)
   const { res, $ } = await page(tools, 'view_details.aspx?ID=' + token)
   if (
-    ['instr', 'DocType', 'DocStatus', 'parcel', 'Date'].some(
+    ['instr', 'DocType', 'DocStatus', 'Date', 'lbl_numPages', 'viewPDF'].some(
       (key) => $('[id="' + key + '"]').length !== 1,
     ) ||
     $('#instr').text().trim() !== instrument ||
@@ -116,40 +129,48 @@ export async function fetch({ input, params, tools }) {
     $('#DocStatus').text().trim() !== 'VERIFIED'
   )
     throw Error('Unverified or mismatched mortgage')
-  const parcel = $('#parcel').text().trim().toUpperCase()
-  const id = parcel.replace(/-/g, '')
-  if (!parcelPattern.test(parcel) && !/^\d{4}-[A-Z0-9]{2}-[A-Z0-9]{2}-[A-Z0-9]{4}$/.test(parcel))
-    throw Error('Expected one matching parcel in the Clerk record')
-
-  const lookup = await tools.http.request({
+  const href = $('#viewPDF').attr('href') || ''
+  const pdf = /"(viewImage\.aspx\?ID=[a-f0-9]+&t=r&f=p&n=([1-9]\d*))"/i.exec(href)
+  if (!pdf || pdf[2] !== $('#lbl_numPages').text().trim())
+    throw Error('Missing or mismatched Volusia mortgage PDF link')
+  let document = await tools.http.request({
     method: 'POST',
-    url: vcpa + '/api/search/real-property',
+    url: clerk + pdf[1],
     headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: 'search%5Bvalue%5D=' + id + '&draw=1&length=10&start=0',
+    body: Object.entries({ ...fields($), __EVENTTARGET: 'viewPDF', __EVENTARGUMENT: '' })
+      .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
+      .join('&'),
   })
-  if (lookup.status !== 200) throw Error('VCPA lookup HTTP ' + lookup.status)
-  const keys = [
-    ...new Set(
-      lookup
-        .json()
-        .data.filter((row) => row.parcel === id)
-        .map((row) => row.altkey),
-    ),
-  ]
-  if (keys.length !== 1 || !/^\d{7}$/.test(keys[0])) throw Error('No unique VCPA parcel match')
-  const report = await tools.http.get(
-    vcpa + '/parcel/export/?altkey=' + keys[0] + '&report=appraiser',
-  )
-  if (report.status !== 200) throw Error('VCPA report HTTP ' + report.status)
-  const card = tools.cheerio.load(report.text())
-  for (const [label, expected] of [
-    ['Parcel ID:', id],
-    ['Alternate Key:', String(keys[0])],
-  ]) {
-    const match = card('strong').filter((_, el) => card(el).text().trim() === label)
-    if (match.length !== 1 || match.parent().next().text().trim() !== expected)
-      throw Error('Clerk and VCPA report mismatch')
+  for (
+    let retry = 0;
+    retry < 5 && document.status === 200 && document.body.subarray(0, 5).toString() !== '%PDF-';
+    retry++
+  ) {
+    const status = tools.cheerio.load(document.text())
+    if (!status('#UpdateTimer').length || status('#form1').attr('action') !== './' + pdf[1]) break
+    const state = status('#__VIEWSTATE').val()
+    if (!state) throw Error('Missing Clerk image refresh state')
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    document = await tools.http.request({
+      method: 'POST',
+      url: clerk + pdf[1],
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body:
+        '__EVENTTARGET=UpdateTimer&__EVENTARGUMENT=&__VIEWSTATE=' +
+        encodeURIComponent(state) +
+        '&__VIEWSTATEGENERATOR=' +
+        encodeURIComponent(status('#__VIEWSTATEGENERATOR').val()),
+    })
   }
+  if (
+    document.status !== 302 ||
+    !document.headers.location ||
+    new URL(document.headers.location, clerk).href !== clerk + 'load_Redact.aspx'
+  )
+    throw Error('No public redacted PDF redirect from the Volusia Clerk')
+  document = await tools.http.get(clerk + 'load_Redact.aspx')
+  if (document.status !== 200 || document.body.subarray(0, 5).toString() !== '%PDF-')
+    throw Error('Expected recorded Volusia mortgage PDF, HTTP ' + document.status)
   await tools.capture.save('mortgage', res)
-  await tools.capture.save('appraiser', report)
+  await tools.capture.save('document', document)
 }

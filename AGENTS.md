@@ -1,19 +1,19 @@
 # County handlers
 
-- Assign one subagent per county. Reuse its findings for checks. Split research by source when useful.
-- Prefer official APIs. Treat NETR Online, Oracle and legacy scripts as leads. Flag blockers and large CSVs early.
-- Keep parcel IDs as strings to preserve leading zeros.
-- For geoblocks, use the approved Mac Studio proxy. For browser tests, use the user's real Helium window. Ask for CAPTCHA help and approval before accepting terms or enabling temporary debugging. Restore settings afterward.
-- Follow `states/<ST>/<County_Name>/<group>/<hostname>/{prepare,transform}/handler.js`. For `County`, `Tax` and `Sales_History`, export only `fetch` from prepare. Omit `list`.
+- Assign one subagent per county and reuse its findings. Prefer official APIs. Use NETR Online, Oracle and legacy scripts as leads. Flag blockers and large CSVs early.
+- For geoblocks use the approved Mac Studio proxy. Use the user's real Helium window for browser checks. Ask for CAPTCHA help and approval before accepting terms or enabling temporary debugging. Restore settings afterward.
+- Follow `states/<ST>/<County_Name>/<group>/<hostname>/{prepare,transform}/handler.js`. Keep identifiers as strings.
 
-## One PR per county
+## Evidence rules
 
-Once all five sources are confirmed, notify the user and open a handlers-only PR using the [PR template](.github/pull_request_template.md). Exclude tests, READMEs and sample data.
+- County, Tax and Sales_History use direct parcel fetch only. No list. Mortgage and Property_Improvement (permits) list by dates only. Pass each JSONL row byte-for-byte to fetch. Keep operator consent separate from data selection.
+- Never look up or match records across sources. No seeded answers, extra inputs, address enrichment, parcel joins or searches for the same property elsewhere. Transform offline from that handler's own prepare ZIP alone.
+- Mortgage requires the original recorded mortgage or deed of trust. OCR only pages 1–4, including cover sheets. Stop at the last available page for shorter instruments. Extract the actual principal into `loan_amount` and all supported terms. Never substitute indexes, notices, summaries, tax estimates, credit limits or balances. Flag missing or conflicting amounts. Without the instrument, fail clearly.
+- Every fact and relationship needs evidence. Use only the record's property address. Never substitute a mailing address, jurisdiction or placeholder. Omit unsupported fields and links or fail if required.
 
-1. Start from mortgages. Match five distinct properties by parcel and address across `County`, `Tax`, `Sales_History`, `Property_Improvement` and `Mortgage`.
-2. Run all 25 through `elephant-cli` — prepare fetch → transform --embed-captures → validate ZIP → hash → validate CAR → upload to IPFS. Exclude credentials and restricted data.
-3. Require one identical post-hash address CID across all groups and loans per property. Show each parcel, its five verified IPFS links and shared address CID in the PR description. Disclose gaps and mismatches.
+## Verification and PRs
 
-## Final coverage check
-
-Compare all 25 outputs with every source field, table row and relevant PDF page. Verify values, units and relationships. Map every supported fact, including full histories. Embedded captures alone do not count. Reconcile counts and explain exclusions in the PR. Fix omissions, rerun affected pipelines and refresh IPFS links and CID proofs before marking ready.
+1. Aim for five independent samples per group. Run Elephant CLI prepare → offline transform with embedded captures → validate ZIP → hash → validate CAR → authorized IPFS upload. Exclude secrets and restricted data.
+2. Verify unchanged list inputs. Test normal, missing and conflicting evidence on every source and fallback. Reconcile every field, table row and in-scope PDF page with output. Map supported histories, units and relationships. Explain omissions and counts.
+3. Only after hashing, compare independently observed addresses across all five groups. Check every address relationship target including every loan. Report identical CIDs, mismatches and no overlap separately. Never use results to select or change inputs.
+4. Notify the user when all five sources are confirmed. Open one handlers-only PR per county using the [template](.github/pull_request_template.md). No tests, READMEs or sample data. Rerun affected pipelines and refresh proofs after fixes.

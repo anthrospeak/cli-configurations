@@ -25,8 +25,6 @@ function stop() {
 
 function begin(params) {
   if (params?.disclaimerApproved !== true) throw Error(name + ' requires disclaimerApproved')
-  if (params?.browserFetch !== true)
-    throw Error(name + ' requires browserFetch in the operator browser')
 }
 
 function browser(tools) {
@@ -103,6 +101,7 @@ function isPdf(bytes) {
 }
 
 export async function fetch({ input: row, params, tools }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   begin(params)
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
   const idOnFile = row.source?.docId
@@ -213,9 +212,9 @@ function usDate(iso) {
 }
 
 export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   begin(params)
-  const docTypes = params?.docTypes
-  const codes = docTypes?.length ? docTypes : [...types.keys()]
+  const codes = [...types.keys()]
   if (codes.some((code) => !types.has(code))) throw Error('Invalid ' + name + ' document type')
   return searchWindow(tools, { from, to }, codes, browser(tools))
 }

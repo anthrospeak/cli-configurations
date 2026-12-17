@@ -1156,7 +1156,6 @@ function textsOf(pages) {
 
 // How many pages the host should OCR: up to two of the instrument, a cover sheet before them,
 // and the page after them, where the property clause often continues.
-export const pagesToRead = 4
 
 // The extraction record of one document from its first pages. A short county cover sheet is
 // skipped (its parcel number still counts); fields still blank after the first two pages of
@@ -2019,28 +2018,6 @@ export function personName(name) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// OCR can misread a lone initial ("T." as "I"). The clerk typed the same name: when all its other
-// words agree, the clerk's initial wins. Any other difference keeps the document's name.
-export function clerkInitial(name, grantors) {
-  const words = name.split(' ')
-  const at = words.findIndex((w) => w.length === 1)
-  if (at < 0 || words.filter((w) => w.length === 1).length > 1) return name
-  const rest = words.filter((_, i) => i !== at)
-  const initials = new Set(
-    grantors.flatMap((grantor) => {
-      const typed = grantor
-        .toUpperCase()
-        .split(/[^A-Z0-9'-]+/)
-        .filter(Boolean)
-      const one = typed.filter((w) => w.length === 1)
-      const others = typed.filter((w) => w.length > 1)
-      return one.length === 1 && others.sort().join(' ') === [...rest].sort().join(' ') ? one : []
-    }),
-  )
-  if (initials.size === 1) words[at] = [...initials][0]
-  return words.join(' ')
-}
-
 // ---- Collin Mortgage ----
 export const config = { timeoutMs: 300000 }
 const origin = 'https://collin.tx.publicsearch.us'
@@ -2086,11 +2063,9 @@ function sourcePair(input, doc, pdf) {
   // This comment is written from the public viewer frame, separately from the index.
   const header = /^%PDF-1\.4\n%PublicSearch (\d+) (\d+) ([1-9]\d*)\n/.exec(pdf.subarray(0, 150).toString())
   if (!header || header[1] !== String(id) || header[2] !== String(number) ||
-      (doc.pageCount != null && doc.pageCount !== Number(header[3])))
+      (doc.pageCount != null && Math.min(4, doc.pageCount) !== Number(header[3])))
     throw Error('Viewer PDF does not match the index record')
-  const grantors = (doc.parties ?? []).filter((p) => p.type === 'grantor' && typeof p.name === 'string')
-    .map((p) => p.name)
-  return { document, index, recordDate, instrumentNumber: String(number), grantors }
+  return { document, index, recordDate, instrumentNumber: String(number) }
 }
 
 function collateral(pages, fields, addresses, doc) {
@@ -2100,7 +2075,7 @@ function collateral(pages, fields, addresses, doc) {
   for (const match of text.matchAll(/\bproperty located in (?:the )?county of ([a-z]+)\b/gi)) {
     if (match[1].toLowerCase() !== 'collin') throw Error('Conflicting collateral county')
   }
-  const situs = /\bproperty located in (?:the )?(?:county of )?Collin\b|\bCollin County\b/i.test(legal) ||
+  const situs = /\bproperty located in (?:the )?(?:county of )?Collin\b|\bCollin County\b/i.test(fields.legal_description ?? '') ||
     /\bproperty located in (?:the )?(?:county of )?Collin\b|\bproperty located in the county of.{0,50}\bCollin\b/i.test(text)
   const printedUnits = [...text.matchAll(/\bcondominium unit\s*(?:no\.?|number|#)?\s*([A-Z0-9-]*\d[A-Z0-9-]*)\b/gi)]
   const units = new Set([...printedUnits, ...legal.matchAll(/\b(?:condominium\s+)?unit\s*(?:no\.?|number|#)?\s*([A-Z0-9-]*\d[A-Z0-9-]*)\b/gi)]
@@ -2124,7 +2099,7 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   const doc = JSON.parse(await readCapture('index-record'))
   const pdf = readCaptureBytes('document')
   const source = sourcePair(input, doc, pdf)
-  const pages = ocr(pdf, { engines: true, pages: pagesToRead })
+  const pages = ocr(pdf, { engines: true, pages: 4 })
   const { fields, addresses, checks } = record(pages, source.recordDate)
   const address = collateral(pages, fields, addresses, doc)
   if (Object.values(checks).includes('fail')) throw Error('Conflicting mortgage evidence')
@@ -2147,11 +2122,11 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   await link('loan_has_address', 'loan_1', 'normalized_address_1')
   for (const key of ['document', 'index']) {
     await cite('loan', 'loan_1', key)
-    if (key === 'document' || doc.legals?.some((l) => l.description))
+    if (key === 'document')
       await cite('normalized_address', 'normalized_address_1', key)
   }
   for (const [i, printed] of (rec.borrower_names ?? []).entries()) {
-    const raw = clerkInitial(printed, source.grantors)
+    const raw = printed
     const type = ORG.test(raw) ? 'company' : 'person'
     const name = type + '_1_' + (i + 1)
     if (type === 'company') {
@@ -2164,6 +2139,5 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
     }
     await link(type + '_has_loan', name, 'loan_1')
     await cite(type, name, 'document')
-    if (raw !== printed) await cite(type, name, 'index')
   }
 }

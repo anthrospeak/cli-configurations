@@ -1209,7 +1209,6 @@ function textsOf(pages) {
 
 // How many pages the host should OCR: up to two of the instrument, a cover sheet before them,
 // and the page after them, where the property clause often continues.
-export const pagesToRead = 4
 
 // The extraction record of one document from its first pages. A short county cover sheet is
 // skipped (its parcel number still counts); fields still blank after the first two pages of
@@ -2011,31 +2010,9 @@ export function personName(name) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// OCR can misread a lone initial ("T." as "I"). The clerk typed the same name: when all its other
-// words agree, the clerk's initial wins. Any other difference keeps the document's name.
-export function clerkInitial(name, grantors) {
-  const words = name.split(' ')
-  const at = words.findIndex((w) => w.length === 1)
-  if (at < 0 || words.filter((w) => w.length === 1).length > 1) return name
-  const rest = words.filter((_, i) => i !== at)
-  const initials = new Set(
-    grantors.flatMap((grantor) => {
-      const typed = grantor
-        .toUpperCase()
-        .split(/[^A-Z0-9'-]+/)
-        .filter(Boolean)
-      const one = typed.filter((w) => w.length === 1)
-      const others = typed.filter((w) => w.length > 1)
-      return one.length === 1 && others.sort().join(' ') === [...rest].sort().join(' ') ? one : []
-    }),
-  )
-  if (initials.size === 1) words[at] = [...initials][0]
-  return words.join(' ')
-}
-
 // One loan to write: what the county index says about it, and where its pages are.
 
-// OCR runs inside the handler: about 1.5 s a page with Vision and LiveText, documents up to 100 pages.
+// OCR runs inside the handler: about 1.5 s a page with Vision and LiveText, up to the first four pages.
 export const config = { timeoutMs: 300000 }
 
 // The source requests are the two PublicSearch routes observed by prepare. The clerk
@@ -2080,7 +2057,7 @@ async function writeLoan(helpers, rec, address, requests, addressSources) {
   let b = 0
   for (const printed of rec.borrower_names ?? []) {
     b++
-    const raw = clerkInitial(printed, rec.grantors)
+    const raw = printed
     if (ORG.test(raw)) {
       const name = `company_${k}_${b}`
       await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
@@ -2091,7 +2068,6 @@ async function writeLoan(helpers, rec, address, requests, addressSources) {
         to: loanName,
       })
       await linkSource('company', name, 'document')
-      if (raw !== printed) await linkSource('company', name, 'index')
       continue
     }
     const person = personName(raw)
@@ -2111,7 +2087,6 @@ async function writeLoan(helpers, rec, address, requests, addressSources) {
       to: loanName,
     })
     await linkSource('person', name, 'document')
-    if (raw !== printed) await linkSource('person', name, 'index')
   }
 }
 
@@ -2144,10 +2119,7 @@ function readIndex(text) {
     throw Error('Expected a public Bexar mortgage index record')
   const recordDate = parseDate(doc.recordedDate)
   if (!recordDate) throw Error('Invalid recording date')
-  const grantors = Array.isArray(doc.grantor)
-    ? doc.grantor.filter((v) => typeof v === 'string')
-    : []
-  return { doc, docId, instrumentNumber, recordDate, grantors }
+  return { doc, docId, instrumentNumber, recordDate }
 }
 
 function provenance(manifest, loan, text, pdf) {
@@ -2199,7 +2171,7 @@ function provenance(manifest, loan, text, pdf) {
     (doc.pageCount != null &&
       (!Number.isSafeInteger(doc.pageCount) ||
         doc.pageCount < 1 ||
-        !header.includes('/Type /Pages /Count ' + doc.pageCount + ' ')))
+        !header.includes('/Type /Pages /Count ' + Math.min(4, doc.pageCount) + ' ')))
   )
     throw Error('PDF does not belong to this index record')
   return { document, index }
@@ -2226,11 +2198,12 @@ function indexedAddresses(doc) {
 }
 
 function resolveAddress(doc, addresses, fields) {
+  // Index entries can expose a conflict, never establish or complete collateral.
+  if (!addresses.length) throw Error('Missing collateral address on recorded pages')
   const candidates = [
     ...addresses.map((a) => ({ ...a, source: 'document' })),
     ...indexedAddresses(doc).map((line) => ({ line, source: 'index' })),
   ]
-  if (!candidates.length) throw Error('Missing collateral address')
   let address
   const sources = new Set()
   for (const { line, source } of candidates) {
@@ -2240,12 +2213,12 @@ function resolveAddress(doc, addresses, fields) {
     for (const [key, value] of Object.entries(result.address)) {
       if (address[key] === value) continue
       if (['postal_code', 'plus_four_postal_code'].includes(key) && (!value || !address[key])) {
-        address[key] ??= value
+        if (source === 'document') address[key] ??= value
         continue
       }
       throw Error('Conflicting collateral ' + key)
     }
-    sources.add(source)
+    if (source === 'document') sources.add(source)
   }
   const location =
     /\b(?:in|situated in|located in) (?:the )?(?:county of ([A-Za-z]+)|([A-Za-z]+) county),? (?:state of )?(?:Texas|TX)\b/i.exec(
@@ -2253,6 +2226,7 @@ function resolveAddress(doc, addresses, fields) {
     )
   if (location && (location[1] ?? location[2]).toUpperCase() !== 'BEXAR')
     throw Error('Conflicting county in property description')
+  if (!location) delete address.county_name
   const condoUnit = /\b(?:condominium|apartment) unit\s*(?:no\.?|number|#)?\s*([A-Z0-9-]+)\b/i.exec(
     fields.legal_description ?? '',
   )
@@ -2271,7 +2245,7 @@ export async function handler(helpers) {
   const loan = readIndex(text)
   const pdf = helpers.readCaptureBytes('document')
   const requests = provenance(helpers.input.captures, loan, text, pdf)
-  const pages = helpers.ocr(pdf, { engines: true, pages: pagesToRead })
+  const pages = helpers.ocr(pdf, { engines: true, pages: 4 })
   const texts = Object.values(textsOf(pages))
   if (
     !texts.some((t) =>
@@ -2291,6 +2265,6 @@ export async function handler(helpers) {
   }
   const { fields, addresses } = record(pages, loan.recordDate)
   const { address, sources } = resolveAddress(loan.doc, addresses, fields)
-  fields.property_address = addresses[0]?.written ?? null
+  fields.property_address = addresses[0].written
   await writeLoan(helpers, { ...loan, ...fields }, address, requests, sources)
 }

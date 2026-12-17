@@ -1281,7 +1281,6 @@ function textsOf(pages) {
 
 // How many pages the host should OCR: up to two of the instrument, a cover sheet before them,
 // and the page after them, where the property clause often continues.
-export const pagesToRead = 4
 
 // Skip a short county cover sheet for loan terms. Collateral is checked across all OCR pages.
 // Fields still blank after the first two pages of
@@ -2271,7 +2270,7 @@ export async function handler({
   const requests = sources(input, index)
   const bytes = readCaptureBytes('document')
   if (bytes.subarray(0, 5).toString() !== '%PDF-') throw new Error('Expected mortgage PDF')
-  const pages = ocr(bytes, { engines: true, pages: pagesToRead })
+  const pages = ocr(bytes, { engines: true, pages: 4 })
   checkStamp(pages, index)
   const { fields, checks } = record(pages, index.recordDate)
   const { address, written, parcel } = collateral(pages, fields, index.item)

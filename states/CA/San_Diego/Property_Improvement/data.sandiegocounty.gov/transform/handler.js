@@ -1,48 +1,41 @@
-// Compare the complete site, retaining all directional and unit tokens.
-function sameSite(site, row) {
-  const normalize = (s) =>
-    s
-      .toUpperCase()
-      .replace(/[,.]/g, '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .replace(/\bCALIFORNIA (?=\d{5}(?:-\d{4})?$)/, 'CA ')
-      .replace(/\bAREA (?=CA \d{5}(?:-\d{4})?$)/, '')
-      .replace(/\b(?:UNIT|SUITE|APT)\b\s*|#\s*/g, '#')
+function clean(value) {
+  return String(value ?? '').trim() || null
+}
 
-      .replace(
-        /\b(DRIVE|STREET|COURT|PLACE|AVENUE|ROAD|LANE|BOULEVARD|CIRCLE|PARKWAY|TERRACE|TRAIL|HIGHWAY)\b/g,
-        (s) =>
-          ({
-            DRIVE: 'DR',
-            STREET: 'ST',
-            COURT: 'CT',
-            PLACE: 'PL',
-            AVENUE: 'AVE',
-            ROAD: 'RD',
-            LANE: 'LN',
-            BOULEVARD: 'BLVD',
-            CIRCLE: 'CIR',
-            PARKWAY: 'PKWY',
-            TERRACE: 'TER',
-            TRAIL: 'TRL',
-            HIGHWAY: 'HWY',
-          })[s],
-      )
-  const expected = [
-    row.situs_address,
-    row.situs_pre_dir,
-    row.situs_street,
-    row.situs_suffix,
-    row.situs_post_dir,
-    row.situs_suite?.trim() ? '#' + row.situs_suite.trim() : null,
-    row.situs_community,
-    'CA',
-    /\d{5}-\d{4}$/.test(site) ? row.situs_zip?.trim() : row.situs_zip?.slice(0, 5),
-  ]
-    .filter(Boolean)
-    .join(' ')
-  return normalize(site) === normalize(expected)
+function parseAddress(line, city, postal, unit) {
+  const town = clean(city)?.toUpperCase()
+  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
+  const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
+  let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
+  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
+  const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
+  if (secondary && separate && secondary[1] !== separate) throw Error('Conflicting unit identifiers')
+  const identifier = separate ?? secondary?.[1] ?? null
+  if (secondary) street = street.slice(0, secondary.index)
+  if ((town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) || (clean(postal) && !zip) ||
+      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
+      /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
+      (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
+    throw Error('Invalid or incomplete San Diego situs')
+  const tokens = street.split(' ')
+  const number = tokens.shift()
+  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const post = tokens.length > 1 && direction.test(tokens.at(-1)) ? tokens.pop() : null
+  const expanded = { STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', BOULEVARD: 'Blvd', DRIVE: 'Dr', PLACE: 'Pl',
+    COURT: 'Ct', LANE: 'Ln', CIRCLE: 'Cir', HIGHWAY: 'Hwy', PARKWAY: 'Pkwy', TERRACE: 'Ter', TRAIL: 'Trl' }
+  const suffixes = 'St Ave Rd Blvd Way Dr Pl Ct Ln Cir Hwy Pkwy Ter Loop Trl Sq Aly Expy Plz Mall Walk Path'.split(' ')
+  const suffix = expanded[tokens.at(-1)] ?? suffixes.find(s => s.toUpperCase() === tokens.at(-1))
+  if (suffix) tokens.pop()
+  const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
+  const name = tokens.join(' ')
+  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+    throw Error('Missing or ambiguous street name')
+  return {
+    street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_name: name, street_suffix_type: suffix ?? null, route_number: null, unit_identifier: identifier,
+    city_name: town ?? null, county_name: 'San Diego', state_code: 'CA', country_code: 'US',
+    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
+  }
 }
 
 function permitType(record) {
@@ -56,56 +49,6 @@ function permitType(record) {
   return null
 }
 
-function address(row) {
-  const clean = (v) => v?.trim() || ''
-  const street = clean(row.situs_street),
-    city = clean(row.situs_community),
-    unit = clean(row.situs_suite)
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(clean(row.situs_zip))
-  const dir = (v) => {
-    if (!clean(v)) return null
-    if (!/^(N|NE|E|SE|S|SW|W|NW)$/.test(clean(v))) throw Error('Unsupported situs direction')
-    return clean(v)
-  }
-  const suffix = clean(row.situs_suffix)
-  const placeholder =
-    /^(?:UNKNOWN|NONE|NULL|N\/?A|VACANT|NO (?:SITUS|ADDRESS)|UNASSIGNED|UNNAMED|TBD|0+)$/i
-  if (
-    !Number.isInteger(row.situs_address) ||
-    row.situs_address <= 0 ||
-    !street ||
-    !/[A-Z]/i.test(street) ||
-    placeholder.test(street) ||
-    /\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ||
-    !/^[A-Z][A-Z '-]*$/.test(city) ||
-    placeholder.test(city) ||
-    !zip ||
-    !/^9[12]/.test(zip[1]) ||
-    clean(row.situs_fraction) ||
-    clean(row.situs_building) ||
-    clean(row.nucleus_situs_thru_fractn) ||
-    (row.nucleus_situs_from_nbr && row.nucleus_situs_from_nbr !== row.situs_address) ||
-    (row.nucleus_situs_thru_nbr && row.nucleus_situs_thru_nbr !== row.situs_address) ||
-    (unit && placeholder.test(unit))
-  )
-    throw Error('Missing or ambiguous parcel situs')
-  return {
-    state_code: 'CA',
-    county_name: 'San Diego',
-    country_code: 'US',
-    city_name: city,
-    street_number: String(row.situs_address),
-    street_name: street,
-    street_pre_directional_text: dir(row.situs_pre_dir),
-    street_post_directional_text: dir(row.situs_post_dir),
-    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: unit || null,
-    route_number: null,
-    postal_code: zip[1],
-    plus_four_postal_code: zip[2] || null,
-  }
-}
-
 function requestFor(input, name) {
   const hits = input.captures.captures.filter((c) => c.name === name)
   if (hits.length !== 1 || hits[0].request.method !== 'GET' || !input.capture_documents[name])
@@ -114,30 +57,7 @@ function requestFor(input, name) {
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const data = JSON.parse(await readCapture('parcel'))
-  const row = data.features?.[0]?.attributes
-  const request = (name) => requestFor(input, name)
-  const query = request('parcel')
-  if (
-    query.url !==
-      'https://geo.sandag.org/server/rest/services/Hosted/Parcels/FeatureServer/0/query' ||
-    data.error ||
-    data.exceededTransferLimit ||
-    !Array.isArray(data.features) ||
-    typeof row?.apn !== 'string' ||
-    row.apn_8 !== row.apn.slice(0, 8)
-  )
-    throw Error('Invalid parcel source')
-  const where = query.multiValueQueryString.where.join()
-  if (
-    !/^\d{10}$/.test(row?.apn) ||
-    data.features.length !== 1 ||
-    where !== `apn='${row.apn}'` ||
-    (input.parcel && input.parcel.parcel_identifier !== row.apn)
-  )
-    throw Error('Ambiguous or mismatched APN')
-
-  const siteAddress = address(row)
+  const request = name => requestFor(input, name)
   const permits = JSON.parse(await readCapture('permits'))
   const permit = permits[0]
   const lookup = request('permits')
@@ -149,8 +69,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     lookup.multiValueQueryString.record_id?.join() !== permit.record_id ||
     permit.record_type !== 'Building' ||
     !/^\d{3}-\d{3}-\d{2}-\d{2}$/.test(permit.parcel_number) ||
-    permit.parcel_number.replace(/-/g, '') !== row.apn ||
-    !sameSite([permit.street_address, permit.city, permit.state, permit.zip_code].join(' '), row)
+    (permit.state && permit.state !== 'CA')
   )
     throw Error('Building record, parcel or site mismatch')
   const date = (value) => {
@@ -175,12 +94,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('source_http_request_has_source_document', stem, input.capture_documents[name])
     return stem
   }
-  const parcelSource = await source('parcel')
-  await writeJson('normalized_address', siteAddress)
-  await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
+  const siteAddress = parseAddress(permit.street_address, permit.city, permit.zip_code)
   const permitsSource = await source('permits')
-  await writeJson('parcel', { parcel_identifier: row.apn })
-  await link('parcel_has_source_http_request', 'parcel', parcelSource)
+  await writeJson('normalized_address', siteAddress)
+  await link('normalized_address_has_source_http_request', 'normalized_address', permitsSource)
+  await writeJson('parcel', { parcel_identifier: permit.parcel_number.replace(/-/g, '') })
+  await link('parcel_has_source_http_request', 'parcel', permitsSource)
   const statuses = {
     Completed: 'Completed',
     Issued: 'Permitted',

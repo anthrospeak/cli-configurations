@@ -103,11 +103,11 @@ function session(tools) {
 
 /** @param {CliListInput} input */
 export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   const { rows, portalTotal, truncated } = await search({
     params,
     tools: session(tools),
     window: { from, to },
-    docTypes: params?.docTypes,
   })
   return { rows, portalTotal, truncated }
 }
@@ -155,6 +155,7 @@ async function search({ params, tools, window, docTypes }) {
 }
 
 export async function fetch({ input: row, params, tools: cli }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   const { instrumentNumber, recordDate, request_identifier } = row ?? {}
   if (
     typeof instrumentNumber !== 'string' ||
@@ -172,7 +173,6 @@ export async function fetch({ input: row, params, tools: cli }) {
     params,
     tools,
     window: { from: recordDate, to: recordDate },
-    docTypes: params?.docTypes,
   })
   if (
     grid.truncated ||

@@ -1096,7 +1096,6 @@ function textsOf(pages) {
 
 // How many pages the host should OCR: up to two of the instrument, a cover sheet before them,
 // and the page after them, where the property clause often continues.
-export const pagesToRead = 4
 
 // Read the instrument together to catch conflicts across pages. Include any
 // cover sheet in the collateral check even if skipped for loan terms.
@@ -1857,28 +1856,6 @@ export function personName(name) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// OCR can misread a lone initial ("T." as "I"). The clerk typed the same name: when all its other
-// words agree, the clerk's initial wins. Any other difference keeps the document's name.
-export function clerkInitial(name, grantors) {
-  const words = name.split(' ')
-  const at = words.findIndex((w) => w.length === 1)
-  if (at < 0 || words.filter((w) => w.length === 1).length > 1) return name
-  const rest = words.filter((_, i) => i !== at)
-  const initials = new Set(
-    grantors.flatMap((grantor) => {
-      const typed = grantor
-        .toUpperCase()
-        .split(/[^A-Z0-9'-]+/)
-        .filter(Boolean)
-      const one = typed.filter((w) => w.length === 1)
-      const others = typed.filter((w) => w.length > 1)
-      return one.length === 1 && others.sort().join(' ') === [...rest].sort().join(' ') ? one : []
-    }),
-  )
-  if (initials.size === 1) words[at] = [...initials][0]
-  return words.join(' ')
-}
-
 // Only the PDF and index fetched together by the Denton workflow establish
 // facts. The viewer receipt contains the public identity and byte digests.
 export const config = { timeoutMs: 300000 }
@@ -2005,7 +1982,7 @@ function collateral(addresses, fields, pages, doc) {
     /\b(?:property|premises|land) (?:is )?(?:located|situated) in (?:the )?(?:county of Denton|Denton County)\b/i.test(
       written,
     ) ||
-    /\b(?:Denton County|County of Denton)\b/i.test(legal)
+    /\b(?:Denton County|County of Denton)\b/i.test(fields.legal_description ?? '')
   )
     address.county_name = 'Denton'
   return address
@@ -2015,8 +1992,8 @@ export async function handler(helpers) {
   const { input, ocr, writeJson, writeRelationship } = helpers
   const { detail, index, pdf, instrumentNumber, recordDate, doc, pageCount } =
     await evidence(helpers)
-  const pages = ocr(pdf, { engines: true, pages: pagesToRead })
-  if (pages.length !== Math.min(pageCount, pagesToRead)) throw Error('Missing mortgage pages')
+  const pages = ocr(pdf, { engines: true, pages: 4 })
+  if (pages.length !== Math.min(4, pageCount)) throw Error('Missing mortgage pages')
   const text = pages.flatMap((p) => Object.values(p)).join('\n')
   if (
     !/\b(?:deed\s+of\s+trust|mortgage(?:\s+agreement)?(?=\s*(?:\n|\(|:|$))|security\s+instrument)\b/i.test(
@@ -2049,7 +2026,6 @@ export async function handler(helpers) {
       .sort()
       .join(' ')
   const borrowers = (fields.borrower_names ?? [])
-    .map((n) => clerkInitial(n, grantors))
     .filter((n) => grantors.some((g) => tokens(n) === tokens(g)))
   const loan = toLoan(
     { ...fields, property_address: addresses[0].written, instrumentNumber, recordDate },
@@ -2080,12 +2056,6 @@ export async function handler(helpers) {
     'normalized_address_1',
     'source_http_request_document',
   )
-  if (doc.legals?.some((l) => /\b(?:Denton County|County of Denton|unit)\b/i.test(l.description)))
-    await link(
-      'normalized_address_has_source_http_request',
-      'normalized_address_1',
-      'source_http_request_index',
-    )
   for (const [i, raw] of [...new Set(borrowers)].entries()) {
     const kind = ORG.test(raw) ? 'company' : 'person'
     const name = kind + '_' + (i + 1)

@@ -119,8 +119,8 @@ function normalize(date, doc, url) {
 }
 
 export async function list({ from, to, params, tools }) {
-  if (params?.county !== county) throw Error('Missing or unsupported PublicSearch county')
-  const result = await search(from, to, params.docTypes, tools)
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  const result = await search(from, to, mortgages, tools)
   return { ...result, rows: result.rows.map((r) => r.selector) }
 }
 
@@ -233,7 +233,8 @@ function viewer(frame) {
  * any failure: "missing: ..." for an invalid row or a record with no public images, a message
  * containing "operator" for an access prompt or secured record, anything else is worth retrying.
  */
-export async function fetch({ input, tools }) {
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
   const { docId, instrumentNumber, recordDate, docTypeCode } = input
   if (
@@ -283,10 +284,10 @@ export async function fetch({ input, tools }) {
       throw Error('Unexpected viewer document image')
     paths.add(url.split('?')[0])
   }
-  // Download and check every page before saving any, so a failed call leaves no partial document.
+  // Download and check up to four pages before saving any, so a failed call leaves no partial document.
   /** @type {CliReply[]} */
   const images = []
-  for (const path of doc.urls) {
+  for (const path of doc.urls.slice(0, 4)) {
     const image = await page.fetch(origin + path)
     if (
       image.url !== origin + path ||

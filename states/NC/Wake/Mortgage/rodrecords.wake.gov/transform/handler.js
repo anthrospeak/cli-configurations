@@ -1204,7 +1204,6 @@ function textsOf(pages) {
 
 // How many pages the host should OCR: up to two of the instrument, a cover sheet before them,
 // and the page after them, where the property clause often continues.
-export const pagesToRead = 4
 
 // The extraction record of one document from its first pages. A short county cover sheet is
 // skipped (its parcel number still counts); fields still blank after the first two pages of
@@ -2028,7 +2027,7 @@ async function writeLoans(helpers, fips, loans) {
     k++
     const bytes = readCaptureBytes(loan.document)
     if (bytes.subarray(0, 5).toString() !== '%PDF-') throw Error('Expected a Wake PDF')
-    const pages = ocr(bytes, { engines: true, pages: pagesToRead })
+    const pages = ocr(bytes, { engines: true, pages: 4 })
     verifyInstrument(pages, loan)
     const { fields, addresses } = record(pages, loan.recordDate)
     if (!addresses.length) throw Error('No recorded collateral address')

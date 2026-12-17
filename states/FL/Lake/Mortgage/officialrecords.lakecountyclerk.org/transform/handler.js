@@ -446,7 +446,7 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   ) {
     throw Error('Mortgage document does not match the Lake clerk transaction');
   }
-  const pages = ocr(readCaptureBytes('document'), { engines: true, pages: 32 });
+  const pages = ocr(readCaptureBytes('document'), { engines: true, pages: 4 });
   const texts = pages.map((p) => p.vision || p.tesseract || p.livetext || '');
   const first = texts[0]?.slice(0, 500) || '';
   const stamp =
@@ -457,7 +457,7 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
     !stamp ||
     stamp[1] !== instrumentNumber ||
     field('Book / Page:').replace(/\s/g, '') !== stamp[2] + '/' + stamp[3] ||
-    field('Number of Pages:') !== stamp[4] ||
+    field('Number of Pages:') !== stamp[4] || texts.length !== Math.min(4, Number(stamp[4])) ||
     [stamp[7], stamp[5].padStart(2, '0'), stamp[6].padStart(2, '0')].join('-') !== recordDate
   )
     throw Error('PDF recording stamp does not corroborate Lake detail');
@@ -492,19 +492,27 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const end = parseDate(maturity?.[1]);
   if ((noteDate && noteDate > recordDate) || (end && end <= (noteDate || recordDate)))
     throw Error('Inconsistent Lake mortgage dates');
-  const credit =
-    /line of credit|credit line|maximum lien|credit agreement|revolving credit/i.test(flat);
-  // The clerk's consideration corroborates a printed principal, never a credit limit.
-  const principal =
-    /(?:to pay(?: [^$]{1,300})? Lender|principal (?:sum|amount) of|note amount)\b[^$]{0,220}\$\s*([\d,]+\.\d{2})(?!\d)/i.exec(
-      flat,
-    )?.[1];
+  // Only the printed loan obligation can supply principal. The clerk can corroborate it.
+  const readings = ['vision', 'livetext', 'tesseract'].map(engine =>
+    pages.map(page => page[engine] || '').join(' ').replace(/\s+/g, ' '),
+  );
+  const credit = readings.some(text =>
+    /line of credit|credit line|maximum (?:lien|principal)|credit (?:agreement|limit)|revolving credit/i.test(text),
+  );
+  const figures = new Set();
+  for (const text of readings) {
+    for (const match of text.matchAll(
+      /(?:signed the Note to pay (?:the )?Lender|principal (?:sum|amount) of|note amount)\b([^$]{0,260})\$\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?!\d)/gi,
+    )) {
+      if (!/\b(?:fee|tax|escrow|penalty|insurance|maximum)\b/i.test(match[1]))
+        figures.add(match[2].replace(/,/g, '') + '.' + match[3]);
+    }
+  }
+  const [principal] = figures;
   const amount =
-    !credit &&
-    principal &&
-    /^\$[\d,]+\.\d{2}$/.test(field('Consideration:')) &&
-    principal.replace(/,/g, '') === field('Consideration:').replace(/[$,]/g, '')
-      ? Number(principal.replace(/,/g, ''))
+    !credit && figures.size === 1 && Number(principal) > 0 &&
+    principal === field('Consideration:').replace(/[$,]/g, '')
+      ? Number(principal)
       : null;
   const min = /\bMIN\s*[:#]?\s*(\d[\d -]{16,25}\d)\b/i.exec(flat)?.[1].replace(/\D/g, '');
   const term =

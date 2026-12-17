@@ -1,6 +1,7 @@
 const endpoint = 'https://data.sandiegocounty.gov/resource/red2-qccu.json'
 const permitId = /^PDS[A-Z0-9-]+$/
-export async function list({ from, to, tools }) {
+export async function list({ params, from, to, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected parameters')
   const reply = await tools.http.request({
     method: 'GET',
     url: endpoint,
@@ -30,7 +31,8 @@ export async function list({ from, to, tools }) {
   })
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ params, input, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected parameters')
   const id = input.request_identifier
   if (Object.keys(input).length !== 1 || typeof id !== 'string' || !permitId.test(id))
     throw Error('Expected only a PDS record ID')
@@ -56,30 +58,4 @@ export async function fetch({ input, tools }) {
   )
     throw Error('No unique identified building record')
   await tools.capture.save('permits', reply)
-  await captureParcel(tools, rows[0].parcel_number.replace(/-/g, ''))
-}
-
-async function captureParcel(tools, apn) {
-  const reply = await tools.http.request({
-    method: 'GET',
-    url: 'https://geo.sandag.org/server/rest/services/Hosted/Parcels/FeatureServer/0/query',
-    multiValueQueryString: {
-      where: [`apn='${apn}'`],
-      outFields: ['*'],
-      returnGeometry: ['false'],
-      returnCentroid: ['true'],
-      outSR: ['4326'],
-      f: ['json'],
-    },
-  })
-  if (reply.status !== 200) throw Error('SANDAG HTTP ' + reply.status)
-  const data = reply.json()
-  if (
-    data.exceededTransferLimit ||
-    data.features?.length !== 1 ||
-    data.features[0].attributes.apn !== apn
-  ) {
-    throw Error('Expected one matching SANDAG parcel')
-  }
-  await tools.capture.save('parcel', reply)
 }

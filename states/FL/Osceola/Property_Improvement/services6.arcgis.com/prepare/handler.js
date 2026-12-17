@@ -29,7 +29,8 @@ async function query(tools, kind, where, fields) {
   return { rows, response }
 }
 
-export async function list({ from, to, tools }) {
+export async function list({ params, from, to, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected parameters')
   if (day(from) > day(to)) throw Error('Invalid filing range')
   const end = day(Date.parse(to) + 86400000)
   const where = "File_Date >= DATE '" + from + "' AND File_Date < DATE '" + end + "'"
@@ -47,15 +48,16 @@ export async function list({ from, to, tools }) {
   return [...records.values()]
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ params, input, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected parameters')
   const number = input.request_identifier
-  if (Object.keys(input).some(k => !['request_identifier', 'filing_date'].includes(k)) ||
-      typeof number !== 'string' || !/^[AP]\d+-\d+$/.test(number)) throw Error('Expected permit number only')
+  if (Object.keys(input).sort().join() !== 'filing_date,request_identifier' ||
+      typeof number !== 'string' || !/^[AP]\d+-\d+$/.test(number)) throw Error('Expected a dated permit list row')
   const result = await query(tools, number[0], "Record_ID = '" + number + "'", '*')
   const [row] = result.rows
   if (result.rows.length !== 1 || row.Record_ID !== number ||
       !/^\d{6}[A-Z0-9]{12}$/.test(row.Parcel) || /^0+$/.test(row.Parcel) ||
-      (input.filing_date != null && input.filing_date !== day(row.File_Date))) {
+      input.filing_date !== day(row.File_Date)) {
     throw Error('Expected one matching dated permit with a parcel')
   }
   await tools.capture.save('permit', result.response)

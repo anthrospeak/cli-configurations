@@ -10,32 +10,8 @@ function parcelId(row) {
   return value.replace(/-/g, '').toUpperCase()
 }
 
-async function captureAddress(id, tools) {
-  const response = await tools.http.request({
-    method: 'GET',
-    url: 'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/Addresses/MapServer/3/query',
-    multiValueQueryString: {
-      where: [`PARCEL='${id}'`],
-      outFields: [
-        'PARCEL,ADR_PRIM,ADDRESS,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
-      ],
-      returnGeometry: ['false'],
-      f: ['json'],
-    },
-  })
-  if (response.status !== 200) throw Error('Pima addresses HTTP ' + response.status)
-  const data = response.json()
-  if (
-    data.error ||
-    data.exceededTransferLimit ||
-    !data.features?.length ||
-    data.features.some((f) => f.attributes.PARCEL !== id)
-  )
-    throw Error('No matching parcel address')
-  await tools.capture.save('addresses', response)
-}
-
-export async function fetch({ input, tools }) {
+export async function fetch({ input, tools, params }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected Pima fetch parameters')
   const id = parcelId(input)
   const response = await tools.http.request({
     method: 'GET',
@@ -47,7 +23,6 @@ export async function fetch({ input, tools }) {
   if ($('h4 b').first().text().trim() !== id || !$('.yearlyCollapse').length) {
     throw Error('No matching Pima tax history')
   }
-  await captureAddress(id, tools)
   // Strip the unrelated form's anti-forgery field only. Keep the public
   // assessment and statement HTML byte-for-byte, without DOM reserialization.
   const html = response

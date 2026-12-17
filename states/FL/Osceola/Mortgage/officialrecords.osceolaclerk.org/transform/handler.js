@@ -115,9 +115,19 @@ function extract(input) {
   }
   mins.sort((x, y) => Number(y.label) - Number(x.label) || x.at - y.at);
   const mers_min = mins[0]?.digits ?? null;
-  // Require principal figures to agree with the Clerk's indexed consideration.
-  const amounts = [...flat.matchAll(new RegExp(String.raw`(?:\$|U\.?\s?S\.?\s?S)\s*` + MONEY, 'gi'))]
-    .map(m => amountOf(m[1], m[2]));
+  // Read the promise to pay. Fees, future advances and maximum liens are not the principal.
+  const amounts = [];
+  if (!/\b(?:revolving (?:credit|line)|credit limit|line of credit|reverse mortgage)\b/i.test(flat)) {
+    const commitment = /\b(?:principal (?:sum|amount) of|(?:promises? to |to )pay (?:the )?lender|owes (?:the )?lender|mortgagor in the sum of|original principal amount[: ])\b/gi;
+    for (const match of flat.matchAll(commitment)) {
+      if (/\b(?:maximum|additional|up to)\s*$/i.test(flat.slice(0, match.index))) continue;
+      const clause = flat.slice(match.index + match[0].length, match.index + 360);
+      const principal = new RegExp(String.raw`^[^$]{0,270}?(?:\$|U[.,]?\s*S[.,]?\s*\$?)\s*` + MONEY, 'i').exec(clause);
+      if (!principal || /\b(?:interest rate|maximum|fee|tax|escrow|penalty|insurance)\b/i.test(clause.slice(0, principal[0].length))) continue;
+      const amount = amountOf(principal[1], principal[2]);
+      if (amount) amounts.push(amount);
+    }
+  }
   const dated = flat.replace(
     /\b(\d{1,2})\s*(?:st|nd|rd|th)?\s+day\s+of\s+([A-Za-z]{3,10})\.?,?\s*(\d{4})/gi, '$2 $1, $3');
   const note = new RegExp(String.raw`\b(?:promissory )?note,?\s+dated\s+` + DATE, 'i').exec(dated);
@@ -394,7 +404,6 @@ function textsOf(pages) {
 }
 // Keep identity extraction on the original opening pages. Read through the
 // signature and rider pages for clauses that can amend standard covenants.
-var pagesToRead = 32;
 // Join Clerk metadata to the actual stamped image before using its collateral.
 function verifyDocument(captures, doc, pages) {
   const id = ' ' + doc.id;
@@ -414,7 +423,7 @@ function verifyDocument(captures, doc, pages) {
     if (matches.length !== 1 || req?.method !== 'POST' ||
         req.url !== 'https://officialrecords.osceolaclerk.org/BrowserView/api/' + path ||
         req.json.ID !== id || (path === 'pdf' &&
-          (req.json.StartPage !== ' 1' || req.json.Pages !== ' ' + doc.doc_pages))) {
+          (req.json.StartPage !== ' 1' || req.json.Pages !== ' ' + Math.min(4, doc.doc_pages)))) {
       throw Error('Unrelated Clerk request');
     }
   }
@@ -525,12 +534,12 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const doc = JSON.parse(await readCapture('index-record'));
   const instrumentNumber = String(doc.file_num ?? '').trim();
   const recordDate = String(doc.rec_date).slice(0, 10);
-  const pages = ocr(readCaptureBytes('document'), { engines: true, pages: pagesToRead });
+  const pages = ocr(readCaptureBytes('document'), { engines: true, pages: 4 });
   const texts = pages.map(p => p.tesseract ? { vision: p.tesseract } : p);
-  if (!texts.length) throw Error('Missing mortgage PDF text');
+  if (!texts.length || texts.length !== Math.min(4, doc.doc_pages)) throw Error('Incomplete mortgage PDF');
   verifyDocument(input.captures, doc, texts);
   const opening = texts.slice(0, 4);
-  const { site, printed, parcel_id } = collateral(opening);
+  const { site, printed, parcel_id } = collateral(texts);
   const readings = Object.values(textsOf(opening)).map(extract);
   const fields = {};
   for (const key of Object.keys(readings[0])) {
@@ -539,9 +548,13 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   }
   if (!fields.note_date || fields.note_date > recordDate) fields.note_date = null;
   if (!fields.maturity_date || fields.maturity_date <= recordDate) fields.maturity_date = null;
-  if (Number.isFinite(doc.consid_1) && doc.consid_1 > 0 && readings.some(r => r.amounts.includes(doc.consid_1))) {
-    fields.loan_amount = doc.consid_1;
-    fields.note_amount = doc.consid_1;
+  const principals = new Set(readings.flatMap(r => r.amounts));
+  if (principals.size === 1) {
+    const [principal] = principals;
+    if (!(doc.consid_1 > 0) || principal === Number(doc.consid_1)) {
+      fields.loan_amount = principal;
+      fields.note_amount = principal;
+    }
   }
   // Count only when every indexed mortgagor appears in the borrower definition.
   if (doc.direct_label === 'MORTGAGOR' && Array.isArray(doc.direct_parties) && doc.direct_parties.length) {
@@ -559,7 +572,7 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
     if (defined) fields.borrower_count = names.size;
   }
   const loan = toLoan({ ...fields, property_address: printed, instrumentNumber, recordDate }, '12097');
-  securedNote(texts.slice(0, 6), loan);
+  securedNote(texts, loan);
   const riders = Object.values(textsOf(texts.slice(4))).join(' ').replace(/\s+/g, ' ');
   if (/\bthis (?:planned unit development|PUD) rider\b/i.test(riders)) {
     loan.planned_unit_development_rider_indicator = true;

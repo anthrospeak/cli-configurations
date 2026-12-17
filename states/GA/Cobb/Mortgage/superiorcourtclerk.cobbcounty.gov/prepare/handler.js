@@ -69,7 +69,7 @@ async function reply(tools, path, fields) {
 /** @param {Context} input */
 async function open({ params, tools }) {
   if (params?.disclaimerApproved !== true) throw Error(approval)
-  if (Object.keys(params).some((k) => !['disclaimerApproved', 'docTypes'].includes(k)))
+  if (Object.keys(params).some((k) => k !== 'disclaimerApproved'))
     throw Error('Unexpected Cobb parameters')
   if (tools.session.cobbAccepted) return
   const $ = tools.cheerio.load(await request(tools, '/'))
@@ -122,6 +122,7 @@ function validDate(date) {
 }
 
 export async function fetch({ params, tools: cli, input: row }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   if (!cli.capture) throw Error('fetch needs the CLI capture tools')
   const tools = session(cli)
   const docId = row?.source?.docId
@@ -161,7 +162,6 @@ export async function fetch({ params, tools: cli, input: row }) {
     tools,
     window: { from: date, to: date },
     docId,
-    docTypes: params.docTypes,
   })
   if (
     truncated ||
@@ -204,7 +204,7 @@ export async function fetch({ params, tools: cli, input: row }) {
     !/[?&]pageNum=1(?:&|$)/.test(path)
   )
     throw Error('Stale Cobb image link')
-  for (let p = 1; p <= count; p++) {
+  for (let p = 1; p <= Math.min(4, count); p++) {
     const page = await reply(tools, path.replace(/([?&]pageNum=)1(?=&|$)/, '$1' + p))
     // A whole PNG: its signature and its final IEND chunk.
     if (
@@ -276,7 +276,8 @@ function indexRow(tools, raw) {
 
 /** @param {CliListInput} input */
 export async function list({ from, to, params, tools }) {
-  return search({ params, tools: session(tools), window: { from, to }, docTypes: params?.docTypes })
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
+  return search({ params, tools: session(tools), window: { from, to } })
 }
 
 /** @param {ListInput} input */

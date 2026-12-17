@@ -1,49 +1,25 @@
-## What it does
+## {County}, {State}
 
-Adds prepare and transform handlers for **{county} County, {state}**.
+{Change, source URLs, coverage limits and blockers}
 
-| Data group | Source URL | Records covered |
-| --- | --- | --- |
-| County | {URL} | {coverage} |
-| Tax | {URL} | {coverage} |
-| Sales History | {URL} | {coverage} |
-| Property Improvement | {URL} | {coverage} |
-| Mortgage | {URL} | {coverage} |
+## Verification
 
-## Tested
+Elephant CLI {version} · {fresh}/{attempted} · {replayed} replays · {uploads} verified IPFS uploads
 
-Elephant CLI `{version}` · **{passed}/25** successful uploads
+| Group | Parcel key or dates and unchanged row IDs | Records mapped / available | Exclusions and failures |
+| --- | --- | --- | --- |
+| County | | | |
+| Tax | | | |
+| Sales History | | | |
+| Property Improvement (permit) | | | |
+| Mortgage | | | |
 
-`prepare fetch → transform --embed-captures → validate ZIP → hash → validate CAR → upload to IPFS`
+{How were list inputs checked byte for byte? Which original instruments, OCR pages (1–4 only) and principal clauses support the loan amounts? Report missing evidence, conflict tests and field reconciliation.}
 
-**Mortgage match** — {How did you verify each mortgage belongs to the same parcel and address as the other four groups?}
+## Independent address CID check
 
-## Matched properties
+{Compare only after hashing. Give five samples per group where available. Link each verified IPFS output. Show full relationship target CIDs, including every loan. Mark no overlap, missing evidence, mismatches and restricted uploads explicitly.}
 
-**Address CID proof** — {matched}/5 properties have one identical address CID across all five hashed groups and every loan.
-
-<!-- Link each group to its verified IPFS output. Use the full address entity CID in the last column. Mark missing results as pending or failed. -->
-| Parcel ID | County | Tax | Sales History | Property Improvement | Mortgage | Shared address CID |
+| Address observed independently | County | Tax | Sales | Permit | Mortgage | Shared CID or discrepancy |
 | --- | --- | --- | --- | --- | --- | --- |
-| `{ID 1}` | [County](IPFS_COUNTY_1) | [Tax](IPFS_TAX_1) | [Sales](IPFS_SALES_1) | [Improvement](IPFS_IMPROVEMENT_1) | [Mortgage](IPFS_MORTGAGE_1) | `{CID 1}` |
-| `{ID 2}` | [County](IPFS_COUNTY_2) | [Tax](IPFS_TAX_2) | [Sales](IPFS_SALES_2) | [Improvement](IPFS_IMPROVEMENT_2) | [Mortgage](IPFS_MORTGAGE_2) | `{CID 2}` |
-| `{ID 3}` | [County](IPFS_COUNTY_3) | [Tax](IPFS_TAX_3) | [Sales](IPFS_SALES_3) | [Improvement](IPFS_IMPROVEMENT_3) | [Mortgage](IPFS_MORTGAGE_3) | `{CID 3}` |
-| `{ID 4}` | [County](IPFS_COUNTY_4) | [Tax](IPFS_TAX_4) | [Sales](IPFS_SALES_4) | [Improvement](IPFS_IMPROVEMENT_4) | [Mortgage](IPFS_MORTGAGE_4) | `{CID 4}` |
-| `{ID 5}` | [County](IPFS_COUNTY_5) | [Tax](IPFS_TAX_5) | [Sales](IPFS_SALES_5) | [Improvement](IPFS_IMPROVEMENT_5) | [Mortgage](IPFS_MORTGAGE_5) | `{CID 5}` |
-
-To verify a row, compare the `to` value of each address relationship with the shared CID. Check `property_has_address` for County, Tax and Sales History, `property_improvement_has_address` for improvements and every `loan_has_address` for mortgages.
-
-## Field coverage
-
-<!-- Compare all five samples with the source records, including tables and PDFs. Count distinct records on the same basis in both columns. Explain exclusions, duplicates, unsupported fields and any unreviewed material. -->
-| Group | Source records | Mapped records | Fields or rows excluded and why |
-| --- | ---: | ---: | --- |
-| County | {count} | {count} | {details} |
-| Tax | {count} | {count} | {details} |
-| Sales History | {count} | {count} | {details} |
-| Property Improvement | {count} | {count} | {details} |
-| Mortgage | {count} | {count} | {details} |
-
-## Please note
-
-{Disclose source limitations, access requirements, failed checks and parcel or address discrepancies.}
+| {address} | {link} | {link} | {link} | {link} | {link} | {CID or outcome} |

@@ -32,31 +32,6 @@ async function query(tools, layer, where, fields, spatial = {}) {
   return { response, rows: data.features.map((feature) => feature.attributes) }
 }
 
-async function captureAddress(id, tools) {
-  const response = await tools.http.request({
-    method: 'GET',
-    url: 'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/Addresses/MapServer/3/query',
-    multiValueQueryString: {
-      where: [`PARCEL='${id}'`],
-      outFields: [
-        'PARCEL,ADR_PRIM,ADDRESS,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
-      ],
-      returnGeometry: ['false'],
-      f: ['json'],
-    },
-  })
-  if (response.status !== 200) throw Error('Pima addresses HTTP ' + response.status)
-  const data = response.json()
-  if (
-    data.error ||
-    data.exceededTransferLimit ||
-    !data.features?.length ||
-    data.features.some((f) => f.attributes.PARCEL !== id)
-  )
-    throw Error('No matching parcel address')
-  await tools.capture.save('addresses', response)
-}
-
 // The Assessor's ownership record contains a deed sequence or legacy docket/page.
 // RECORDDATE is the recording date, not the date the parcel geometry changed.
 function transfer(row) {
@@ -78,16 +53,16 @@ function transfer(row) {
   throw Error('Missing Pima deed reference')
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ input, tools, params }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected Pima fetch parameters')
   const id = parcelId(input)
   const deed = await query(
     tools,
     12,
     `PARCEL='${id}'`,
-    'PARCEL,ADDRESS_OL,SEQ_NUM_D,RECORDDATE,DOCKET,PAGE',
+    'PARCEL,ADDRESS_OL,LAT,LON,SEQ_NUM_D,RECORDDATE,DOCKET,PAGE',
   )
   if (deed.rows.length !== 1 || deed.rows[0].PARCEL !== id) throw Error('Parcel mismatch')
   transfer(deed.rows[0])
-  await captureAddress(id, tools)
   await tools.capture.save('ownership', deed.response)
 }

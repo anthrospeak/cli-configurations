@@ -1160,7 +1160,6 @@ function textsOf(pages) {
 }
 // Keep the definition parser confined to the opening pages. Later riders may
 // amend those definitions and have their own percentages, dates and parties.
-const pagesToRead = 24
 function record(pages, recordDate) {
   const cover = pages.length > 1 && isCoverSheet(pages[0].vision ?? pages[0].livetext ?? '')
   const start = cover ? 1 : 0
@@ -1265,7 +1264,7 @@ async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelations
     capture[1] !== id[1]
   )
     throw Error('Missing or inconsistent Pima recording')
-  const pages = ocr(readCaptureBytes(pdf.name), { engines: true, pages: pagesToRead }).map((p) =>
+  const pages = ocr(readCaptureBytes(pdf.name), { engines: true, pages: 4 }).map((p) =>
     p.tesseract ? { vision: p.tesseract } : p,
   )
   const stamp = (pages[0]?.vision || pages[0]?.livetext || '').slice(0, 400).replace(/\s+/g, ' ')
@@ -1289,7 +1288,7 @@ async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelations
     /^(?:RELEASE|ASSIGNMENT|MODIFICATION|RECONVEYANCE)\b/im.test(text.slice(0, title.index))
   )
     throw Error('No readable security instrument title')
-  const { fields, checks } = record(pages.slice(0, 4), recordDate)
+  const { fields, checks } = record(pages, recordDate)
   if (
     checks.dates === 'fail' ||
     checks.engines === 'fail' ||

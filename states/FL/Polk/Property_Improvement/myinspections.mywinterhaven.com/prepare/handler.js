@@ -1,4 +1,4 @@
-// Winter Haven eSuite has no search-by-date filter. Use its permit type and optional address or number.
+// Winter Haven eSuite has no search-by-date filter. Filter the returned records by permit-number year.
 const root = 'https://myinspections.mywinterhaven.com/eSuite.Permits/'
 const search = root + 'AdvancedSearchPage/AdvancedSearch.aspx'
 const detail = root + 'ContractorPermitDetailsPage/ContractorPermitDetails.aspx'
@@ -54,8 +54,8 @@ async function lookup(tools, { permit_type = '23', permit_number = '' }, all = f
 // printed permit-number year and require complete calendar years.
 export async function list({ from, to, params, tools }) {
   if (!from.endsWith('-01-01') || !to.endsWith('-12-31')) throw Error('Use full permit-number years')
-  if (Object.keys(params || {}).some(k => k !== 'permit_type')) throw Error('Only permit_type is supported')
-  const results = await lookup(tools, params || {}, true)
+  if (Object.keys(params ?? {}).length) throw Error('Only permit years are supported')
+  const results = await lookup(tools, {}, true)
   results.rows = results.rows.filter(row => {
     const year = /^(\d{4})-/.exec(row.permit_number)?.[1]
     return year && from.slice(0, 4) <= year && year <= to.slice(0, 4)
@@ -63,10 +63,11 @@ export async function list({ from, to, params, tools }) {
   return results
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ params, input, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected parameters')
   const id = input.request_identifier
   if (Object.keys(input).some(k => !['request_identifier','permit_number','permit_type'].includes(k)) ||
-      !/^\d+$/.test(input.permit_type) || typeof input.permit_number !== 'string')
+      input.permit_type !== '23' || typeof input.permit_number !== 'string')
     throw Error('Use an unmodified permit list row')
   if (typeof id !== 'string' || !/^\d+$/.test(id) || !input.permit_number) throw Error('Use a Winter Haven list row')
   // eSuite requires a search in the current session before detail access.

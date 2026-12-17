@@ -106,13 +106,9 @@ async function search(page, { from, to, codes, instrument = '' }) {
 
 /** Lists the mortgages filed from `from` to `to`, both included. */
 export async function list({ from, to, params, tools }) {
-  if (
-    Object.keys(params ?? {}).some((k) => k !== 'docTypes') ||
-    (params?.docTypes !== undefined && !Array.isArray(params.docTypes))
-  )
-    throw Error('Invalid Mecklenburg options')
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   const page = browser(tools)
-  const codes = params?.docTypes?.length ? params.docTypes : ['D/T', 'MTG']
+  const codes = ['D/T', 'MTG']
   if (codes.some((code) => !types.has(code))) throw Error('Invalid Mecklenburg document type')
   await search(page, { from, to, codes })
 
@@ -215,6 +211,7 @@ function readPage($, { from, to, codes, n }) {
 /** Saves one listed record: its free unofficial copy and the register's own row. */
 // Only the listed selectors are accepted. Never repackage caller-supplied HTML as evidence.
 export async function fetch({ input: row, tools, params }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   const { globalId } = row?.source ?? {}
   if (
     row?.county !== 'mecklenburg' ||
@@ -244,12 +241,7 @@ export async function fetch({ input: row, tools, params }) {
           'docTypeCode',
           'source',
         ].includes(key),
-    ) ||
-    Object.keys(params ?? {}).some((key) => key !== 'docTypes') ||
-    (params?.docTypes !== undefined &&
-      (!Array.isArray(params.docTypes) ||
-        params.docTypes.some((code) => !types.has(code)) ||
-        (params.docTypes.length && !params.docTypes.includes(row.docTypeCode))))
+    )
   )
     throw Error('missing: Invalid Mecklenburg list input')
   const page = browser(tools)
@@ -288,7 +280,7 @@ export async function fetch({ input: row, tools, params }) {
   // The free copy must still be free: this is the only option the script ever asks for.
   if (free !== 'Free Unofficial copy') stop('the free copy is not offered')
 
-  const items = `?t=I&id=${globalId}&pgs=1 - ${pages}&rnd=${Math.random()}`
+  const items = `?t=I&id=${globalId}&pgs=1 - ${Math.min(4, pages)}&rnd=${Math.random()}`
   const ordered = await check(
     await page.fetch(viewer, {
       method: 'POST',

@@ -3,7 +3,7 @@
 /** @typedef {(url:string)=>Promise<CliReply|null>} Get */
 /** @typedef {[string,string][]} Fields */
 // An elephant-cli `prepare` workflow (CLI 2.5.0+ over HTTP; 2.6.0+ and a browser passed with
-// --cdp-url when params.browserFetch is true). Wake County Register of Deeds on Tyler
+// --cdp-url when a browser is attached). Wake County Register of Deeds on Tyler
 // Self-Service. `list` searches a date range, `fetch` rechecks the listing and saves the
 // actual search page and free recorded PDF. Each CLI call is its own session.
 const root = 'https://rodrecords.wake.gov'
@@ -112,6 +112,7 @@ function isPdf(bytes) {
  * @param {CliFetchInput<WakeRow> & {tools: CliBrowserTools, params?: WakeParams}} input
  */
 export async function fetch({ input: row, params, tools }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   open(params)
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
   const idOnFile = row.source?.docId
@@ -134,7 +135,7 @@ export async function fetch({ input: row, params, tools }) {
   )
     throw Error('missing: Invalid Wake identity')
   // Select by listed day and Tyler ID. Only a new portal response may become evidence.
-  const page = params?.browserFetch === true ? browser(tools) : undefined
+  const page = tools.page ? browser(tools) : undefined
   const day = { from: row.recordDate, to: row.recordDate }
   const found = await searchWindow(tools, day, [row.docTypeCode], page, idOnFile)
   const selected = found.rows.find((r) => r.source.docId === idOnFile)
@@ -220,12 +221,12 @@ function usDate(iso) {
 
 /** @param {CliListInput & {tools: CliBrowserTools, params?: WakeParams}} input */
 export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   open(params)
-  const docTypes = params?.docTypes
-  const codes = docTypes?.length ? docTypes : [...types.keys()]
+  const codes = [...types.keys()]
   if (codes.some((code) => !types.has(code))) throw Error('Invalid Wake document type')
   const window = { from, to }
-  if (params?.browserFetch) return searchWindow(tools, window, codes, browser(tools))
+  if (tools.page) return searchWindow(tools, window, codes, browser(tools))
   return searchWindow(tools, window, codes)
 }
 

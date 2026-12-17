@@ -186,9 +186,9 @@ async function searchPage(page, date, docTypes, offset) {
 }
 
 export async function list({ from, to, params, tools }) {
-  const docTypes = params?.docTypes
-  if (params?.county !== 'tarrant' || !validTypes(docTypes) || from !== to || !validDate(from))
-    throw Error('Expected one recording day and Tarrant mortgage types')
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  const docTypes = mortgageCodes
+  if (from !== to || !validDate(from)) throw Error('Expected one recording day')
   const page = browser(tools)
   const rows = []
   let total
@@ -220,7 +220,8 @@ function viewer(frame) {
  * any failure: "missing: ..." for an invalid row or a record with no public images, a message
  * containing "operator" for an access prompt or secured record, anything else is worth retrying.
  */
-export async function fetch({ input: row, tools }) {
+export async function fetch({ input: row, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
   const { docId, instrumentNumber, recordDate, docTypeCode, docTypes, offset } = row
   if (
@@ -268,10 +269,10 @@ export async function fetch({ input: row, tools }) {
       throw Error('Unexpected viewer document image')
     paths.add(url.split('?')[0])
   }
-  // Download and check every page before saving any, so a failed call leaves no partial document.
+  // Download and check up to four pages before saving any, so a failed call leaves no partial document.
   /** @type {CliReply[]} */
   const images = []
-  for (const path of doc.urls) {
+  for (const path of doc.urls.slice(0, 4)) {
     const image = await page.fetch(origin + path)
     if (image.url !== origin + path || image.status !== 200 || image.body.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')
       throw Error('Page unavailable')
