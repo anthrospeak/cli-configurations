@@ -92,4 +92,28 @@ export async function fetch({ input, tools }) {
     throw Error('Missing or ambiguous building permit');
   }
   await tools.capture.save('permit-' + number.toLowerCase(), response);
+  await captureSitus(parcelId(input), tools);
+}
+
+async function captureSitus(id, tools) {
+  const base = 'https://property.spatialest.com/co/elpaso/';
+  const home = await tools.http.get(base);
+  if (home.status !== 200) throw Error('Assessor homepage HTTP ' + home.status);
+  const token = tools.cheerio.load(home.text())('meta[name="csrf-token"]').attr('content');
+  if (!token) throw Error('Assessor session unavailable');
+  const response = await tools.http.request({
+    url: base + 'api/v1/recordcard/' + id,
+    method: 'GET',
+    headers: {
+      Referer: base,
+      Accept: 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+      'X-CSRF-TOKEN': token,
+    },
+  });
+  if (response.status !== 200) throw Error('Assessor record HTTP ' + response.status);
+  const card = response.json();
+  if (card.id !== id || card.parcel?.header?.par !== id || !card.active)
+    throw Error('Inactive or mismatched parcel');
+  await tools.capture.save('card', response);
 }

@@ -12,28 +12,46 @@ function issueDate(ms) {
   return new Date(ms - offset * 3600000).toISOString().slice(0, 10);
 }
 
-function address(p) {
-  const suffixes =
-    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv';
-  const suffix = suffixes.split(' ').find((s) => s.toUpperCase() === p.StreetType?.trim().toUpperCase());
-  const street = p.StreetName?.trim().toUpperCase();
-  const zip = p.StreetZip?.trim().match(/^(\d{5})(?:-?(\d{4}))?$/);
-  const direction = p.StreetDir?.trim().toUpperCase();
-  return {
+function situs(card) {
+  // The assessor's "adr" field can be a mailing address. Use the situs header only.
+  const header = card.parcel.header.header_address;
+  const addresses = Array.isArray(header)
+    ? header
+    : header?.trim().startsWith('[')
+      ? JSON.parse(header)
+      : [header || ''];
+  const address = {
     country_code: 'US',
     state_code: 'CO',
     county_name: 'El Paso',
-    city_name: p.StreetCity?.trim().toUpperCase() || null,
-    postal_code: zip?.[1] || null,
-    plus_four_postal_code: zip?.[2] || null,
-    street_number: p.AddressLow && p.AddressLow === p.AddressHigh ? String(p.AddressLow) : null,
-    street_name: street && !/\b(N|S|E|W|NW|NE|SW|SE)\b/.test(street) ? street : null,
-    street_pre_directional_text: /^(N|S|E|W|NW|NE|SW|SE)$/.test(direction) ? direction : null,
+    city_name: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+    street_number: null,
+    street_name: null,
+    street_pre_directional_text: null,
     street_post_directional_text: null,
-    street_suffix_type: suffix || null,
-    unit_identifier: p.AddressSuite?.trim() || null,
+    street_suffix_type: null,
+    unit_identifier: null,
     route_number: null,
   };
+  if (addresses.length !== 1) return address;
+  const parts = addresses[0].trim().toUpperCase().split(/\s+/);
+  if (!/^\d+[A-Z]?$/.test(parts[0])) return address;
+  address.street_number = parts.shift();
+  const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
+  if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
+  if (direction.test(parts[parts.length - 1])) address.street_post_directional_text = parts.pop();
+  const suffix =
+    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'
+      .split(' ')
+      .find((s) => s.toUpperCase() === parts[parts.length - 1]);
+  if (suffix && parts.length > 1) {
+    address.street_suffix_type = suffix;
+    parts.pop();
+  }
+  if (parts.length && !parts.some((s) => direction.test(s))) address.street_name = parts.join(' ');
+  return address;
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
@@ -69,7 +87,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   await writeJson('parcel', { parcel_identifier: id });
   await writeJson('source_http_request', capture.request);
-  await writeJson('normalized_address', address(p));
+  // Keep the permit as issued in the capture. Link the assessor's current
+  // parcel address, even when a historical permit used a different ZIP.
+  const card = JSON.parse(await readCapture('card'));
+  const request = input.captures.captures.find(c => c.name === 'card')?.request;
+  if (!card.active || card.id !== id || card.parcel?.header?.par !== id ||
+      request?.url !== 'https://property.spatialest.com/co/elpaso/api/v1/recordcard/' + id)
+    throw Error('Permit and assessor parcels disagree');
+  const site = situs(card);
+  if (!site.street_number || !site.street_name) throw Error('Ambiguous assessor address');
+  const field = value => String(value ?? '').trim().toUpperCase();
+  if (p.AddressLow !== p.AddressHigh || field(p.AddressLow) !== site.street_number ||
+      field(p.StreetName) !== site.street_name || field(p.StreetType) !== field(site.street_suffix_type) ||
+      field(p.StreetDir) !== field(site.street_pre_directional_text) || site.street_post_directional_text ||
+      field(p.AddressSuite) !== field(site.unit_identifier))
+    throw Error('Permit street and assessor situs disagree');
+  await writeJson('normalized_address', site);
+  await writeJson('source_http_request_card', request);
+  await writeRelationship({
+    type: 'normalized_address_has_source_http_request',
+    name: 'rel_address_source',
+    from: 'normalized_address',
+    to: 'source_http_request_card',
+  });
   await writeRelationship({
     type: 'parcel_has_property_improvement',
     name: 'rel_permit',
@@ -82,7 +122,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     from: 'property_improvement',
     to: 'normalized_address',
   });
-  for (const from of ['property_improvement', 'normalized_address', 'parcel']) {
+  for (const from of ['property_improvement', 'parcel']) {
     await writeRelationship({
       type: from + '_has_source_http_request',
       name: 'rel_source_' + from,

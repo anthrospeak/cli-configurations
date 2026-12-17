@@ -117,14 +117,9 @@ async function collateral(input, readCapture, id, recorded) {
   if (!/^\$[\d,]+\.\d{2}$/.test(principal)) throw Error('Missing original principal');
   return {
     parcel,
-    address: {
-      street_number: parts[1],
-      street_name: parts[2],
-      street_suffix_type: parts[3][0] + parts[3].slice(1).toLowerCase(),
-      city_name: address[2].trim(),
-      postal_code: address[3],
-      plus_four_postal_code: address[4] ?? null,
-    },
+    // The trustee's mailing ZIP can differ from the permit ZIP. The verified
+    // assessor situs is the common address across all parcel data groups.
+    address: situs(card),
     loan: {
       loan_amount: Number(principal.replace(/[$,]/g, '')),
       mortgage_type:
@@ -139,6 +134,48 @@ async function collateral(input, readCapture, id, recorded) {
         : null,
     },
   };
+}
+
+function situs(card) {
+  // The assessor's "adr" field can be a mailing address. Use the situs header only.
+  const header = card.parcel.header.header_address;
+  const addresses = Array.isArray(header)
+    ? header
+    : header?.trim().startsWith('[')
+      ? JSON.parse(header)
+      : [header || ''];
+  const address = {
+    country_code: 'US',
+    state_code: 'CO',
+    county_name: 'El Paso',
+    city_name: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+    street_number: null,
+    street_name: null,
+    street_pre_directional_text: null,
+    street_post_directional_text: null,
+    street_suffix_type: null,
+    unit_identifier: null,
+    route_number: null,
+  };
+  if (addresses.length !== 1) return address;
+  const parts = addresses[0].trim().toUpperCase().split(/\s+/);
+  if (!/^\d+[A-Z]?$/.test(parts[0])) return address;
+  address.street_number = parts.shift();
+  const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
+  if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
+  if (direction.test(parts[parts.length - 1])) address.street_post_directional_text = parts.pop();
+  const suffix =
+    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'
+      .split(' ')
+      .find((s) => s.toUpperCase() === parts[parts.length - 1]);
+  if (suffix && parts.length > 1) {
+    address.street_suffix_type = suffix;
+    parts.pop();
+  }
+  if (parts.length && !parts.some((s) => direction.test(s))) address.street_name = parts.join(' ');
+  return address;
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
