@@ -40,7 +40,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const location = 'normalized_address_1';
     const site = $('#tbl_worklocation td.NotBreakWord').first();
     const street = site.find('.fontbold').first().text().replace(/\s+/g, ' ').trim().toUpperCase();
-    const city = site.text().replace(/\s+/g, ' ').trim().toUpperCase().slice(street.length).replace(/\*/g, '').trim();
+    // Some permits append coordinates on lines after the postal code.
+    const city = site.text().replace(/\s+/g, ' ').trim().toUpperCase().slice(street.length)
+      .replace(/\*/g, '').replace(/LATITUDE:\s*-?\d+(?:\.\d+)?\s*LONGITUDE:\s*-?\d+(?:\.\d+)?\s*$/, '').trim();
     // The group has one address edge and multiple property-to-improvement
     // edges. Only combine records at the same verified parcel and work site.
     const siteAddress = address(street, city);

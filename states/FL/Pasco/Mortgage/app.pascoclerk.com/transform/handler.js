@@ -107,10 +107,14 @@ function purchase($) {
 function verifyPurchase(card, deed, loan) {
   const sale = purchase(card);
   const legal = card('#lblLegalDescription').text().trim().replace(/\s+/g, ' ');
-  const parcel = /^(.+?)(?: REPLAT)? PB \d+ PG \d+ BLOCK (\w+) LOT (\w+)$/i.exec(legal);
+  // An optional trailing OR reference must identify the same deed. The
+  // Clerk sometimes omits the final REPLAT from both indexed legal names.
+  const parcel = /^(.+?) PB \d+ PG \d+ BLOCK (\w+) LOT (\w+)(?: OR (\d+) PG (\d+))?$/i.exec(legal);
   const indexed = /^LT\s*(\w+) BLK\s*(\w+) (.+)$/i.exec(deed.Legal);
   if (!parcel || !indexed || indexed[1] !== parcel[3] || indexed[2] !== parcel[2] ||
-      indexed[3] !== parcel[1] || loan.Legal !== deed.Legal) throw Error('Unverified subdivision, block or lot');
+      (indexed[3] !== parcel[1] && indexed[3] + ' REPLAT' !== parcel[1]) ||
+      (parcel[4] && (Number(parcel[4]) !== sale.book || Number(parcel[5]) !== sale.page)) ||
+      loan.Legal !== deed.Legal) throw Error('Unverified subdivision, block or lot');
   if (deed.Document !== 'DEED / PROPERTY TRANSFER' || deed.Instrument !== sale.number ||
       Number(deed.Book) !== sale.book || Number(deed.Page) !== sale.page ||
       loan.Document !== 'MORTGAGE' || Number(loan.Instrument) !== Number(sale.number) + 1 ||
