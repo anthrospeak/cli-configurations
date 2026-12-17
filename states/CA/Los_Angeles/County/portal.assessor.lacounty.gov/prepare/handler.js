@@ -4,13 +4,6 @@ function identifier(row) {
   return ain;
 }
 
-// A parcel lookup uses the supplied seed set, independent of the date window.
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map(parcel_id => ({ parcel_id }));
-  if (!Array.isArray(rows)) throw Error('Supply params.rows or params.parcel_ids');
-  return rows.map(row => ({ request_identifier: identifier(row) }));
-}
-
 export async function fetch({ input, tools }) {
   const ain = identifier(input);
   const api = 'https://portal.assessor.lacounty.gov/api/';
