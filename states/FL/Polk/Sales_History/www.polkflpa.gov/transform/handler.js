@@ -17,6 +17,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.report)
+  const description = property.property_legal_description_text
+  property.subdivision = /^(.+?)\s+PB\s+\d+\b/i.exec(description)?.[1]
+  const use = /Use Code.*?\(Code:\s*(\d{2})\d{2}\)/.exec(text($('#genData')))?.[1]
+  if (+use >= 1 && +use <= 9) property.property_usage_type = 'Residential'
+  const buildings = text($('#bldngs'))
+  const years = [...buildings.matchAll(/Actual Year Built:\s*(\d{4})/gi)]
+  if (years.length === 1 && +years[0][1] > 0) property.property_structure_built_year = +years[0][1]
+  if (years.length) property.build_status = 'Improved'
+  const units = /\bUNITS\s*(\d+)\s+UNIT/i.exec(buildings)
+  if (years.length === 1 && +units?.[1] > 0) property.number_of_units = +units[1]
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
   await writeJson('file', {
@@ -35,6 +45,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The appraiser's first six digits are range, township and section, in that order.
   await writeJson('location', {
     range: id.slice(0, 2), township: id.slice(2, 4), section: id.slice(4, 6),
+    lot: /\bLOTS?\s+([A-Z0-9-]+(?:\s*&\s*[A-Z0-9-]+)?)/i.exec(description)?.[1] || null,
     block: /\bBLK\s+([A-Z0-9]+)\b/i.exec(text(legal))?.[1] || null,
   })
   await link('property_has_address', 'property', 'address')
@@ -48,9 +59,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // Only month/year appears on most reports. The lexicon requires a complete date or null.
     let transfer = date[2] ? [date[3], date[1], date[2]].join('-') : null
     const deed = input.captures.captures.find(c => c.name === 'deed')
-    if (deed) {
+    if (deed && count === 0) {
       const rows = JSON.parse(await readCapture('deed'))
-      const ref = /^(\d+)\/(\d+)$/.exec(cells[0])
+      const ref = /^(\d+)\s*\/\s*(\d+)$/.exec(cells[0])
       const recorded = String(rows[0]?.rec_date).slice(0, 10)
       if (!rows.length || !ref || rows.some(r => +r.book !== +ref[1] || +r.page !== +ref[2] ||
           r.doc_id !== rows[0].doc_id || r.doc_type !== 'DEED') ||
@@ -66,12 +77,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       ownership_transfer_date: transfer,
       purchase_price_amount: Number(cells[5].replace(/[$,]/g, '')),
     })
-    await link('property_has_sales_history', 'property', sale)
+    if (count === 1) await link('property_has_sales_history', 'property', sale)
     await link('sales_history_has_source_http_request', sale, 'source_http_request')
-    if (deed) await link('sales_history_has_source_http_request', sale, 'source_http_request_deed')
-    await link('sales_history_has_file', sale, 'file')
-    // Sales_History permits one transfer per group. The table is newest first.
-    break
+    if (deed && count === 1) await link('sales_history_has_source_http_request', sale, 'source_http_request_deed')
+    if (count === 1) await link('sales_history_has_file', sale, 'file')
   }
   if (!count) throw Error('No priced transfers in this report')
 }

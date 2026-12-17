@@ -1191,7 +1191,69 @@ function textsOf(pages) {
   }
   return texts;
 }
-var pagesToRead = 4;
+// Keep generic form extraction confined to the opening pages. Later exhibits
+// can supply a parcel ID, but also contain unrelated dates and amounts.
+function supplementalTerms(fields, pages, rows) {
+  const text = pages.map(p => p.vision || p.livetext || '').join(' ').replace(/\s+/g, ' ');
+  const opening = pages.slice(0, 2).map(p => p.vision || p.livetext || '').join(' ').replace(/\s+/g, ' ');
+  const grantors = rows.filter(r => r.party_code === 'D' && r.party_name);
+  // Count named individuals only when both index entries occur in the
+  // borrower definition. A trust and its trustee are not two borrowers.
+  const parties = /(?:["“]Borrower["”']\s*is|by the Mortgagor,)\s*(.{1,230}?)(?:the party or parties|Borrower is|\(hereinafter|\(referred|\(whether|\(individually|\(jointly|property is|\(B\))/i.exec(opening)?.[1];
+  if (parties && grantors.length === 2 && !/trust|LLC|Inc\b/i.test(parties)) {
+    const words = parties.toUpperCase().split(/[^A-Z]+/);
+    if (grantors.every(r => r.party_name.toUpperCase().split(/[^A-Z]+/).filter(Boolean).every(w => words.includes(w)))) {
+      fields.borrower_names = grantors.map(r => r.party_name);
+    }
+  }
+  const mortgagee = /,\s+and\s+([^,]{2,70},?\s+LLC),\s+as trustee of the ([^,]{2,80} Trust),[^;]{0,150}?as the Mortgagee\b/i.exec(opening);
+  if (mortgagee && rows.some(r => r.party_code === 'R' && r.party_name?.toUpperCase() === mortgagee[2].toUpperCase())) {
+    fields.lender_name ??= mortgagee[1] + ', as Trustee of the ' + mortgagee[2];
+    fields.trustee_name ??= mortgagee[1];
+  }
+  if (!fields.note_date && /promissory note dated of even date herewith/i.test(opening)) {
+    const when = /THIS MORTGAGE.{0,120}?is made on (\d{1,2})[-/](\d{1,2})[-/](\d{4})\b/i.exec(opening);
+    if (when && MONTHS[+when[1] - 1]) fields.note_date = parseDate(MONTHS[+when[1] - 1] + ' ' + when[2] + ', ' + when[3]);
+  }
+  // Use the stated maximum on revolving lines. No balance or draw is implied.
+  const words = /shall not exceed ([a-z -]+? and (?:00|no)\s*\/\s*100).{0,60}?Maximum Principal Balance/i.exec(opening);
+  if (words && !fields.loan_amount) fields.loan_amount = amountInWords(words[1] + ' Dollars');
+  const years = /Maturity Date,? or Final Payment Date,? (\d{2}) years from the date of this Mortgage/i.exec(opening);
+  if (years && +years[1] <= 50) fields.term_months ??= +years[1] * 12;
+  if (/this Mortgage as a first lien on the Property/i.test(text)) fields.lien_priority ??= 'FirstLien';
+  if (/Borrower must occupy, establish, and use the Property as Borrower['’]s principal residence/i.test(text)) {
+    fields.occupancy ??= 'PrimaryResidence';
+  }
+  const ids = new Set();
+  for (const page of pages) {
+    for (const source of [page.vision, page.livetext]) {
+      for (const match of (source || '').matchAll(/\b(?:Tax|Parcel)\s+ID(?:\s+No\.?)?\s*[:#]?\s*(\d{6}-?\d{6}-?\d{6})\b/gi)) {
+        ids.add(match[1].replace(/-/g, ''));
+      }
+    }
+  }
+  if (ids.size === 1 && !fields.parcel_id) fields.parcel_id = [...ids][0];
+}
+
+// On the clerk's scanned letter forms, underlined entries can disappear
+// in full-page OCR. Re-read the lower page at a different crop boundary.
+// Only modify a disposable copy of explicit page boxes, keeping offsets
+// unchanged. The embedded PDF and the original OCR remain untouched.
+function readLowerPages(bytes, ocr) {
+  const copy = new Uint8Array(bytes);
+  let count = 0;
+  for (let i = 0; i < copy.length && count < 2; i++) {
+    if (copy[i] !== 47 || copy[i + 1] !== 84) continue;
+    const header = String.fromCharCode(...copy.subarray(i, i + 80));
+    const box = /^(\/Type\s*\/Page\s*\/MediaBox\s*\[0 0 612 )(\d{3}(?:\.\d+)?)\]/.exec(header);
+    if (!box || +box[2] < 750 || +box[2] > 850) continue;
+    const height = '550'.padEnd(box[2].length);
+    for (let j = 0; j < height.length; j++) copy[i + box[1].length + j] = height.charCodeAt(j);
+    count++;
+  }
+  return count ? ocr(copy, { engines: true, pages: count }) : [];
+}
+
 function record(pages, recordDate) {
   const cover = pages.length > 1 && isCoverSheet(pages[0].vision ?? pages[0].livetext ?? '');
   const start = cover ? 1 : 0;
@@ -1225,12 +1287,32 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
     !/^\d{4}-\d{2}-\d{2}$/.test(recordDate)
   )
     throw Error('Expected a single Polk mortgage');
-  const pages = ocr(readCaptureBytes('document'), { engines: true, pages: pagesToRead });
+  const bytes = readCaptureBytes('document');
+  const pages = ocr(bytes, { engines: true, pages: 40 });
   const texts = pages.map((p) => (p.tesseract ? { vision: p.tesseract } : p));
-  const { fields } = record(texts, recordDate);
+  const { fields } = record(texts.slice(0, 4), recordDate);
+  supplementalTerms(fields, texts, rows);
+  const missingLimit = !fields.loan_amount && /credit\s+limit\s+is/i.test(texts[0]?.vision || '');
+  const missingTerm = !fields.term_months && /Final\s+Payment\s+Date/i.test(texts[1]?.vision || '');
+  if (missingLimit || missingTerm) {
+    const retry = readLowerPages(bytes, ocr);
+    for (const page of retry) {
+      for (const text of [page.vision, page.livetext]) {
+        const flat = (text || '').replace(/\s+/g, ' ');
+        if (missingLimit && !fields.loan_amount) {
+          const amount = new RegExp(String.raw`credit limit is\s*\$\s*` + MONEY, 'i').exec(flat);
+          if (amount) fields.loan_amount = fields.note_amount = amountOf(amount[1], amount[2]);
+        }
+        if (missingTerm) {
+          const years = /Final Payment Date,? (\d{2}) years from the date of this Mortgage/i.exec(flat);
+          if (years && +years[1] <= 50) fields.term_months ??= +years[1] * 12;
+        }
+      }
+    }
+  }
   // Some mortgages print a separate collateral address after the legal description.
   if (!fields.property_address) {
-    for (const page of texts) {
+    for (const page of texts.slice(0, 4)) {
       for (const text of [page.vision, page.livetext]) {
         const match =
           /(?:which has the street address of|commonly known and having an address of:|Polk\s+County,\s+Florida\.\s+a\/k\/a:)\s+(\d+[^,\n]+,\s*[^,\n]+,\s*FL\s*\d{5}(?:-\d{4})?)/i.exec(
@@ -1250,6 +1332,13 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   }
   const loan = toLoan({ ...fields, instrumentNumber, recordDate }, '12105');
   await writeJson('loan', loan);
+  const deed = { deed_type: 'Mortgage', instrument_number: instrumentNumber };
+  for (const field of ['book', 'page']) {
+    const value = String(doc[field] ?? '').trim();
+    if (value && rows.every(row => row[field] === doc[field])) deed[field] = value;
+  }
+  await writeJson('deed', deed);
+  await writeRelationship({ type: 'loan_has_deed', name: 'rel_loan_deed', from: 'loan', to: 'deed' });
   // The parcel roll uses ZIP5. Keep the full collateral address on the loan.
   await writeJson('normalized_address', { ...site, plus_four_postal_code: null });
   await writeRelationship({
@@ -1284,5 +1373,8 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
       to: input.capture_documents[capture.name],
     });
   }
+  await writeRelationship({
+    type: 'deed_has_source_http_request', name: 'rel_deed_index', from: 'deed', to: 'source_http_request_mortgage',
+  });
 }
 export { config, handler };

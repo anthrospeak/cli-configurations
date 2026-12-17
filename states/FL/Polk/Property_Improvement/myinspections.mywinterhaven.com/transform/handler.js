@@ -23,6 +23,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     completion_date: date ? [date[3], date[1], date[2]].join('-') : null,
     contractor_type: null,
   }
+  const work = value('Description')
+  if (/\bre[ -]?roof\b|\breplac(?:e|ement)\b/i.test(work)) permit.improvement_action = 'Replacement'
+  else if (/\brepair\b/i.test(work)) permit.improvement_action = 'Repair'
+  // PermitAmount is "Total Charges". Estimated Improvement Value is separate.
   const fee = value('PermitAmount')
   if (/^\$[\d,]+\.\d\d$/.test(fee)) permit.fee = Number(fee.replace(/[$,]/g, ''))
   const lines = $('[id$="lblAddressValue"]').html()?.split(/<br\s*\/?>/i) || []

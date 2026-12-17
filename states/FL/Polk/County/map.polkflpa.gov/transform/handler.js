@@ -12,19 +12,45 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.parcel)
-  await writeJson('property', {
+  const use = /^(\d{4})\b/.exec(row.DOR_USECD?.trim())?.[1]
+  const property = {
     property_type: 'LandParcel',
     parcel_identifier: id,
     property_legal_description_text: legal,
-  })
+    subdivision: /^(.+?)\s+PB\s+\d+\b/i.exec(legal)?.[1],
+  }
+  if (/^01/.test(use)) {
+    property.property_usage_type = 'Residential'
+    property.build_status = 'Improved'
+  }
+  await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
   await writeJson('address', address(site[1], site[2] + ' FL ' + site[3]))
   await writeJson('location', {
     range: id.slice(0, 2), township: id.slice(2, 4), section: id.slice(4, 6),
+    lot: /\bLOT\s+([A-Z0-9-]+)\b/i.exec(legal)?.[1] || null,
     block: /\bBLK\s+([A-Z0-9]+)\b/i.exec(legal)?.[1] || null,
   })
   await link('property_has_address', 'property', 'address')
   await link('property_has_location', 'property', 'location')
+  if (/\b(?:lakefront|waterfront)\b/i.test(row.DOR_USECD)) {
+    await writeJson('lot', {
+      lot_type: null,
+      lot_length_feet: null,
+      lot_width_feet: null,
+      lot_area_sqft: null,
+      landscaping_features: null,
+      view: 'Waterfront',
+      fencing_type: null,
+      fence_height: null,
+      fence_length: null,
+      driveway_material: null,
+      driveway_condition: null,
+      lot_condition_issues: null,
+    })
+    await link('property_has_lot', 'property', 'lot')
+    await link('lot_has_source_http_request', 'lot', 'source_http_request')
+  }
   await writeJson('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   await link('parcel_has_source_http_request', 'parcel', 'source_http_request')

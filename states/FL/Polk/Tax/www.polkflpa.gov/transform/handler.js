@@ -17,6 +17,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.report)
+  const description = property.property_legal_description_text
+  property.subdivision = /^(.+?)\s+PB\s+\d+\b/i.exec(description)?.[1]
+  const use = /Use Code.*?\(Code:\s*(\d{2})\d{2}\)/.exec(text($('#genData')))?.[1]
+  if (+use >= 1 && +use <= 9) property.property_usage_type = 'Residential'
+  const buildings = text($('#bldngs'))
+  const years = [...buildings.matchAll(/Actual Year Built:\s*(\d{4})/gi)]
+  if (years.length === 1 && +years[0][1] > 0) property.property_structure_built_year = +years[0][1]
+  if (years.length) property.build_status = 'Improved'
+  const units = /\bUNITS\s*(\d+)\s+UNIT/i.exec(buildings)
+  if (years.length === 1 && +units?.[1] > 0) property.number_of_units = +units[1]
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
   await writeJson('file', {
@@ -35,6 +45,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The appraiser's first six digits are range, township and section, in that order.
   await writeJson('location', {
     range: id.slice(0, 2), township: id.slice(2, 4), section: id.slice(4, 6),
+    lot: /\bLOTS?\s+([A-Z0-9-]+(?:\s*&\s*[A-Z0-9-]+)?)/i.exec(description)?.[1] || null,
     block: /\bBLK\s+([A-Z0-9]+)\b/i.exec(text(legal))?.[1] || null,
   })
   await link('property_has_address', 'property', 'address')
@@ -50,7 +61,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (/^\$?[\d,]+(?:\.\d+)?$/.test(raw)) return Number(raw.replace(/[$,]/g, ''))
     return undefined
   }
+  const district = rows('#valueDistrict')
+  const column = district[0]?.findIndex(v => /^Taxable Value$/i.test(v))
+  const districtValue = pattern => {
+    if (!(column > 0)) return undefined
+    const amounts = district.filter(r => pattern.test(r[0])).map(r => amount([r], r[0].toUpperCase(), column))
+    if (new Set(amounts).size === 1) return amounts[0]
+  }
   const tax = {
+    school_taxable_value_amount: districtValue(/SCHOOL BOARD/i),
+    city_taxable_value_amount: districtValue(/^CITY OF /i),
+    agricultural_valuation_amount: amount(values, 'AG CLASSIFIED LAND VALUE', 1),
     tax_year: +year,
     property_assessed_value_amount: amount(values, 'ASSESSED VALUE', 1),
     property_market_value_amount: amount(values, 'JUST MARKET VALUE', 1),
@@ -66,10 +87,36 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     tax.yearly_tax_amount = amount(taxes, 'TOTAL TAXES', final)
     tax.millage_rate = amount(taxes, 'MILLAGE RATE', final)
   }
-  await writeJson('tax', tax)
-  await link('property_has_tax', 'property', 'tax')
-  await link('tax_has_file', 'tax', 'file')
-  await link('tax_has_source_http_request', 'tax', 'source_http_request')
+  const prior = rows('#priorValues')
+  const assessments = [tax]
+  for (const [i, label] of (prior[0] || []).entries()) {
+    if (!/^\d{4}$/.test(label) || +label >= +year) continue
+    const assessed = amount(prior, 'ASSESSED VALUE', i)
+    if (assessed == null) continue
+    const history = {
+      tax_year: +label,
+      property_assessed_value_amount: assessed,
+      property_market_value_amount: amount(prior, 'JUST MARKET VALUE', i),
+      property_land_amount: amount(prior, 'LAND VALUE', i),
+      property_building_amount: amount(prior, 'BUILDING VALUE', i) ?? null,
+      property_exemption_amount: amount(prior, 'EXEMPTION VALUE (COUNTY)', i),
+      county_taxable_value_amount: amount(prior, 'TAXABLE VALUE (COUNTY)', i),
+      monthly_tax_amount: null, period_start_date: null, period_end_date: null,
+    }
+    const col = taxes[0]?.findIndex(v => v === label + ' Final' || v === 'Last Year (' + label + ')')
+    if (col > 0) {
+      history.yearly_tax_amount = amount(taxes, 'TOTAL TAXES', col)
+      history.millage_rate = amount(taxes, 'MILLAGE RATE', col)
+    }
+    assessments.push(history)
+  }
+  for (const assessment of assessments) {
+    const name = assessment === tax ? 'tax' : 'tax_' + assessment.tax_year
+    await writeJson(name, assessment)
+    await link('property_has_tax', 'property', name)
+    await link('tax_has_file', name, 'file')
+    await link('tax_has_source_http_request', name, 'source_http_request')
+  }
 }
 function address(line, cityZip) {
   const city = /^(.+?)[ ,]+FL[ ,]+(\d{5})(?:-(\d{4}))?$/.exec(cityZip.toUpperCase())
