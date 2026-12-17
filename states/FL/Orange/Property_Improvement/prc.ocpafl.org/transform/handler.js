@@ -49,20 +49,62 @@ function address(line, city, zip = null, plus = null) {
   };
 }
 
-// OCPA's Extra Features table is an assessor inventory. Select one
-// supported, dated physical improvement in source order, never a permit.
-function feature($) {
-  const rows = $('#XFobGrid tr.DataRow, #XFobGrid tr.alt');
-  for (const row of rows.toArray()) {
+// Extra features are a physical inventory, not permits. January 1 is a nominal date.
+function features($) {
+  const found = [];
+  for (const row of $('#XFobGrid tr.DataRow, #XFobGrid tr.alt').toArray()) {
     const cells = $(row).find('td');
     const label = cells.eq(0).text().trim();
-    if (!/^\d{2}\/\d{2}\/(?:18|19|20)\d{2}$/.test(cells.eq(1).text().trim())) continue;
-    if (/^\d+ - Pool (?:Commercial|Residential)\b/i.test(label)) return 'PoolSpaInstallation';
-    if (/^\d+ - Boat Dock\b/i.test(label)) return 'DockAndShore';
+    const date = cells
+      .eq(1)
+      .text()
+      .trim()
+      .match(/^\d{2}\/\d{2}\/((?:18|19|20)\d{2})$/);
+    if (!date) continue;
+    let type;
+    if (/^\d+ - Pool (?:Commercial|Residential)\b/i.test(label)) type = 'PoolSpaInstallation';
+    if (/^\d+ - Boat Dock\b/i.test(label)) type = 'DockAndShore';
+    if (/^\d+ - Paved Concrete\b/i.test(label)) type = 'SiteDevelopment';
+    if (type) found.push({ type, year: Number(date[1]) });
   }
-  throw Error('No supported dated pool or dock improvement on the OCPA card');
+  return found;
 }
-
+function layout(type, index, exterior, finished, details) {
+  return {
+    flooring_material_type: null,
+    size_square_feet: null,
+    has_windows: null,
+    window_design_type: null,
+    window_material_type: null,
+    window_treatment_type: null,
+    furnished: null,
+    paint_condition: null,
+    flooring_wear: null,
+    clutter_level: null,
+    visible_damage: null,
+    countertop_material: null,
+    cabinet_style: null,
+    fixture_finish_quality: null,
+    design_style: null,
+    natural_light_quality: null,
+    decor_elements: null,
+    pool_type: null,
+    pool_equipment: null,
+    spa_type: null,
+    safety_features: null,
+    view_type: null,
+    lighting_features: null,
+    condition_issues: null,
+    pool_condition: null,
+    pool_surface_type: null,
+    pool_water_quality: null,
+    space_type: type,
+    space_type_index: String(index),
+    is_exterior: exterior,
+    is_finished: finished,
+    ...details,
+  };
+}
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const document = input.capture_documents?.['property-card'];
   const source = input.captures.captures.find((c) => c.name === 'property-card')?.request;
@@ -96,21 +138,91 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!city) throw Error('OCPA does not provide a complete physical address');
   const situs = address(lines[0], city[1], city[2], city[3]);
 
+  const use = $('#PropertyUse').text().trim();
+  if (!use) throw Error('Missing OCPA property use');
+  const legal = $('#PropertyDescription').text().trim().replace(/\s+/g, ' ') || null;
+  const property = {
+    parcel_identifier: id,
+    property_legal_description_text: legal,
+    property_type: /vacant|agricultural land|^00\d\d/i.test(use)
+      ? 'LandParcel'
+      : /\bcondo/i.test(use)
+        ? 'Unit'
+        : /mobile home|manufactured home/i.test(use)
+          ? 'ManufacturedHome'
+          : $('td.HeaderColumn').length
+            ? 'Building'
+            : 'LandParcel',
+    zoning: $('#LandGrid tr.DataRow td').eq(1).text().trim() || null,
+  };
+  if (/residential|single fam|multi.fam|townhouse|duplex|apartment/i.test(use))
+    property.property_usage_type = 'Residential';
+  if (/commercial/i.test(use)) property.property_usage_type = 'Commercial';
+  if (/industrial/i.test(use)) property.property_usage_type = 'Industrial';
+
+  if (/\bhotel\b/i.test(use)) property.property_usage_type = 'Hotel';
+  if (/\bgolf course\b/i.test(use)) property.property_usage_type = 'GolfCourse';
+  const plat = legal?.match(/^(.+?)\s+\d+\/\d+\s+(?:LOT|PARCEL)\s+[A-Z0-9-]+$/i);
+  if (plat) property.subdivision = plat[1];
+  const years = $('td.HeaderColumn')
+    .filter((_, el) => $(el).text().trim() === 'Actual Year Built')
+    .toArray()
+    .map((el) => $(el).next().text().trim());
+  if (years.length && years.every((y) => y === years[0] && /^[1-2]\d{3}$/.test(y)))
+    property.property_structure_built_year = Number(years[0]);
+  if (years.some((y) => /^[1-2]\d{3}$/.test(y))) property.build_status = 'Improved';
+  // Only count units on the matching rental/hotel row. Other rows can be tower sites or land areas.
+  if (/multi.fam|\bhotel\b/i.test(use)) {
+    const unitRows = $('#LandGrid tr.DataRow, #LandGrid tr.alt')
+      .toArray()
+      .map((row) => $(row).find('td'))
+      .filter((c) => c.eq(0).text().trim() === use);
+    const units =
+      unitRows.length === 1 &&
+      unitRows[0]
+        .eq(2)
+        .text()
+        .trim()
+        .match(/^([\d,]+) Units$/i);
+    if (units && Number(units[1].replace(/,/g, '')) > 0) {
+      property.number_of_units = Number(units[1].replace(/,/g, ''));
+      if (/multi.fam/i.test(use) && property.number_of_units > 10)
+        property.structure_form = 'MultiFamilyMoreThan10';
+    }
+  }
+
+  const items = features($);
+  // Keep the first dated pool/dock as the primary improvement selected during prepare.
+  const primary = items.findIndex((item) => item.type !== 'SiteDevelopment');
+  if (primary < 0) throw Error('No supported dated pool or dock improvement on the OCPA card');
+  const link = (type, from, to, suffix = '') =>
+    writeRelationship({ type, name: type + suffix, from, to });
   await writeJson('parcel', { parcel_identifier: id });
+  await writeJson('property', property);
+  await link('property_has_source_http_request', 'property', 'source_http_request');
   await writeJson('normalized_address', situs);
-  await writeJson('property_improvement', {
-    improvement_type: feature($),
-    improvement_status: 'Completed',
-    // Date Built can be a nominal January 1. It is not a final inspection date.
-    completion_date: null,
-    contractor_type: null,
-  });
-  const link = (type, from, to) => writeRelationship({ type, name: type, from, to });
-  await link(
-    'property_improvement_has_source_http_request',
-    'property_improvement',
-    'source_http_request',
-  );
-  await link('parcel_has_property_improvement', 'parcel', 'property_improvement');
-  await link('property_improvement_has_address', 'property_improvement', 'normalized_address');
+  let pools = 0;
+  for (const [index, item] of items.entries()) {
+    const suffix = index === primary ? '' : '_' + (index + 1);
+    const name = 'property_improvement' + suffix;
+    await writeJson(name, {
+      improvement_type: item.type,
+      improvement_status: 'Completed',
+      completion_date: null,
+      contractor_type: null,
+    });
+    await link('property_has_property_improvement', 'property', name, suffix);
+    await link('property_improvement_has_source_http_request', name, 'source_http_request', suffix);
+    if (index === primary) {
+      await link('parcel_has_property_improvement', 'parcel', name);
+      await link('property_improvement_has_address', name, 'normalized_address');
+    }
+    if (item.type === 'PoolSpaInstallation') {
+      pools++;
+      const room = 'layout_' + pools;
+      await writeJson(room, layout('Pool Area', pools, true, true, { built_year: item.year }));
+      await link('layout_has_source_http_request', room, 'source_http_request', '_' + pools);
+      if (pools === 1) await link('property_improvement_has_layout', name, room);
+    }
+  }
 }
