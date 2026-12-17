@@ -1250,7 +1250,8 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   }
   const loan = toLoan({ ...fields, instrumentNumber, recordDate }, '12105');
   await writeJson('loan', loan);
-  await writeJson('normalized_address', site);
+  // The parcel roll uses ZIP5. Keep the full collateral address on the loan.
+  await writeJson('normalized_address', { ...site, plus_four_postal_code: null });
   await writeRelationship({
     type: 'loan_has_address',
     name: 'rel_loan_address',
