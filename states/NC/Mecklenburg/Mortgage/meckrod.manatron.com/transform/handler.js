@@ -195,6 +195,7 @@ export function splitNames(raw, onePerLine = false) {
         p.length > 2 &&
         p.includes(' ') && // one word is a city or a stray word, not a person or company
         !['A', 'AN', 'THE'].includes(p) &&
+        !/\bLIABILITY\b|^AN? [A-Z]+ (?:LIMIT|CORP|COMP|PARTN)/.test(p) &&
         !/RESID|ADDRESS|AGREEMENT|INSTRUMENT|SUBMITTER/.test(p) && // boilerplate, not a name
         // A number belongs to an address, except in a company's name ("SAMPLE 22D LLC",
         // "4 OAKS HOLDINGS INC"): one ending in its company form, with no ZIP or street word.
@@ -1999,7 +2000,7 @@ const capitalize = (w) =>
 const PERSON_NAME = /^[A-Z][a-z]*(?:[ \-',.][A-Za-z][a-z]*)*$/
 
 // A borrower name as printed -> a person's name parts, or null when it is not clearly one.
-export function personName(name) {
+export function personName(name, grantors = []) {
   const words = name
     .replace(ROLE, ' ')
     .replace(/[^A-Za-z\-' ]/g, ' ')
@@ -2012,15 +2013,108 @@ export function personName(name) {
   const suffix = last && SUFFIXES[last] ? SUFFIXES[last] : null
   if (suffix) words.pop()
   if (words.length < 2) return null
+  // The clerk writes the last name first: "SAMPLE TEST JOHN ALAN" tells that John Alan Sample Test
+  // has two last names. Without the same name in the clerk's record, the last word is the last name.
+  const upper = words.map((w) => w.toUpperCase())
+  const listed = grantors.map((g) =>
+    g
+      .toUpperCase()
+      .replace(/[^A-Z' -]/g, ' ')
+      .trim()
+      .replace(/\s+/g, ' '),
+  )
+  const split = upper.findIndex(
+    (_, k) => k > 0 && listed.includes([...upper.slice(k), ...upper.slice(0, k)].join(' ')),
+  )
+  const from = split > 0 ? split : words.length - 1
   const first = capitalize(words[0])
-  const lastName = capitalize(words.at(-1))
-  const middle = words.length > 2 ? capitalize(words.slice(1, -1).join(' ')) : null
+  const lastName = capitalize(words.slice(from).join(' '))
+  const middle = from > 1 ? capitalize(words.slice(1, from).join(' ')) : null
   if (!PERSON_NAME.test(first) || !PERSON_NAME.test(lastName)) return null
   if (middle && !/^[A-Z][a-zA-Z\s\-',.]*$/.test(middle)) return null
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
 export const config = { timeoutMs: 300000 }
+
+// A lender or trustee that is a company, not a person.
+const COMPANY =
+  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
+const MERS = /^MERS\b|MORTGAGE ELECTRONIC REG/i
+
+// "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
+function companyKey(name) {
+  if (MERS.test(name)) return 'MERS'
+  return name
+    .toUpperCase()
+    .replace(/&/g, ' AND ')
+    .replace(/\b([A-Z])\.(?=[A-Z]\b|\s|$)/g, '$1')
+    .replace(/[^A-Z0-9 ]/g, ' ')
+    .replace(/\bCO\b/g, 'COMPANY')
+    .replace(/\s+/g, '')
+}
+
+// A parcel needs a printed label and agreement across the available OCR readings.
+function printedParcel(texts) {
+  const ids = new Map()
+  let complete = true
+  for (const text of texts) {
+    let found = false
+    const lines = text.split('\n')
+    for (const [i, line] of lines.entries()) {
+      if (!PARCEL_LABELS.some((label) => label.test(line))) continue
+      const next = lines[i + 1] ?? ''
+      const id = parcelId(line + '\n' + next)
+      if (!id) continue
+      const printed = parcelId(line) ? line : next
+      if (/\d\s*(?:,|;|&|and|\/)\s*\d[.\d-]{3,}/i.test(printed))
+        throw Error('Conflicting Mecklenburg parcels')
+      found = true
+      ids.set(id.replace(/[-.]/g, ''), id)
+    }
+    if (!found) complete = false
+  }
+  if (ids.size > 1) throw Error('Conflicting Mecklenburg parcels')
+  return complete && ids.size === 1 ? [...ids.values()][0] : null
+}
+
+const engineTexts = (pages) =>
+  ['vision', 'livetext', 'tesseract']
+    .filter((engine) => pages.every((page) => typeof page[engine] === 'string'))
+    .map((engine) => pages.map((page) => page[engine]).join('\n'))
+
+// 'Example Trustee Services, LLC, 1 Test St, City, VA 20000 (herein "Trustee")': the address stands
+// between the name and its role.
+function printedTrustee(pages) {
+  for (const text of engineTexts(pages.slice(0, 2))) {
+    const m =
+      /\(herein\s*["“]Borrower["”]\),\s*([A-Z][^()\d]{4,80}?),\s+\d[^()]{8,120}\(\s*herein\s*["“]Trustee/.exec(
+        text.replace(/\s+/g, ' '),
+      )
+    if (m) return m[1].trim()
+  }
+  return null
+}
+
+// Only attached rider language visible in the allowed OCR window can supplement the form.
+function applyRiders(fields, pages) {
+  const riders = pages
+    .slice(3)
+    .map((page) => page.vision || page.tesseract || page.livetext || '')
+    .join(' ')
+    .replace(/\s+/g, ' ')
+  if (/\bthis (?:fixed\s*\/\s*)?adjustable rate rider is made\b/i.test(riders))
+    fields.interest_rate_type = 'Adjustable'
+  if (/\bthis (?:planned unit development|PUD) rider is made\b/i.test(riders))
+    fields.pud_rider = true
+  if (/\bthis condominium rider is made\b/i.test(riders)) fields.condominium_rider = true
+  if (/\bthis second home rider is made\b/i.test(riders)) fields.occupancy = 'SecondHome'
+  else if (
+    /\bthis (?:1-4 family|investment property) rider is made\b/i.test(riders) &&
+    /occupancy.{0,80}deleted/i.test(riders)
+  )
+    fields.occupancy = 'Investment'
+}
 
 async function writeLoans(helpers, fips, loans) {
   const { input, readCaptureBytes, ocr, writeJson, writeRelationship } = helpers
@@ -2030,21 +2124,13 @@ async function writeLoans(helpers, fips, loans) {
     const bytes = readCaptureBytes(loan.document)
     if (bytes.subarray(0, 5).toString() !== '%PDF-') throw Error('Expected a Mecklenburg PDF')
     const pages = ocr(bytes, { engines: true, pages: 4 })
+    if (!pages.length || pages.length > 4) throw Error('Expected OCR of pages 1–4 only')
     verifyInstrument(pages, loan)
     const { fields, addresses } = record(pages, loan.recordDate)
-    // Never join different parcels. A tax number on a deed alone does not establish a county parcel record.
-    const ids = new Set()
-    for (const text of Object.values(textsOf(pages))) {
-      const lines = text.split('\n')
-      for (const [i, line] of lines.entries()) {
-        if (!PARCEL_LABELS.some((label) => label.test(line))) continue
-        const id = parcelId(line + '\n' + (lines[i + 1] ?? ''))
-        if (id) ids.add(id.replace(/[-.]/g, ''))
-        if (id && /\d\s*(?:,|;|&|and|\/)\s*\d[.\d-]{3,}/i.test(line))
-          throw Error('Conflicting Mecklenburg parcels')
-      }
-    }
-    if (ids.size > 1) throw Error('Conflicting Mecklenburg parcels')
+    const readings = Object.values(textsOf(pages))
+    const parcel = printedParcel(readings)
+    fields.trustee_name ??= printedTrustee(pages)
+    applyRiders(fields, pages)
     if (!addresses.length) throw Error('No recorded collateral address')
     const results = addresses.map(({ line }) => normalizeAddress(line, loan.state, loan.county))
     const address = results[0].address
@@ -2065,8 +2151,16 @@ async function writeLoans(helpers, fips, loans) {
         if (m[1].toUpperCase() !== address.unit_identifier) throw Error('Condominium unit mismatch')
       }
     }
-    if (!fields.loan_amount && !fields.lender_name && !fields.borrower_names?.length)
-      throw Error('No readable loan principal or parties')
+    if (
+      !Number.isFinite(fields.loan_amount) ||
+      fields.loan_amount <= 0 ||
+      readings.some((text) =>
+        /\b(?:line of credit|credit line|revolving credit|maximum principal|credit limit)\b/i.test(
+          text.replace(/\s+/g, ' '),
+        ),
+      )
+    )
+      throw Error('No readable loan principal or conflicting credit limit')
     const rec = { ...loan, ...fields, property_address: addresses[0].written }
     const entity = toLoan(rec, fips)
     const errors = validateLoan(entity)
@@ -2103,40 +2197,65 @@ async function writeLoans(helpers, fips, loans) {
         })
     }
     await linkSource('normalized_address', addressName, 'pdf')
+    const deed = 'deed_' + k
+    await writeJson(deed, {
+      deed_type: loan.docType === 'MORTGAGE' ? 'Mortgage' : 'Deed of Trust',
+      instrument_number: loan.instrumentNumber,
+      ...(loan.book && loan.page ? { book: loan.book, page: loan.page } : {}),
+    })
+    const link = (type, from, to) =>
+      writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+    await link('loan_has_deed', loanName, deed)
+    await linkSource('deed', deed, 'index')
+    if (parcel) {
+      const key = 'parcel_' + k
+      await writeJson(key, { parcel_identifier: parcel })
+      await link('parcel_has_loan', key, loanName)
+      await linkSource('parcel', key, 'pdf')
+    }
+    const companies = new Map()
+    async function company(name) {
+      const key = companyKey(name)
+      if (!key || companies.has(key)) return
+      const entity = 'company_' + k + '_' + (companies.size + 1)
+      companies.set(key, entity)
+      await writeJson(entity, { name: name.trim(), sunbiz_document_number: null })
+      await link('company_has_loan', entity, loanName)
+      await linkSource('company', entity, 'pdf')
+      if ([...loan.grantors, ...loan.grantees].some((p) => companyKey(p) === key))
+        await linkSource('company', entity, 'index')
+    }
+    const words = (name) =>
+      name
+        .toUpperCase()
+        .split(/[^A-Z0-9'-]+/)
+        .filter(Boolean)
+        .sort()
+        .join(' ')
     let b = 0
-    for (const printed of rec.borrower_names ?? []) {
-      b++
-      const raw = printed
+    for (const raw of rec.borrower_names ?? []) {
       if (ORG.test(raw)) {
-        const name = `company_${k}_${b}`
-        await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
-        await writeRelationship({
-          type: 'company_has_loan',
-          name: `company_has_loan_${k}_${b}`,
-          from: name,
-          to: loanName,
-        })
-        await linkSource('company', name, 'pdf')
+        await company(raw)
         continue
       }
-      const person = personName(raw)
+      const person = personName(raw, loan.grantors)
       if (!person) continue
-      const name = `person_${k}_${b}`
-      await writeJson(name, {
+      const entity = 'person_' + k + '_' + ++b
+      await writeJson(entity, {
         ...person,
         prefix_name: null,
         birth_date: null,
         us_citizenship_status: null,
         veteran_status: null,
       })
-      await writeRelationship({
-        type: 'person_has_loan',
-        name: `person_has_loan_${k}_${b}`,
-        from: name,
-        to: loanName,
-      })
-      await linkSource('person', name, 'pdf')
+      await link('person_has_loan', entity, loanName)
+      await linkSource('person', entity, 'pdf')
+      if (loan.grantors.some((g) => words(g) === words(raw)))
+        await linkSource('person', entity, 'index')
     }
+    // Index parties corroborate printed names. A grantee alone cannot establish the lender.
+    for (const name of [rec.lender_name, rec.trustee_name])
+      if (name && COMPANY.test(name)) await company(name)
   }
 }
 
@@ -2184,7 +2303,17 @@ export function readRecord(text, globalId) {
     types.get(value(10)) !== docType
   )
     throw Error('Invalid Mecklenburg mortgage index entry')
-  return { instrumentNumber, book, page, recordDate, docType }
+  // A (+) indicates other names not displayed in this row.
+  const party = (i) => [value(i).replace(/\s*\(\+\)$/, '')].filter(Boolean)
+  return {
+    instrumentNumber,
+    book,
+    page,
+    recordDate,
+    docType,
+    grantors: party(13),
+    grantees: party(16),
+  }
 }
 
 // Only first-page recording marks identify this copy. References to another deed

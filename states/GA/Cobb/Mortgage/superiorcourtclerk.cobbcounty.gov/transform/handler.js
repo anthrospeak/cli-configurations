@@ -73,7 +73,7 @@ const VESTING = [
   String.raw`JOINT TENANTS\b.*`,
   String.raw`(AS )?TENANTS BY (THE|ENTIRET)\b.*`,
   String.raw`\bALSO KNOWN AS\b.*?(?=\bAND\b|$)`,
-  String.raw`\bA ?K ?A\b.*?(?=\bAND\b|$)`,
+  String.raw`\bA\s?K\s?A\b.*?(?=\bAND\b|$)`,
   String.raw`\bAS TRUSTEES? OF\b.*`,
   String.raw`\b(BOTH|ALL) (UN)?MARRIED\b`,
   String.raw`\bAN? (UN)?MARRIED (MAN|WOMAN|PERSON|COUPLE)\b`,
@@ -108,6 +108,7 @@ export function splitNames(raw, onePerLine = false) {
         p.length > 2 &&
         p.includes(' ') && // one word is a city or a stray word, not a person or company
         !['A', 'AN', 'THE'].includes(p) &&
+        !/\bLIABILITY\b|^AN? [A-Z]+ (?:LIMIT|CORP|COMP|PARTN)/.test(p) && // a company's form, not a name
         !/RESID|ADDRESS|AGREEMENT|INSTRUMENT|SUBMITTER/.test(p) && // boilerplate, not a name
         // A number belongs to an address, except in a company's name ("SAMPLE 22D LLC",
         // "4 OAKS HOLDINGS INC"): one ending in its company form, with no ZIP or street word.
@@ -1257,7 +1258,7 @@ const capitalize = (w) =>
 const PERSON_NAME = /^[A-Z][a-z]*(?:[ \-',.][A-Za-z][a-z]*)*$/
 
 // A borrower name as printed -> a person's name parts, or null when it is not clearly one.
-export function personName(name) {
+export function personName(name, grantors = []) {
   const words = name
     .replace(ROLE, ' ')
     .replace(/[^A-Za-z\-' ]/g, ' ')
@@ -1270,12 +1271,64 @@ export function personName(name) {
   const suffix = last && SUFFIXES[last] ? SUFFIXES[last] : null
   if (suffix) words.pop()
   if (words.length < 2) return null
+  // The clerk writes the last name first: "SAMPLE TEST JOHN ALAN" tells that John Alan Sample Test
+  // has two last names. Without the same name in the clerk's record, the last word is the last name.
+  const upper = words.map((w) => w.toUpperCase())
+  const listed = grantors.map((g) =>
+    g
+      .toUpperCase()
+      .replace(/[^A-Z' -]/g, ' ')
+      .trim()
+      .replace(/\s+/g, ' '),
+  )
+  const split = upper.findIndex(
+    (_, k) => k > 0 && listed.includes([...upper.slice(k), ...upper.slice(0, k)].join(' ')),
+  )
+  const from = split > 0 ? split : words.length - 1
   const first = capitalize(words[0])
-  const lastName = capitalize(words.at(-1))
-  const middle = words.length > 2 ? capitalize(words.slice(1, -1).join(' ')) : null
+  const lastName = capitalize(words.slice(from).join(' '))
+  const middle = from > 1 ? capitalize(words.slice(1, from).join(' ')) : null
   if (!PERSON_NAME.test(first) || !PERSON_NAME.test(lastName)) return null
   if (middle && !/^[A-Z][a-zA-Z\s\-',.]*$/.test(middle)) return null
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
+}
+
+// A lender or trustee that is a company, not a person.
+const COMPANY =
+  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
+const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
+
+// "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
+function companyKey(name) {
+  if (MERS.test(name)) return 'MERS'
+  return name
+    .toUpperCase()
+    .replace(/&/g, ' AND ')
+    .replace(/\b([A-Z])\.(?=[A-Z]\b|\s|$)/g, '$1')
+    .replace(/[^A-Z0-9 ]/g, ' ')
+    .replace(/\b(?:THE|LLC|INC|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP|PLLC|NA|FSB)\b/g, ' ')
+    .replace(/\s+/g, '')
+}
+
+function applyPrintedRiders(loan, pages) {
+  const join = (list) =>
+    list
+      .map((page) => page.vision || page.tesseract || page.livetext || '')
+      .join(' ')
+      .replace(/\s+/g, ' ')
+  const full = join(pages)
+  const riders = join(pages.slice(3))
+  if (/\bthis (?:fixed\s*\/\s*)?adjustable rate rider is made\b/i.test(riders))
+    loan.interest_rate_type = 'Adjustable'
+  if (/\bthis (?:planned unit development|PUD) rider is made\b/i.test(riders))
+    loan.planned_unit_development_rider_indicator = true
+  if (/\bthis condominium rider is made\b/i.test(riders)) loan.condominium_rider_indicator = true
+  const released = /occupancy.{0,80}deleted/i.test(riders)
+  if (/\bthis second home rider is made\b/i.test(riders)) loan.occupancy = 'SecondHome'
+  else if (/\bthis (?:1-4 family|investment property) rider is made\b/i.test(riders) && released)
+    loan.occupancy = 'Investment'
+  if (/\b(?:equity line of credit|credit line deed of trust|revolving credit line)\b/i.test(full))
+    loan.loan_amount = loan.note_amount = null
 }
 
 export const config = { timeoutMs: 300000 }
@@ -1459,6 +1512,7 @@ function printedParcel(texts) {
   const ids = new Set()
   const abbreviated = []
   const fullSources = new Set()
+  const printed = new Set()
   for (const [i, text] of texts.entries()) {
     for (const m of text.matchAll(
       /\b(?:Tax\s*\/?\s*)?(?:Parcel(?=\s*:)|Parcel\s*(?:ID(?:entification)?|No\.?|Number|#)(?:\s*Number)?|APN|PIN\b)\s*#?\s*:?\s*([\d-]+(?:[ \t]+\d+)*)/gi,
@@ -1479,6 +1533,7 @@ function printedParcel(texts) {
       )
         throw Error('Ambiguous Cobb parcel')
       ids.add(id)
+      if (i < texts.length - 1) printed.add(m[1])
       fullSources.add(i === texts.length - 1 ? 'index' : 'deed')
     }
   }
@@ -1494,7 +1549,7 @@ function printedParcel(texts) {
     )
       throw Error('Ambiguous Cobb parcel')
   }
-  return id
+  return printed.size === 1 ? [...printed][0] : null
 }
 
 // Landmark's legal column repeats the same situs for each land lot. UNI also
@@ -1527,7 +1582,7 @@ function indexSitus(legal) {
   return results
 }
 
-function reconcileAddress(address, candidate) {
+function reconcileAddress(address, candidate, printed = false) {
   if (candidate.partial) {
     const parsed = normalizeAddress(
       candidate.partial + ', ' + address.city_name + ', ' + address.state_code,
@@ -1539,7 +1594,7 @@ function reconcileAddress(address, candidate) {
     if (value == null) continue
     if (address[key] != null && address[key] !== value)
       throw Error('Missing or conflicting Cobb property address')
-    address[key] = value
+    if (printed) address[key] = value
   }
 }
 
@@ -1582,12 +1637,12 @@ function deedFacts(pages, index) {
   )
     throw Error('Ambiguous Cobb unit')
   if (!locations.length) throw Error('Missing or conflicting Cobb property address')
-  locations.push(...index.legal.flatMap(collateral))
   const { address, written } = locations[0]
-  for (const other of locations.slice(1)) reconcileAddress(address, other.address)
+  for (const other of locations.slice(1)) reconcileAddress(address, other.address, true)
+  for (const other of index.legal.flatMap(collateral)) reconcileAddress(address, other.address)
   for (const other of indexSitus(index.legal)) reconcileAddress(address, other)
   // Keep the definition parser out of references to prior loans in later exhibits.
-  // Check collateral, parcel numbers and units across the complete instrument.
+  // Check collateral, parcel numbers and units on the first four recorded pages.
   const readings = engineTexts(pages.slice(0, 4)).map(extract)
   if (!readings.length) throw Error('Unreadable Cobb deed definitions')
   // Omit optional facts when two engines read the same field differently.
@@ -1629,7 +1684,7 @@ function deedFacts(pages, index) {
     indexedUnits.length &&
     indexedUnits.every((v) => deedUnits.has(v) && !/^0+$/.test(v))
   )
-    address.unit_identifier = indexedUnits[0]
+    address.unit_identifier = [...deedUnits][0]
   if (condo && !address.unit_identifier) throw Error('Missing Cobb condominium unit')
   if (condo && indexedUnits.some((v) => v !== address.unit_identifier))
     throw Error('Cobb unit conflict')
@@ -1659,6 +1714,7 @@ function deedFacts(pages, index) {
     },
     '13067',
   )
+  applyPrintedRiders(loan, pages)
   const errors = validateLoan(loan)
   if (errors.length) throw Error(errors.join(', '))
   return { loan, address, borrowers, parcel }
@@ -1744,11 +1800,17 @@ export async function handler({ input, readCapture, ocr, writeJson, writeRelatio
   const evidence = async (type, name, value) => {
     await writeJson(name, value)
     const refs = pages.map((_, i) => 'page_' + (i + 1))
-    refs.unshift('index_grid')
+    if (type === 'deed' || type === 'loan' || type === 'person') refs.unshift('index_grid')
     for (const ref of refs)
       await link(type + '_has_source_http_request', name, 'source_http_request_' + ref)
   }
+  await evidence('deed', 'deed_1', {
+    deed_type: 'Security Deed',
+    instrument_number: index.instrumentNumber,
+    ...(index.book && index.page ? { book: index.book, page: index.page } : {}),
+  })
   await evidence('loan', 'loan_1', loan)
+  await link('loan_has_deed', 'loan_1', 'deed_1')
   await link('loan_has_source_http_request', 'loan_1', 'source_http_request_viewer_count')
   await evidence('normalized_address', 'normalized_address_1', address)
   await link('loan_has_address', 'loan_1', 'normalized_address_1')
@@ -1756,10 +1818,16 @@ export async function handler({ input, readCapture, ocr, writeJson, writeRelatio
     await evidence('parcel', 'parcel_1', { parcel_identifier: parcel })
     await link('parcel_has_loan', 'parcel_1', 'loan_1')
   }
-  for (const [i, raw] of borrowers.entries()) {
-    const type = ORG.test(raw) ? 'company' : 'person'
+  const companies = new Set()
+  const parties = [...borrowers, ...[loan.lender_name, loan.trustee_name].filter(n => n && COMPANY.test(n))]
+  for (const [i, raw] of parties.entries()) {
+    const type = i >= borrowers.length || ORG.test(raw) ? 'company' : 'person'
+    if (type === 'company') {
+      if (companies.has(companyKey(raw))) continue
+      companies.add(companyKey(raw))
+    }
     const name = type + '_' + (i + 1)
-    const person = personName(raw)
+    const person = personName(raw, index.grantors)
     if (type === 'person' && !person) continue
     await evidence(
       type,

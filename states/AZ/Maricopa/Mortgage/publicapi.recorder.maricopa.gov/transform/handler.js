@@ -153,7 +153,7 @@ const VESTING = [
   String.raw`JOINT TENANTS\b.*`,
   String.raw`(AS )?TENANTS BY (THE|ENTIRET)\b.*`,
   String.raw`\bALSO KNOWN AS\b.*?(?=\bAND\b|$)`,
-  String.raw`\bA ?K ?A\b.*?(?=\bAND\b|$)`,
+  String.raw`\bA\s?K\s?A\b.*?(?=\bAND\b|$)`,
   String.raw`\bAS TRUSTEES? OF\b.*`,
   String.raw`\b(BOTH|ALL) (UN)?MARRIED\b`,
   String.raw`\bAN? (UN)?MARRIED (MAN|WOMAN|PERSON|COUPLE)\b`,
@@ -188,6 +188,7 @@ export function splitNames(raw, onePerLine = false) {
         p.length > 2 &&
         p.includes(' ') && // one word is a city or a stray word, not a person or company
         !['A', 'AN', 'THE'].includes(p) &&
+        !/\bLIABILITY\b|^AN? [A-Z]+ (?:LIMIT|CORP|COMP|PARTN)/.test(p) && // a company's form, not a name
         !/RESID|ADDRESS|AGREEMENT|INSTRUMENT|SUBMITTER/.test(p) && // boilerplate, not a name
         // A number belongs to an address, except in a company's name ("SAMPLE 22D LLC",
         // "4 OAKS HOLDINGS INC"): one ending in its company form, with no ZIP or street word.
@@ -1891,7 +1892,7 @@ const capitalize = (w) =>
 const PERSON_NAME = /^[A-Z][a-z]*(?:[ \-',.][A-Za-z][a-z]*)*$/
 
 // A borrower name as printed -> a person's name parts, or null when it is not clearly one.
-export function personName(name) {
+export function personName(name, grantors = []) {
   const words = name
     .replace(ROLE, ' ')
     .replace(/[^A-Za-z\-' ]/g, ' ')
@@ -1904,12 +1905,82 @@ export function personName(name) {
   const suffix = last && SUFFIXES[last] ? SUFFIXES[last] : null
   if (suffix) words.pop()
   if (words.length < 2) return null
+  // The clerk writes the last name first: "SAMPLE TEST JOHN ALAN" tells that John Alan Sample Test
+  // has two last names. Without the same name in the clerk's record, the last word is the last name.
+  const upper = words.map((w) => w.toUpperCase())
+  const listed = grantors.map((g) =>
+    g
+      .toUpperCase()
+      .replace(/[^A-Z' -]/g, ' ')
+      .trim()
+      .replace(/\s+/g, ' '),
+  )
+  const split = upper.findIndex(
+    (_, k) => k > 0 && listed.includes([...upper.slice(k), ...upper.slice(0, k)].join(' ')),
+  )
+  const from = split > 0 ? split : words.length - 1
   const first = capitalize(words[0])
-  const lastName = capitalize(words.at(-1))
-  const middle = words.length > 2 ? capitalize(words.slice(1, -1).join(' ')) : null
+  const lastName = capitalize(words.slice(from).join(' '))
+  const middle = from > 1 ? capitalize(words.slice(1, from).join(' ')) : null
   if (!PERSON_NAME.test(first) || !PERSON_NAME.test(lastName)) return null
   if (middle && !/^[A-Z][a-zA-Z\s\-',.]*$/.test(middle)) return null
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
+}
+
+// A lender or trustee that is a company, not a person.
+const COMPANY =
+  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
+const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
+
+// "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
+function companyKey(name) {
+  if (MERS.test(name)) return 'MERS'
+  return name
+    .toUpperCase()
+    .replace(/&/g, ' AND ')
+    .replace(/\b([A-Z])\.(?=[A-Z]\b|\s|$)/g, '$1')
+    .replace(/[^A-Z0-9 ]/g, ' ')
+    .replace(/\b(?:THE|LLC|INC|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP|PLLC|NA|FSB)\b/g, ' ')
+    .replace(/\s+/g, '')
+}
+
+const engineTexts = (pages) =>
+  ['vision', 'livetext', 'tesseract']
+    .filter((engine) => pages.every((page) => typeof page[engine] === 'string'))
+    .map((engine) => pages.map((page) => page[engine]).join('\n'))
+
+// 'Example Trustee Services, LLC, 1 Test St, City, VA 20000 (herein "Trustee")': the address stands
+// between the name and its role.
+function printedTrustee(pages) {
+  for (const text of engineTexts(pages.slice(0, 2))) {
+    const m =
+      /\(herein\s*["“]Borrower["”]\),\s*([A-Z][^()\d]{4,80}?),\s+\d[^()]{8,120}\(\s*herein\s*["“]Trustee/.exec(
+        text.replace(/\s+/g, ' '),
+      )
+    if (m) return m[1].trim()
+  }
+  return null
+}
+
+function applyPrintedRiders(loan, pages) {
+  const join = (list) =>
+    list
+      .map((page) => page.vision || page.tesseract || page.livetext || '')
+      .join(' ')
+      .replace(/\s+/g, ' ')
+  const full = join(pages)
+  const riders = join(pages.slice(3))
+  if (/\bthis (?:fixed\s*\/\s*)?adjustable rate rider is made\b/i.test(riders))
+    loan.interest_rate_type = 'Adjustable'
+  if (/\bthis (?:planned unit development|PUD) rider is made\b/i.test(riders))
+    loan.planned_unit_development_rider_indicator = true
+  if (/\bthis condominium rider is made\b/i.test(riders)) loan.condominium_rider_indicator = true
+  const released = /occupancy.{0,80}deleted/i.test(riders)
+  if (/\bthis second home rider is made\b/i.test(riders)) loan.occupancy = 'SecondHome'
+  else if (/\bthis (?:1-4 family|investment property) rider is made\b/i.test(riders) && released)
+    loan.occupancy = 'Investment'
+  if (/\b(?:equity line of credit|credit line deed of trust|revolving credit line)\b/i.test(full))
+    loan.loan_amount = loan.note_amount = null
 }
 
 export const config = { timeoutMs: 300000 }
@@ -1990,7 +2061,7 @@ function checkDocument(pages, detail) {
 // lender, or trustor address. Check every reading, including the final exhibit.
 export function collateral(pages) {
   let site = null
-  const parcels = new Set()
+  const parcels = new Map()
   const units = new Set()
   let county = false
   for (const page of pages) {
@@ -2019,7 +2090,7 @@ export function collateral(pages) {
           if (/^\s*(?:[,;&/]|and\b)\s*\d/i.test(m[2]))
             throw new Error('Multiple collateral parcels')
           const id = m[1].replace(/-/g, '').toUpperCase()
-          if (!/^0{8}/.test(id)) parcels.add(id)
+          if (!/^0{8}/.test(id)) parcels.set(id, m[1])
         }
         for (const m of flat.matchAll(
           /\b(?:condominium unit|unit)\s*(?:no\.?|number|#)?\s*(\d+[A-Z-]*)(?=\s*,?\s*(?:of |in |,).{0,90}condominium)/gi,
@@ -2087,7 +2158,7 @@ export function collateral(pages) {
   if (units.size && (units.size !== 1 || !units.has(site.address.unit_identifier)))
     throw new Error('Unverified condominium unit')
   if (parcels.size > 1) throw new Error('Conflicting collateral parcels')
-  return { ...site, parcel: [...parcels][0] ?? null }
+  return { ...site, parcel: [...parcels.values()][0] ?? null }
 }
 
 export async function handler({
@@ -2117,7 +2188,9 @@ export async function handler({
   if (fields.lender_name && !indexed.has(tokens(fields.lender_name))) fields.lender_name = null
   if (fields.borrower_names?.some((name) => !indexed.has(tokens(name))))
     fields.borrower_names = null
+  fields.trustee_name ??= printedTrustee(pages)
   const loan = toLoan({ ...detail, ...fields, property_address: written }, '04013')
+  applyPrintedRiders(loan, pages)
   const errors = validateLoan(loan)
   if (errors.length) throw new Error(errors.join(', '))
 
@@ -2133,6 +2206,10 @@ export async function handler({
   const pdf = 'source_http_request_document'
   const index = 'source_http_request_index_record'
   await writeJson('loan', loan)
+  await writeJson('deed', { deed_type: 'Deed of Trust', instrument_number: detail.instrumentNumber })
+  await link('loan_has_deed', 'loan', 'deed')
+  await link('deed_has_source_http_request', 'deed', index)
+  await link('deed_has_source_http_request', 'deed', pdf)
   await link('loan_has_source_http_request', 'loan', index)
   await link('loan_has_source_http_request', 'loan', pdf)
   await writeJson('normalized_address', address)
@@ -2143,8 +2220,15 @@ export async function handler({
     await link('parcel_has_loan', 'parcel', 'loan')
     await link('parcel_has_source_http_request', 'parcel', pdf)
   }
-  for (const [i, name] of (fields.borrower_names ?? []).entries()) {
-    const type = ORG.test(name) ? 'company' : 'person'
+  const companies = new Set()
+  const borrowers = fields.borrower_names ?? []
+  const parties = [...borrowers, ...[loan.lender_name, loan.trustee_name].filter(n => n && COMPANY.test(n))]
+  for (const [i, name] of parties.entries()) {
+    const type = i >= borrowers.length || ORG.test(name) ? 'company' : 'person'
+    if (type === 'company') {
+      if (companies.has(companyKey(name))) continue
+      companies.add(companyKey(name))
+    }
     const key = type + '_' + (i + 1)
     if (type === 'company') await writeJson(key, { name, sunbiz_document_number: null })
     else {
@@ -2160,6 +2244,6 @@ export async function handler({
     }
     await link(type + '_has_loan', key, 'loan')
     await link(type + '_has_source_http_request', key, pdf)
-    await link(type + '_has_source_http_request', key, index)
+    if (indexed.has(tokens(name))) await link(type + '_has_source_http_request', key, index)
   }
 }

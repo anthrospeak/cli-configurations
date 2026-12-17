@@ -206,6 +206,7 @@ export function splitNames(raw, onePerLine = false) {
         p.length > 2 &&
         p.includes(' ') && // one word is a city or a stray word, not a person or company
         !['A', 'AN', 'THE'].includes(p) &&
+        !/\bLIABILITY\b|^AN? [A-Z]+ (?:LIMIT|CORP|COMP|PARTN)/.test(p) &&
         !/RESID|ADDRESS|AGREEMENT|INSTRUMENT|SUBMITTER/.test(p) && // boilerplate, not a name
         // A number belongs to an address, except in a company's name ("SAMPLE 22D LLC",
         // "4 OAKS HOLDINGS INC"): one ending in its company form, with no ZIP or street word.
@@ -556,7 +557,8 @@ export function extract(input) {
 // a ticked one as "X", "×", "[X]" or, LiveText above all, "*". A rider printed with no box at
 // all is unknown: the lost box may have been the ticked one.
 const CHECKED = /^[[(|]?[xX×☒☑✓✔Ⓧ*][\])|IlJ1]?$/
-const EMPTY = /^(?:\[\s*[\]J|]?|\[\]|\(\s*\)|[\]|IlJLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
+// A ticked box can read as "I" or "()" too, so those two say nothing.
+const EMPTY = /^(?:\[\s*[\]J|]?|\[\]|[\]|JLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
 
 function riderMark(window, name) {
   const words = name
@@ -2057,7 +2059,7 @@ const capitalize = (w) =>
 const PERSON_NAME = /^[A-Z][a-z]*(?:[ \-',.][A-Za-z][a-z]*)*$/
 
 // A borrower name as printed -> a person's name parts, or null when it is not clearly one.
-export function personName(name) {
+export function personName(name, grantors = []) {
   const words = name
     .replace(ROLE, ' ')
     .replace(/[^A-Za-z\-' ]/g, ' ')
@@ -2070,15 +2072,29 @@ export function personName(name) {
   const suffix = last && SUFFIXES[last] ? SUFFIXES[last] : null
   if (suffix) words.pop()
   if (words.length < 2) return null
+  // The clerk writes the last name first: "SAMPLE TEST JOHN ALAN" tells that John Alan Sample Test
+  // has two last names. Without the same name in the clerk's record, the last word is the last name.
+  const upper = words.map((w) => w.toUpperCase())
+  const listed = grantors.map((g) =>
+    g
+      .toUpperCase()
+      .replace(/[^A-Z' -]/g, ' ')
+      .trim()
+      .replace(/\s+/g, ' '),
+  )
+  const split = upper.findIndex(
+    (_, k) => k > 0 && listed.includes([...upper.slice(k), ...upper.slice(0, k)].join(' ')),
+  )
+  const from = split > 0 ? split : words.length - 1
   const first = capitalize(words[0])
-  const lastName = capitalize(words.at(-1))
-  const middle = words.length > 2 ? capitalize(words.slice(1, -1).join(' ')) : null
+  const lastName = capitalize(words.slice(from).join(' '))
+  const middle = from > 1 ? capitalize(words.slice(1, from).join(' ')) : null
   if (!PERSON_NAME.test(first) || !PERSON_NAME.test(lastName)) return null
   if (middle && !/^[A-Z][a-zA-Z\s\-',.]*$/.test(middle)) return null
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// OCR runs inside the handler: about 1.5 s a page with Vision and LiveText, documents up to 100 pages.
+// OCR runs inside the handler: about 1.5 s a page with Vision and LiveText, reading at most the first four pages.
 export const config = { timeoutMs: 300000 }
 
 const root = 'https://or.duvalclerk.com'
@@ -2258,6 +2274,50 @@ function collateral(pages, fields, item) {
   return { ...site, parcel }
 }
 
+// A lender or trustee that is a company, not a person.
+const COMPANY =
+  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
+const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
+
+// "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
+function companyKey(name) {
+  if (MERS.test(name)) return 'MERS'
+  return name
+    .toUpperCase()
+    .replace(/&/g, ' AND ')
+    .replace(/\b([A-Z])\.(?=[A-Z]\b|\s|$)/g, '$1')
+    .replace(/[^A-Z0-9 ]/g, ' ')
+    .replace(/\b(?:THE|LLC|INC|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP|PLLC|NA|FSB)\b/g, ' ')
+    .replace(/\s+/g, '')
+}
+
+// 'Example Trustee Services, LLC, 1 Test St, City, VA 20000 (herein "Trustee")': the address stands
+// between the name and its role.
+function printedTrustee(pages) {
+  for (const text of Object.values(textsOf(pages.slice(0, 2)))) {
+    const m =
+      /\(herein\s*["“]Borrower["”]\),\s*([A-Z][^()\d]{4,80}?),\s+\d[^()]{8,120}\(\s*herein\s*["“]Trustee/.exec(
+        text.replace(/\s+/g, ' '),
+      )
+    if (m) return m[1].trim()
+  }
+  return null
+}
+
+// Use the recorded instrument only. Later pages and unprinted index parties are out of scope.
+function riderTerms(loan, pages) {
+  for (const text of Object.values(textsOf(pages)).map((s) => s.replace(/\s+/g, ' '))) {
+    if (/\bthis (?:fixed\s*\/\s*)?adjustable rate rider is made\b/i.test(text))
+      loan.interest_rate_type = 'Adjustable'
+    if (/\bthis (?:planned unit development|PUD) rider is made\b/i.test(text))
+      loan.planned_unit_development_rider_indicator = true
+    if (/\bthis condominium rider is made\b/i.test(text)) loan.condominium_rider_indicator = true
+    if (/\bthis second home rider is made\b/i.test(text)) loan.occupancy = 'SecondHome'
+    if (/\bequity line of credit\b/i.test(text) && /maximum principal/i.test(text))
+      loan.note_amount = null
+  }
+}
+
 export async function handler({
   input,
   readCapture,
@@ -2273,9 +2333,11 @@ export async function handler({
   const pages = ocr(bytes, { engines: true, pages: 4 })
   checkStamp(pages, index)
   const { fields, checks } = record(pages, index.recordDate)
+  fields.trustee_name ??= printedTrustee(pages)
   const { address, written, parcel } = collateral(pages, fields, index.item)
   if (checks.amount_words === 'fail') fields.loan_amount = fields.note_amount = null
   const loan = toLoan({ ...index, ...fields, property_address: written }, '12031')
+  riderTerms(loan, pages)
   const errors = validateLoan(loan)
   if (errors.length) throw new Error(errors.join(', '))
 
@@ -2287,7 +2349,15 @@ export async function handler({
     await writeJson(stem, request)
     await link('source_http_request_has_source_document', stem, input.capture_documents[name])
   }
+  const [, book, page] = /^(\d+)\/(\d+)$/.exec(index.item.BookPage ?? '') ?? []
+  await writeJson('deed_1', {
+    deed_type: 'Mortgage',
+    instrument_number: index.instrumentNumber,
+    ...(book && page ? { book, page } : {}),
+  })
+  await link('deed_has_source_http_request', 'deed_1', 'request_index_grid')
   await writeJson('loan_1', loan)
+  await link('loan_has_deed', 'loan_1', 'deed_1')
   for (const stem of ['request_index_grid', 'request_detail', 'request_document'])
     await link('loan_has_source_http_request', 'loan_1', stem)
   await writeJson('normalized_address_1', address)
@@ -2298,24 +2368,38 @@ export async function handler({
     await link('parcel_has_loan', 'parcel_1', 'loan_1')
     await source('parcel_1', 'parcel')
   }
+  // Link only companies named on the instrument. Never add a party from the index alone.
+  const companies = new Set()
+  async function company(raw) {
+    const key = companyKey(raw)
+    if (!key || companies.has(key)) return
+    companies.add(key)
+    const name = 'company_1_' + companies.size
+    await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
+    await link('company_has_loan', name, 'loan_1')
+    await link('company_has_source_http_request', name, 'request_document')
+  }
+  for (const raw of [loan.lender_name, loan.trustee_name])
+    if (raw && COMPANY.test(raw)) await company(raw)
+
+  const grantors = [index.item.DirectName].filter((s) => typeof s === 'string')
   let n = 0
   for (const raw of fields.borrower_names ?? []) {
-    const type = ORG.test(raw) ? 'company' : 'person'
-    const name = type + '_1_' + ++n
-    if (type === 'company') {
-      await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
-    } else {
-      const person = personName(raw)
-      if (!person) continue
-      await writeJson(name, {
-        ...person,
-        prefix_name: null,
-        birth_date: null,
-        us_citizenship_status: null,
-        veteran_status: null,
-      })
+    if (ORG.test(raw)) {
+      await company(raw)
+      continue
     }
-    await link(type + '_has_loan', name, 'loan_1')
-    await source(name, type)
+    const name = 'person_1_' + ++n
+    const person = personName(raw, grantors)
+    if (!person) continue
+    await writeJson(name, {
+      ...person,
+      prefix_name: null,
+      birth_date: null,
+      us_citizenship_status: null,
+      veteran_status: null,
+    })
+    await link('person_has_loan', name, 'loan_1')
+    await source(name, 'person')
   }
 }

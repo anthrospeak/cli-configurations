@@ -167,7 +167,7 @@ const VESTING = [
   String.raw`JOINT TENANTS\b.*`,
   String.raw`(AS )?TENANTS BY (THE|ENTIRET)\b.*`,
   String.raw`\bALSO KNOWN AS\b.*?(?=\bAND\b|$)`,
-  String.raw`\bA ?K ?A\b.*?(?=\bAND\b|$)`,
+  String.raw`\bA\s?K\s?A\b.*?(?=\bAND\b|$)`,
   String.raw`\bAS TRUSTEES? OF\b.*`,
   String.raw`\b(BOTH|ALL) (UN)?MARRIED\b`,
   String.raw`\bAN? (UN)?MARRIED (MAN|WOMAN|PERSON|COUPLE)\b`,
@@ -202,6 +202,7 @@ export function splitNames(raw, onePerLine = false) {
         p.length > 2 &&
         p.includes(' ') && // one word is a city or a stray word, not a person or company
         !['A', 'AN', 'THE'].includes(p) &&
+        !/\bLIABILITY\b|^AN? [A-Z]+ (?:LIMIT|CORP|COMP|PARTN)/.test(p) &&
         !/RESID|ADDRESS|AGREEMENT|INSTRUMENT|SUBMITTER/.test(p) && // boilerplate, not a name
         // A number belongs to an address, except in a company's name ("SAMPLE 22D LLC",
         // "4 OAKS HOLDINGS INC"): one ending in its company form, with no ZIP or street word.
@@ -492,11 +493,11 @@ export function extract(input) {
 
 // The riders list ('"Riders" means ... [X] Adjustable Rate Rider [ ] Condominium Rider ...').
 // A rider is ticked when a tick mark directly precedes its name and not ticked when an empty
-// box does. OCR reads an empty box as "[ ]", "]", "I", "L", "J", "_", "•" and the like, and
+// box does. OCR reads an empty box as "[ ]", "]", "L", "J", "_", "•" and the like, and
 // a ticked one as "X", "×", "[X]" or, LiveText above all, "*". A rider printed with no box at
 // all is unknown: the lost box may have been the ticked one.
 const CHECKED = /^[[(|]?[xX×☒☑✓✔Ⓧ*][\])|IlJ1]?$/
-const EMPTY = /^(?:\[\s*[\]J|]?|\[\]|\(\s*\)|[\]|IlJLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
+const EMPTY = /^(?:\[\s*[\]J|]?|\[\]|[\]|JLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
 
 function riderMark(window, name) {
   const words = name
@@ -1941,8 +1942,85 @@ export function normalizeAddress(text, state) {
 }
 
 // ---- transform ----
-// Only the recorded mortgage can establish collateral. Parcel links require
-// independently validated parcel evidence, which this source does not supply.
+// Only the captured pages can establish the terms, collateral and parties.
+// The recording number has already been checked against the PublicSearch viewer.
+function recordedTerms(loan, pages) {
+  const texts = Object.values(textsOf(pages)).map((s) => s.replace(/\s+/g, ' '))
+  const found = (pattern) => texts.some((text) => pattern.test(text))
+  const trustees = new Set()
+  for (const text of texts) {
+    for (const match of text.matchAll(
+      /\(herein\s*["“]Borrower["”]\),\s*([A-Z][^()\d]{4,80}?),\s+\d[^()]{8,120}\(\s*herein\s*["“]Trustee/gi,
+    )) trustees.add(match[1].trim())
+  }
+  if (!loan.trustee_name && trustees.size === 1) loan.trustee_name = [...trustees][0]
+
+  // Use explicit attached riders. Standard occupancy boilerplate does not establish use.
+  if (found(/\bthis (?:fixed\s*\/\s*)?adjustable rate rider is made\b/i))
+    loan.interest_rate_type = 'Adjustable'
+  if (found(/\bthis (?:planned unit development|PUD) rider is made\b/i))
+    loan.planned_unit_development_rider_indicator = true
+  if (found(/\bthis condominium rider is made\b/i)) loan.condominium_rider_indicator = true
+  const second = found(/\bthis second home rider is made\b/i)
+  const investment = found(/\bthis (?:1-4 family|investment property) rider is made\b.{0,800}\boccupancy.{0,80}deleted/i)
+  if (second && investment) throw Error('Conflicting occupancy riders')
+  if (second) loan.occupancy = 'SecondHome'
+  if (investment) loan.occupancy = 'Investment'
+  if (found(/\b(?:equity line of credit|credit line deed of trust)\b/i) &&
+      found(/\bmaximum principal\b/i))
+    loan.loan_amount = loan.note_amount = null
+}
+
+async function instrumentLinks(helpers, pages, loan, instrumentNumber, borrowers, pdf, index) {
+  const { writeJson, writeRelationship } = helpers
+  const link = (type, from, to) =>
+    writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  const texts = Object.values(textsOf(pages))
+  const deed = { instrument_number: instrumentNumber }
+  const trust = texts.some((s) => /^\s*(?:texas\s+)?deed of trust\s*$/im.test(s))
+  const mortgage = texts.some((s) => /^\s*(?:texas\s+)?mortgage\s*$/im.test(s))
+  if (trust !== mortgage) deed.deed_type = trust ? 'Deed of Trust' : 'Mortgage'
+  const citations = texts.map((text) =>
+    [...text.matchAll(/^[ \t]*(?:recorded[ \t]+in[ \t]+)?book[: ]+(\d+)[, \t]+page[: ]+(\d+)[ \t]*$/gim)],
+  )
+  const ref = citations[0]?.[0]
+  if (ref && citations.every((matches) =>
+    matches.length === 1 && matches[0][1] === ref[1] && matches[0][2] === ref[2]
+  )) {
+    deed.book = ref[1]
+    deed.page = ref[2]
+  }
+  await writeJson('deed', deed)
+  await link('loan_has_deed', 'loan_1', 'deed')
+  await link('deed_has_source_http_request', 'deed', index)
+  if (deed.deed_type || deed.book) await link('deed_has_source_http_request', 'deed', pdf)
+
+  // Accept a single explicit parcel label, without rewriting it to fit an appraisal format.
+  const ids = texts.map((text) => [...text.matchAll(
+    /^\s*(?:APN|parcel (?:number|id|no\.?))\s*[:#]\s*([A-Z0-9][A-Z0-9.-]*[A-Z0-9])\s*$/gim,
+  )].map((m) => m[1]))
+  const parcel = ids[0]?.[0]
+  if (parcel && !/^\d{18}$/.test(parcel) && parcel.replace(/\D/g, '').length >= 6 && /[1-9]/.test(parcel) &&
+      ids.every((values) => values.length === 1 && values[0] === parcel)) {
+    await writeJson('parcel', { parcel_identifier: parcel })
+    await link('parcel_has_loan', 'parcel', 'loan_1')
+    await link('parcel_has_source_http_request', 'parcel', pdf)
+  }
+
+  const key = (name) => name.toUpperCase().replace(/&/g, 'AND').replace(/[^A-Z0-9]/g, '')
+  const known = new Set((borrowers ?? []).filter((name) => ORG.test(name)).map(key))
+  let count = 0
+  for (const name of [loan.lender_name, loan.trustee_name]) {
+    if (!name || known.has(key(name)) || !/\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|ASSOCIATION|HOLDINGS)\b/i.test(name))
+      continue
+    known.add(key(name))
+    const entity = 'company_instrument_' + ++count
+    await writeJson(entity, { name, sunbiz_document_number: null })
+    await link('company_has_loan', entity, 'loan_1')
+    await link('company_has_source_http_request', entity, pdf)
+  }
+}
+
 const ORG =
   /\b(?:LLC|L\.L\.C|INC|TRUST|CORP|CORPORATION|COMPANY|LP|LLP|LTD|BANK|ASSOCIATION|HOLDINGS|PROPERTIES|INVESTMENTS?|PARTNERS|FUND|CHURCH|MINISTRIES)\b/i
 const ROLE = /\b(?:TRUSTEE|TR|ET UX|ET VIR)\b\.?/gi
@@ -2035,7 +2113,9 @@ async function writeLoan(helpers, fips, loan, pdf) {
       name: 'rel_' + from + '_' + to,
     })
   const loanName = 'loan_1'
-  await writeJson(loanName, toLoan(rec, fips))
+  const value = toLoan(rec, fips)
+  recordedTerms(value, pages)
+  await writeJson(loanName, value)
   await writeJson('normalized_address_1', address)
   await writeRelationship({
     type: 'loan_has_address',
@@ -2058,6 +2138,7 @@ async function writeLoan(helpers, fips, loan, pdf) {
         input.capture_documents[capture.name],
       )
   }
+  await instrumentLinks(helpers, pages, value, rec.instrumentNumber, rec.borrower_names, 'source_http_request_1', 'source_http_request_2')
   let b = 0
   for (const raw of rec.borrower_names ?? []) {
     b++
