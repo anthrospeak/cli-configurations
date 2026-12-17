@@ -1,11 +1,3 @@
-function parcelId(row) {
-  const id = row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier
-  if (typeof id !== 'string' || !/^\d{9}(?:0000)?$/.test(id)) {
-    throw Error('Expected a nine-digit San Bernardino parcel number, optionally followed by 0000')
-  }
-  return id.slice(0, 9)
-}
-
 const permits =
   'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Replacement_or_Repair_of_Onsite_Waste_Water_Treatment_Systems_Building_and_Safety_WFL1/FeatureServer/0/query'
 
@@ -16,18 +8,16 @@ function issueDate(value) {
   const date = us ? [us[3], us[1], us[2]] : iso?.slice(1)
   if (!date) return null
   const day = date.join('-')
-  return Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day) ? day : null
+  return Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day)
+    ? day
+    : null
 }
 
 export async function list({ params, tools, from, to }) {
-  if (params.rows || params.parcel_ids) {
-    const rows = params.rows ?? params.parcel_ids.map((parcel_id) => ({ parcel_id }))
-    rows.forEach(parcelId)
-    return rows
-  }
+  if (Object.keys(params ?? {}).length) throw Error('Use issue dates only')
   const response = await tools.http.get(
     permits +
-      '?where=1%3D1&outFields=Sheet1__APN,Sheet1__RECORD_ID,Sheet1__DATE_PERMIT_ISSUED&returnGeometry=false&f=json',
+      '?where=1%3D1&outFields=OBJECTID,Sheet1__APN,Sheet1__RECORD_ID,Sheet1__DATE_PERMIT_ISSUED&returnGeometry=false&f=json',
   )
   if (response.status !== 200) throw Error('OWTS list HTTP ' + response.status)
   const data = response.json()
@@ -37,13 +27,21 @@ export async function list({ params, tools, from, to }) {
   for (const { attributes: row } of data.features) {
     const issued = issueDate(row.Sheet1__DATE_PERMIT_ISSUED)
     const id = row.Sheet1__RECORD_ID
-    if (!issued || !/^[A-Z0-9-]+$/.test(id) || !/^\d{9}0000$/.test(row.Sheet1__APN)) {
+    if (
+      !issued ||
+      !Number.isSafeInteger(row.OBJECTID) ||
+      row.OBJECTID < 1 ||
+      typeof id !== 'string' ||
+      !/^[A-Z0-9-]+$/.test(id) ||
+      !/^\d{9}0000$/.test(row.Sheet1__APN)
+    ) {
       missing++
       continue
     }
     if (issued < from || issued > to) continue
-    const request_identifier = row.Sheet1__APN.slice(0, 9)
-    records.set(request_identifier + ':' + id, { request_identifier, permit_number: id })
+    const request_identifier = String(row.OBJECTID)
+    if (records.has(request_identifier)) throw Error('Ambiguous permit identifier')
+    records.set(request_identifier, { request_identifier })
   }
   return {
     rows: [...records.values()],
@@ -54,29 +52,36 @@ export async function list({ params, tools, from, to }) {
 const parcels =
   'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Internal_SB_County_Parcels_ForPublicView/FeatureServer/0/query'
 
-export async function fetch({ input, tools }) {
-  const id = parcelId(input)
-  const apn = id + '0000'
-  const number = input.permit_number
-  if (number != null && !/^[A-Z0-9-]+$/.test(number)) throw Error('Invalid permit number')
-  const where = "Sheet1__APN='" + apn + "'" + (number ? " AND Sheet1__RECORD_ID='" + number + "'" : '')
+export async function fetch({ input, params, tools }) {
+  const objectId = input.request_identifier
+  if (
+    Object.keys(params ?? {}).length ||
+    Object.keys(input).length !== 1 ||
+    typeof objectId !== 'string' ||
+    !/^[1-9]\d{0,9}$/.test(objectId)
+  )
+    throw Error('Expected a permit identifier only')
+  const where = 'OBJECTID=' + objectId
   const result = await tools.http.get(
     permits +
       '?where=' +
       encodeURIComponent(where) +
-      '&outFields=Sheet1__APN,Sheet1__RECORD_ID,Sheet1__DATE_PERMIT_ISSUED,Sheet1__DESCRIPTION&returnGeometry=false&f=json',
+      '&outFields=OBJECTID,Sheet1__APN,Sheet1__RECORD_ID,Sheet1__DATE_PERMIT_ISSUED,Sheet1__DESCRIPTION&returnGeometry=false&f=json',
   )
   if (result.status !== 200) throw Error('OWTS permit lookup HTTP ' + result.status)
   const data = result.json()
+  const row = data.features?.[0]?.attributes
   if (
     data.exceededTransferLimit ||
-    !data.features?.length ||
-    data.features.some(
-      (f) => f.attributes.Sheet1__APN !== apn || (number && f.attributes.Sheet1__RECORD_ID !== number),
-    )
-  ) {
-    throw Error('Expected matching septic replacement or repair permits')
-  }
+    data.features?.length !== 1 ||
+    row.OBJECTID !== Number(objectId) ||
+    typeof row.Sheet1__RECORD_ID !== 'string' ||
+    !/^[A-Z0-9-]+$/.test(row.Sheet1__RECORD_ID) ||
+    !/^\d{9}0000$/.test(row.Sheet1__APN) ||
+    !issueDate(row.Sheet1__DATE_PERMIT_ISSUED)
+  )
+    throw Error('Expected one matching issued permit')
+  const id = row.Sheet1__APN.slice(0, 9)
   await tools.capture.save('permits', result)
   const response = await tools.http.get(
     parcels +

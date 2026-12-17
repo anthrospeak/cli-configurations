@@ -48,6 +48,7 @@ async function searchClerk(tools, fields) {
 const types = ['MTGCU', 'MTG', 'MTGNT', 'MTG ETC'];
 
 export async function list({ from, to, params, tools }) {
+  if (Object.keys(params || {}).some(k => k !== 'doc_type')) throw Error('Only doc_type is supported');
   const type = params?.doc_type ?? 'MTGCU';
   if (!types.includes(type)) throw Error('Unsupported mortgage type');
   const { rows } = await searchClerk(tools, {
@@ -62,25 +63,29 @@ export async function list({ from, to, params, tools }) {
     if (day < from || day > to || row.doc_type !== type || !/^\d+$/.test(number)) {
       throw Error('Unexpected mortgage index row');
     }
+    if (records.has(number) && records.get(number).recording_date !== day) throw Error('Conflicting dates');
     records.set(number, { request_identifier: number, doc_type: type, recording_date: day });
   }
   return [...records.values()];
 }
 
 export async function fetch({ input, tools }) {
-  const number = input.request_identifier ?? input.instrumentNumber;
+  if (Object.keys(input).some(k => !['request_identifier','doc_type','recording_date'].includes(k)))
+    throw Error('Use only a clerk list row or instrument identifier');
+  const number = input.request_identifier;
   if (typeof number !== 'string' || !/^\d{1,16}$/.test(number))
     throw Error('Expected Polk instrument number');
   const { response, rows } = await searchClerk(tools, { FileNumber: number });
   if (
-    !rows.length ||
+    !rows.length || !Number.isSafeInteger(rows[0].doc_id) ||
     rows.some(
       (r) =>
         String(r.file_num).trim() !== number ||
         !types.includes(r.doc_type) ||
-        r.doc_id !== rows[0].doc_id ||
-        (input.doc_type && input.doc_type !== r.doc_type) ||
-        (input.recording_date && r.rec_date.slice(0, 10) !== input.recording_date),
+        ['doc_id','doc_type','book','page','rec_date'].some(k => r[k] !== rows[0][k]) ||
+        r.doc_status !== 'V' ||
+        ('doc_type' in input && input.doc_type !== r.doc_type) ||
+        ('recording_date' in input && r.rec_date.slice(0, 10) !== input.recording_date),
     )
   ) {
     throw Error('No matching recorded mortgage');

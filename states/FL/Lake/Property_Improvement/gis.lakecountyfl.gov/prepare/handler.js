@@ -1,16 +1,43 @@
 function parcelId(input) {
-  const value = input.parcel_id ?? input.request_identifier ?? input.parcel?.parcel_identifier;
-  if (typeof value !== 'string') throw Error('Supply a Lake parcel number as text');
-  const id = value.trim().toUpperCase().replace(/-/g, '');
-  if (!/^[0-9A-Z]{18}$/.test(id)) throw Error('Expected an 18-character Lake parcel number');
-  return id;
+  const keys = Object.keys(input);
+  const value = input[keys[0]];
+  if (keys.length !== 1 || !['parcel_id', 'request_identifier'].includes(keys[0]) ||
+      typeof value !== 'string' || !/^(?:\d{6}[A-Z0-9]{12}|\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{3}-[A-Z0-9]{5})$/i.test(value)) {
+    throw Error('Supply only one direct Lake parcel number');
+  }
+  return value.toUpperCase().replace(/-/g, '');
 }
 
-// Snapshot by parcel. Date ranges do not limit the history for a seed.
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map(parcel_id => ({ parcel_id }));
-  if (!Array.isArray(rows)) throw Error('Supply params.rows or params.parcel_ids');
-  return rows.map(row => ({ ...row, request_identifier: parcelId(row) }));
+// Enumerate parcels with permit activity. Fetch returns the complete parcel snapshot.
+export async function list({ from, to, tools }) {
+  for (const date of [from, to]) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || new Date(date).toISOString().slice(0, 10) !== date)
+      throw Error('Invalid permit search date');
+  }
+  if (from > to) throw Error('Reversed permit date range');
+  const end = new Date(Date.parse(to) + 86400000).toISOString().slice(0, 10);
+  const response = await tools.http.request({
+    method: 'GET',
+    url: 'https://gis.lakecountyfl.gov/lakegis/rest/services/PropertyAppraiser/PermitMap_Working/MapServer/1/query',
+    multiValueQueryString: {
+      where: ["BpmttIssDate >= DATE '" + from + "' AND BpmttIssDate < DATE '" + end + "'"],
+      outFields: ['ParcelNumber,BpmttIssDate,BpmtNumber,BRDescription'],
+      returnGeometry: ['false'], f: ['json'],
+    },
+  });
+  if (response.status !== 200) throw Error('Lake permit list HTTP ' + response.status);
+  const result = response.json();
+  if (result.error || !Array.isArray(result.features)) throw Error('Invalid Lake permit list');
+  const ids = new Set();
+  for (const { attributes: p } of result.features) {
+    if (!Number.isFinite(p.BpmttIssDate) || p.BpmttIssDate < Date.parse(from) || p.BpmttIssDate >= Date.parse(end))
+      throw Error('Out-of-range Lake permit');
+    if (!/\d/.test(p.BpmtNumber) ||
+        !/^(?:RESIDENTIAL (?:ADDS|BLDG)|COMMERCIAL - OTHER|NEW COMMERCIAL|MISC IMPROVEMENTS|DEMOLITION)\b/i.test(p.BRDescription)) continue;
+    ids.add(parcelId({ parcel_id: p.ParcelNumber }));
+  }
+  const rows = [...ids].map(request_identifier => ({ request_identifier }));
+  return { rows, listed_count: rows.length, truncated: Boolean(result.exceededTransferLimit) };
 }
 
 export async function fetch({ input, tools }) {

@@ -5,11 +5,6 @@
 // No model calls. One parser for every OCR engine and county; the rules describe document
 // wording (Fannie Mae/Freddie Mac uniform instruments, state-agency and commercial deeds of
 // trust, home-equity liens), not a particular source.
-// ---- parser ----
-// Rule-based mortgage field parser: OCR boxes -> reading-order text -> loan fields.
-// No model calls. One parser for every OCR engine and county; the rules describe document
-// wording (Fannie Mae/Freddie Mac uniform instruments, state-agency and commercial deeds of
-// trust, home-equity liens), not a particular source.
 
 // [text, left, top, height, width, confidence?], fractions of the page, top-left origin.
 
@@ -121,28 +116,16 @@ export function parseDate(s) {
   const m = /^([A-Za-z]{3,10})\.?\s*(\d{1,2})\s*[,.]?\s*(\d{4})/.exec(s.trim())
   if (!m) return null
   const word = m[1].toUpperCase()
-  // difflib.get_close_matches(word, MONTHS, n=1, cutoff=0.6): best score, ties to the larger name.
-  let month = -1
-  let score = 0.6
-  for (const [i, name] of MONTHS.entries()) {
-    const r = similarity(word, name)
-    if (r > score || (r === score && (month < 0 || name > MONTHS[month]))) [month, score] = [i, r]
-  }
+  const month = MONTHS.findIndex(
+    (name) =>
+      name === word || name.slice(0, 3) === word || (word === 'SEPT' && name === 'SEPTEMBER'),
+  )
   const [day, year] = [Number(m[2]), Number(m[3])]
   // An OCR slip such as "August 73" is not a date.
   if (month < 0 || day < 1 || day > 31 || year < 1900 || year > 2100) return null
   const pad = (n, w) => String(n).padStart(w, '0')
-  return `${pad(year, 4)}-${pad(month + 1, 2)}-${pad(day, 2)}`
-}
-
-export function termFromDates(note, maturity) {
-  if (!note || !maturity) return null
-  const [y1, m1] = note.split('-').map(Number)
-  const [y2, m2] = maturity.split('-').map(Number)
-  let months = (y2 - y1) * 12 + (m2 - m1)
-  const rem = ((months % 12) + 12) % 12
-  months += rem <= 2 ? -rem : rem >= 10 ? 12 - rem : 0
-  return months > 0 ? months : null
+  const iso = `${pad(year, 4)}-${pad(month + 1, 2)}-${pad(day, 2)}`
+  return new Date(iso).toISOString().slice(0, 10) === iso ? iso : null
 }
 
 const deaccent = (s) => s.normalize('NFKD').replace(/\p{M}/gu, '')
@@ -333,68 +316,24 @@ export function extract(input) {
   const text = unstamped(deaccent(input))
   const flat = text.replace(/\s+/g, ' ')
 
-  // MERS MIN: 18 digits passing Luhn, next to a MIN label or starting with 1 (MERS org ids do).
+  // MERS MIN: 18 digits passing Luhn, next to a MIN label.
   const mins = []
   for (const m of flat.matchAll(/(?<![\d-])(\d[\d\- ]{16,26}\d)(?!\d)/g)) {
     const digits = m[1].replace(/\D/g, '')
     if (digits.length !== 18 || !luhn(digits)) continue
     const label = /MIN\b[^0-9]{0,30}$/.test(flat.slice(Math.max(0, m.index - 40), m.index))
-    if (label || digits.startsWith('1')) mins.push({ label, at: m.index, digits })
+    if (label) mins.push({ label, at: m.index, digits })
   }
   mins.sort((x, y) => Number(y.label) - Number(x.label) || x.at - y.at)
   const mers_min = mins[0]?.digits ?? null
 
-  // Loan amount: "(U.S. $216,997.00)", tolerant to a stray character and 0-1 decimals,
-  // never the "15 U.S.C. § 7001" citation.
-  let loan_amount = null
-  const us = new RegExp(
-    String.raw`U\.?\s?S\.?(?!\.?\s?C\b)[^\d$]{0,4}[$S]\s*` + MONEY, // OCR may read "$" as "S"
+  // Only accept figures tied to the principal or the definition of the note.
+  const principal = new RegExp(
+    String.raw`(?:principal (?:amount|sum)|Note Amount|Borrower owes (?:the )?Lender)[^$]{0,260}?\$\s?` +
+      MONEY,
+    'i',
   ).exec(flat)
-  if (us) loan_amount = amountOf(us[1], us[2])
-  if (loan_amount === null) {
-    // Figures lost after "Dollars (U.S. $": the amount written in words just before them is
-    // the instrument's own amount. Never fall through to another note it mentions.
-    const lost = /Dollars\s*\(?\s*U\.?\s?S\.?\s*\$\s*(?!\s*\d)/i.exec(flat)
-    if (lost) loan_amount = amountInWords(flat.slice(Math.max(0, lost.index - 260), lost.index + 7))
-  }
-  if (loan_amount === null) {
-    // Label lost: the first $NNN,NNN inside the "Note" definition only.
-    const n = /promissory note|"Note" means/i.exec(flat)
-    if (n) {
-      const window = flat.slice(n.index, n.index + 900).split(/later than|"Riders"/i)[0]
-      const m = new RegExp(String.raw`\$\s?` + MONEY).exec(window)
-      if (m) loan_amount = amountOf(m[1], m[2])
-    }
-  }
-  if (loan_amount === null) {
-    // Other instruments name the principal in their own words: credit lines, reverse
-    // mortgages, commercial and agency loans. Recording fees and taxes never use these phrases.
-    const m = new RegExp(
-      String.raw`(?:principal (?:amou\w*|sum|balance)|Note Amount|in the (?:sum|amount) of|credit limit|Maximum Principal Balance|Maximum Credit)[^$]{0,140}?\$\s?` +
-        MONEY,
-      'i',
-    ).exec(flat)
-    if (m) loan_amount = amountOf(m[1], m[2])
-  }
-  if (loan_amount === null) {
-    // Any "... Dollars ($NNN,NNN.NN)" whose figures equal the words written before them.
-    for (const m of flat.matchAll(
-      new RegExp(
-        // "Dollars (U.S. $1,000.00)", "dollars & no cents (U.S. ) 146,000.00)" (the $ read as a
-        // bracket): safe only because the words must equal the figures.
-        String.raw`Dollars(?:\s*(?:&|and)\s*(?:no|zero)\s*cents)?\W{0,8}(?:U\.?\s?S\.?\s*)?[$)(]?\s?` +
-          MONEY,
-        'gi',
-      ),
-    )) {
-      const value = amountOf(m[1], m[2])
-      const words = amountInWords(flat.slice(Math.max(0, m.index - 260), m.index + 7))
-      if (value !== null && words !== null && Math.abs(words - value) < 0.5) {
-        loan_amount = value
-        break
-      }
-    }
-  }
+  const loan_amount = principal ? amountOf(principal[1], principal[2]) : null
 
   // Dates. "the 9th day of May, 2025" reads as "May 9, 2025".
   const dated = flat
@@ -406,23 +345,17 @@ export function extract(input) {
   const noteMatch =
     new RegExp(String.raw`promissory note dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
     new RegExp(String.raw`\bnote,?\s+dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
-    new RegExp(String.raw`\bis dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
-    new RegExp(String.raw`(?:Note|Agreement)\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated) ??
-    // The instrument's own date: "THIS MORTGAGE is made on May 9, 2025", "THIS HOMESTEAD
-    // LIEN CONTRACT AND DEED OF TRUST dated March 18, 2026", "This Mortgage is made this
-    // 9th day of May, 2025", 'THIS Deed of Trust ("Security Instrument") is given on ...'.
-    new RegExp(
-      String.raw`\b(?:THIS|This)\s+(?:(?:[A-Z][A-Za-z,'-]*|of|and|\([^()]{0,40}\))\s+){1,11}?(?:is\s+|was\s+)?(?:made|dated|executed|given)\b[^.]{0,20}?` +
-        DATE,
-    ).exec(dated) ??
+    new RegExp(String.raw`\bNote\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated) ??
     // A private lender's heading, "Date: December 3, 2026", when the note has "the same date".
     (/\bdated the same date as this\b/i.test(dated)
       ? new RegExp(String.raw`\bDate:\s*` + DATE).exec(dated)
       : null)
   const note_date = noteMatch ? parseDate(noteMatch[1]) : null
   const maturityMatch =
-    new RegExp(String.raw`later than\s+` + DATE, 'i').exec(dated) ??
-    new RegExp(String.raw`\blater\b[^.]{0,30}?than\W[^.]{0,15}?` + DATE, 'i').exec(dated) ??
+    new RegExp(
+      String.raw`\b(?:pay|repay|paid|payment)\b[^.]{0,140}?later than\s+` + DATE,
+      'i',
+    ).exec(dated) ??
     // Credit lines, balloon and commercial notes state the maturity date directly.
     new RegExp(
       String.raw`(?:maturity date,?\s*(?:of|is|shall be)?|upon maturity(?:\s+on)?|matures? on|maturing on|due (?:and payable )?(?:upon|on))\s*,?\s*` +
@@ -431,8 +364,7 @@ export function extract(input) {
     ).exec(dated)
   const maturity_date = maturityMatch ? parseDate(maturityMatch[1]) : null
 
-  // "due and payable 30 years from the date of this Deed of Trust"
-  const years = /\bpayable\s+(\d{1,2})\s+years from the date of this\b/i.exec(dated)
+  const term = /\b(?:loan|note) term\s*[:=-]?\s*(\d{1,3})\s*(years?|months?)\b/i.exec(dated)
 
   // Borrower(s)
   let raw = null
@@ -482,12 +414,6 @@ export function extract(input) {
     // principal address of ... (the "Mortgagors")", "(herein, the "Borrower" or "Mortgagor")".
     raw = namedBefore(flat, 'Borrower') ?? namedBefore(flat, 'Mortgagor')
   }
-  if (raw === null) {
-    // Label lost under a watermark: the first line of the Parties section.
-    m = /\bParties\b[^\n]*\n\W*(?:\(A\)\s*)?([^\n]+)/.exec(text)
-    // What is left of a misread '(A) "Borrower" is' is not part of the name.
-    if (m) raw = m[1].replace(/^\S{1,8}(?:\s\S{1,8})?\s+is\s+(?=[A-Z]{2})/, '')
-  }
   const borrowers = raw === null ? null : splitNames(raw, onePerLine)
 
   // Lender
@@ -530,61 +456,19 @@ export function extract(input) {
     const named = namedBefore(flat, 'Beneficiary')
     if (named && !/\bMERS\b|Electronic Registration/i.test(named)) lender = tidyLender(named)
   }
-  if (lender === null) {
-    // Label lost: the company line printed just above the lender's own street address.
-    const a = /Lender'?s address is\s+(\d+\s+[A-Za-z0-9 .]{6,40})/i.exec(flat)
-    if (a) {
-      const key = a[1]
-        .toUpperCase()
-        .replace(/[^A-Z0-9]/g, '')
-        .slice(0, 14)
-      const lines = text.split('\n')
-      for (let k = 1; k < lines.length; k++) {
-        if (
-          !lines[k]
-            .toUpperCase()
-            .replace(/[^A-Z0-9]/g, '')
-            .startsWith(key)
-        )
-          continue
-        const prev = lines[k - 1].trim()
-        if (
-          /\b(LLC|L\.L\.C|Inc|Corp|Corporation|Company|Bank|N\.A|Mortgage|Lending|Funding|Credit Union|Loans?|Financial|Group)\b/i.test(
-            prev,
-          )
-        ) {
-          lender = tidyLender(prev)
-          break
-        }
-      }
-    }
-  }
-
-  // Program: FHA / VA / USDA markers beat the GSE uniform-instrument footer.
-  const program =
-    /FHA Case|Modified for FHA|HUD Handbook|\bFHA\s+(?:[A-Z][a-z]+\s+){0,2}(?:Deed of Trust|Mortgage)\b|\bFHA\s+DEED OF TRUST\b/i.test(
-      flat,
-    )
-      ? 'FHA'
-      : /VA Case|Modified for VA|Veterans Affairs|VA Guaranteed|\b\d{2}-\d{2}-\d-\d{6,8}\b/i.test(
-            flat,
-          )
-        ? 'VA'
-        : /Rural Housing|Rural Development|USDA/i.test(flat)
-          ? 'USDA'
-          : /Fannie\s*Mae\s*\/\s*Freddie\s*Mac|UNIFORM INSTRUMENT/i.test(flat)
-            ? 'GSE'
-            : null
-
-  // Prepayment: a named rider, else the program rule (FHA/VA/USDA/GSE instruments have none).
-  const prepayment_penalty =
-    /Prepayment\s+(Fee\s+|Penalty\s+)?Rider|Prepayment\s+(Fee|Penalty)\b[^.]{0,60}?\bRider/i.test(
-      flat,
-    )
-      ? true
-      : program
-        ? false
+  // A uniform form or an unmarked rider says nothing about program or penalty.
+  const program = /FHA Case|Modified for FHA|FHA (?:Deed of Trust|Mortgage)\b/i.test(flat)
+    ? 'FHA'
+    : /VA Case|Modified for VA|VA Guaranteed/i.test(flat)
+      ? 'VA'
+      : /USDA (?:Guaranteed|Rural Development)/i.test(flat)
+        ? 'USDA'
         : null
+  const prepayment_penalty = /\bno prepayment (?:fee|penalty)\b/i.test(flat)
+    ? false
+    : riderTicked(flat, 'Prepayment Penalty Rider') === true
+      ? true
+      : null
 
   return {
     borrowers,
@@ -592,7 +476,7 @@ export function extract(input) {
     loan_amount,
     note_date,
     maturity_date,
-    term_months: termFromDates(note_date, maturity_date) ?? (years ? Number(years[1]) * 12 : null),
+    term_months: term ? Number(term[1]) * (/year/i.test(term[2]) ? 12 : 1) : null,
     mers_min,
     program,
     prepayment_penalty,
@@ -640,19 +524,48 @@ export function riderTicked(flat, name) {
   return mark === 'absent' ? null : mark
 }
 
-// An address ends at its ZIP code; without one, at the defined term or the next clause that
-// OCR ran into it ('(herein "Property', 'Address")', 'This Property includes').
-function trimAddress(v) {
-  // The ZIP comes after the street and city: a 5-digit house number ("12345 Main") is not it.
-  const zip = /^(.*?[A-Za-z].*?\b\d{5}(?:-\d{4})?)(?!\d)/.exec(v)
-  if (zip) return zip[1]
-  return v.split(
-    /\s*\(\s*(?:herein\s*)?["“”']{0,2}\s*Property\b|["“”']{1,2}\s*Property Address|\bAddress["”']*\)|\bThis Property includes|\bTOGETHER\b/i,
-  )[0]
+// Extract every explicit collateral clause. A bare street address or a party's
+// mailing address is insufficient, even if it is the only address on the form.
+function propertyCandidates(text) {
+  const flat = unstamped(text).replace(/\s+/g, ' ')
+  const found = []
+  const start =
+    /\b(?:Property Address\s*[:#]|(?:the )?(?:Real Property|Property|Premises) (?:located at|(?:or its )?address is commonly known as|(?:currently )?has the address of)\s*:?|has the (?:property )?address of,?)\s*/gi
+  for (const match of flat.matchAll(start)) {
+    const tail = flat.slice(match.index + match[0].length, match.index + match[0].length + 220)
+    const value = /^(\d[^;]{4,185}?\b(?:TX|Texas)[ ,]+\d{5}(?:-?\d{4})?)(?!\d)/i.exec(tail)?.[1]
+    if (
+      !value ||
+      /\b(?:address|lender|borrower|trustee|mailing|return to|P\.?\s*O\.?\s*Box)\b/i.test(value)
+    )
+      continue
+    if (
+      /^has the (?:property )?address/i.test(match[0]) &&
+      !/^(?:\s*\[?Zip Code\]?)?[\s.,("'“]*(?:herein\s+)?["“']?Property Address\b/i.test(
+        tail.slice(value.length),
+      )
+    )
+      continue
+    if (
+      /^[\s,;]*(?:(?:and|&|;)\s*\d|(?:unit|suite|apt|apartment|ste)\b|#\s*[A-Z0-9])/i.test(
+        tail.slice(value.length),
+      )
+    )
+      throw Error('Multiple collateral addresses or trailing unit')
+    const clean = (v) =>
+      v
+        .replace(/\s+/g, ' ')
+        .replace(/(?:\s*,\s*)+/g, ', ')
+        .trim()
+    const raw = value.replace(/\[\s*(?:State|Zip Code)\s*\]/gi, ' ')
+    const labels = /[[(|]\s*(?:Street|City)\s*[\])|!]/gi
+    found.push({
+      written: clean(raw.replace(labels, ' ').replace(/_+/g, ' ')),
+      line: clean(raw.replace(labels, ',').replace(/_+/g, ',')),
+    })
+  }
+  return found
 }
-
-// The form's "[Street]" and "[City]", as OCR reads them: they end the part before them.
-const ADDRESS_LABEL = /[[(|]\s*(?:Str|Ci[lt])\w*\s*[\])|!]?|\bIStre\w*/gi
 
 // Street and city labels printed under the blanks: "[Street]", "(City]", "[Zip Codel".
 function tidyPhrase(v, max) {
@@ -692,66 +605,9 @@ export function instrumentFacts(input) {
   // OCR reads the L of "L.L.P." as I, as in "I. I.P".
   if (trustee_name)
     trustee_name = fixLlc(trustee_name).replace(/,?\s+[LI1l]\.\s?[LI1l]\.\s?P\.?$/, ', L.L.P')
-  // "which currently has the address of 1 Main St [Street] City [City], Texas 75001 [Zip Code]
-  // ("Property Address")", "which has the address of ... (herein "Property Address")".
-  let property_address = null
-  let property_address_line = null
-  // A party's own mailing address ("MERS ... which has the address of P.O. Box 2026") is not
-  // the property's; nor is any P.O. Box.
-  for (const a of flat.matchAll(
-    /\bhas the (?:property )?address of,?\s+(.+?)(?=\(\s*(?:herein\s+)?["“]{0,2}Property Address|TO HAVE AND TO HOLD|TOGETHER WITH|Borrower covenants|\bhas the address of|$)/gi,
-  )) {
-    const before = flat
-      .slice(Math.max(0, a.index - 160), a.index)
-      .split(/[.;]\s/)
-      .at(-1) // the same sentence only
-    // '... ("MERS"), which has the address of', '..., Inc., which has the address of'
-    if (
-      /(?:\([^()]{0,80}\)|\b(?:Inc|LLC|Corporation|Company|MERS|Bank|N\.A)\.?)\s*,?\s*(?:which|who|that)?\s*$/i.test(
-        before,
-      )
-    )
-      continue
-    const printed = trimAddress(a[1].slice(0, 200))
-    const v = tidyPhrase(printed.replace(/_+/g, ' '), 200) // a form's blank lines are not text
-    // A street, not only "Texas 77070"; never a P.O. Box.
-    if (v && v.split(/\s+/).length >= 3 && !/^P\.?\s?O\.?\s*Box\b/i.test(v)) {
-      property_address = v
-      property_address_line = tidyPhrase(printed.replace(ADDRESS_LABEL, ' , '), 200)
-      break
-    }
-  }
-  if (!property_address) {
-    // A "Property Address: 1 Main St, City, ST 12345" line in the header or beside the parcel.
-    const line = /^.*?\bProperty Address\s*[:#]\s*(\d[^\n]{8,150})$/im.exec(text)
-    if (line) property_address = tidyPhrase(line[1], 200)
-  }
-  if (!property_address) {
-    // A line-of-credit form: "The Real Property or its address is commonly known as 1 Main St,
-    // City, FL 32225. The Real Property tax identification number is ...", up to the ZIP code.
-    const known = /\baddress is commonly known as\s+(\d.{5,180}?\b\d{5}(?:-\d{4})?)\b/i.exec(flat)
-    if (known) property_address = tidyPhrase(known[1], 200)
-  }
-  if (!property_address) {
-    // "the Premises located at: 1 Main St, City, AZ 85001 (the "Premises")"
-    const premises = /\bPremises located at:?\s+(\d.{5,180}?\b\d{5}(?:-\d{4})?)\b/i.exec(flat)
-    if (premises) property_address = tidyPhrase(premises[1], 200)
-  }
-  if (!property_address) {
-    // "Street Address: 1 Main St, City AZ 85001" beside the legal description. Not a party's own,
-    // and only when the document gives just one.
-    const found = [
-      ...flat.matchAll(/\bStreet Address:\s*(\d.{5,180}?\b\d{5}(?:-\d{4})?)\b/gi),
-    ].filter(
-      (m) =>
-        !/\b(?:Lender|Borrower|Trust(?:ee|or)|Beneficiary|Mortgag(?:or|ee)|Grant(?:or|ee)|Servicer|Return|Mail)/i.test(
-          flat.slice(Math.max(0, m.index - 80), m.index),
-        ),
-    )
-    const same = new Set(found.map((m) => m[1].toUpperCase().replace(/[^A-Z0-9]/g, '')))
-    if (same.size === 1) property_address = tidyPhrase(found[0][1], 200)
-  }
-  property_address_line ??= property_address
+  const property = propertyCandidates(text)[0]
+  const property_address = property?.written ?? null
+  const property_address_line = property?.line ?? null
   // Legal description as written (often "See Exhibit A") before the address clause.
   let legal_description = null
   const l =
@@ -781,35 +637,22 @@ export function instrumentFacts(input) {
       )[0],
       600,
     )
-  // A watermark across the city can change one letter ("Prisco"). The legal description names the
-  // same city ("an Addition to the City of Frisco"): where they differ by one letter, it wins.
-  const city = /\b(?:City|Town) of ([A-Za-z]{5,})\b/i.exec(legal_description ?? '')?.[1]
-  if (city) {
-    const fix = (line) =>
-      line?.replace(/(,\s*)([A-Za-z]+)(?=[\s,]+(?:[A-Za-z]+[\s,]+)?\d{5}\b)/g, (all, comma, word) =>
-        word.length === city.length &&
-        [...word.toUpperCase()].filter((c, i) => c !== city.toUpperCase()[i]).length === 1
-          ? comma + city
-          : all,
-      ) ?? null
-    property_address = fix(property_address)
-    property_address_line = fix(property_address_line)
-  }
   const condominium_rider = riderTicked(flat, 'Condominium Rider')
   const pud_rider = riderTicked(flat, 'Planned Unit Development Rider')
   const arm = riderTicked(flat, 'Adjustable Rate Rider')
-  const interest_rate_type = arm === true ? 'Adjustable' : arm === false ? 'Fixed' : null
+  const interest_rate_type = arm === true ? 'Adjustable' : null
   const second = riderTicked(flat, 'Second Home Rider')
-  const loan_purpose = /PURCHASE MONEY/i.test(flat)
-    ? 'Purchase'
-    : /renewal and extension|\brefinanc/i.test(flat)
-      ? 'Refinance'
-      : null
-  const lien_priority = /\b(?:subordinate|second|junior)\s+lien\b/i.test(flat)
-    ? 'SecondLien'
-    : /\bfirst lien\b/i.test(flat)
-      ? 'FirstLien'
-      : null
+  const loan_purpose =
+    /\b(?:this is a |purpose:\s*)purchase money (?:loan|mortgage|deed of trust)/i.test(flat)
+      ? 'Purchase'
+      : /\b(?:this loan is a |purpose:\s*)refinance\b/i.test(flat)
+        ? 'Refinance'
+        : null
+  const priority =
+    /\b(?:this (?:loan|instrument|deed of trust) (?:is|secures) a|lien priority:) (first|second) lien\b/i.exec(
+      flat,
+    )
+  const lien_priority = priority ? (/first/i.test(priority[1]) ? 'FirstLien' : 'SecondLien') : null
   return {
     trustee_name,
     property_address,
@@ -962,47 +805,6 @@ export function amountInWords(text) {
   return null
 }
 
-// Florida clerks print the two taxes a mortgage paid on its first page: "INT. TAX PD (F.S. 199)
-// $200.00, DOC TAX PD (F.S. 201.08) $350.00", "MORTGAGE DOC ST $350.00 INTANGIBLE TAX $200.00",
-// "MTG DOC: $350.00 INT TAX: $200.00". Both follow from the amount: 0.2% of it, and 35 cents for
-// each $100 or part of it. Null unless both are printed, each with one value.
-export function floridaTaxes(text) {
-  const flat = text.replace(/\s+/g, ' ')
-  const only = (label) => {
-    const found = new Set(
-      [
-        ...flat.matchAll(new RegExp(label + String.raw`[^$]{0,24}?[$S]\s?([\d,]+\.\d{2})\b`, 'gi')),
-      ].map((m) => Number(m[1].replace(/,/g, ''))),
-    )
-    return found.size === 1 ? [...found][0] : null
-  }
-  const intangible = only(String.raw`\bINT(?:ANGIBLE|\.)?\s+TAX`)
-  const stamps = only(String.raw`\b(?:DOC\.?\s+TAX|MORTGAGE\s+DOC\.?\s+ST|MTG\s+DOC)`)
-  return intangible && stamps ? { intangible, stamps } : null
-}
-
-const taxed = (amount, tax) =>
-  Math.abs(amount * 0.002 - tax.intangible) < 0.0051 &&
-  Math.abs(Math.ceil(amount / 100) * 0.35 - tax.stamps) < 0.0051
-
-// A misread digit in the loan amount ("$180,000.00" for $100,000.00), found by the taxes paid on
-// it. Corrected only when changing one digit gives exactly one amount that both taxes agree with;
-// null when they disagree and nothing else supports the figure. A renewal may be taxed on its new
-// money only, so a figure that equals the amount in words is kept whatever the taxes.
-export function amountByTaxes(amount, texts) {
-  const taxes = texts.map(floridaTaxes).filter((t) => t !== null)
-  if (!taxes.length || taxes.some((t) => taxed(amount, t))) return amount
-  if (texts.some((t) => Math.abs((amountInWords(t) ?? 0) - amount) < 0.5)) return amount
-  const cents = amount.toFixed(2)
-  const close = new Set()
-  for (let i = 0; i < cents.length; i++)
-    for (let d = i ? 0 : 1; d < 10 && cents[i] !== '.'; d++) {
-      const other = Number(cents.slice(0, i) + d + cents.slice(i + 1))
-      if (other !== amount && taxes.some((t) => taxed(other, t))) close.add(other)
-    }
-  return close.size === 1 ? [...close][0] : null
-}
-
 const days = (a, b) => (Date.parse(b) - Date.parse(a)) / 86400000
 
 export function checkRecord(
@@ -1020,7 +822,7 @@ export function checkRecord(
   const recorded = /^\d{4}-\d{2}-\d{2}/.exec(recordDate)?.[0]
   if (record.note_date || record.end_date) {
     dates = 'pass'
-    if (record.note_date && recorded && days(record.note_date, recorded) < -1) dates = 'fail'
+    if (record.note_date && recorded && record.note_date > recorded) dates = 'fail'
     if (record.note_date && record.end_date && record.end_date <= record.note_date) dates = 'fail'
     // A note years older than its recording is possible (modifications) but worth a look.
     if (dates === 'pass' && record.note_date && recorded && days(record.note_date, recorded) > 730)
@@ -1079,7 +881,7 @@ function possibleDates(record) {
   let end = record.end_date ?? null
   let term = record.term_months ?? null
   const recorded = /^\d{4}-\d{2}-\d{2}/.exec(record.recordDate)?.[0]
-  if (note && recorded && Date.parse(note) - Date.parse(recorded) > 86400000) {
+  if (note && recorded && note > recorded) {
     note = null
     term = null
   }
@@ -1210,7 +1012,6 @@ const mortgageType = {
   FHA: 'Fha',
   VA: 'Va',
   USDA: 'UsdaRuralDevelopment',
-  GSE: 'Conventional',
 }
 // Fields read again from the following page when the first pages left them blank: the
 // property clause, parcel number and riders often continue there. Party names and the MERS
@@ -1237,7 +1038,7 @@ const nextPageFields = [
 
 const isBlank = (v) => v === null || v === undefined || (Array.isArray(v) && !v.length)
 const sameValue = (a, b) => JSON.stringify(a) === JSON.stringify(b)
-const engineOrder = (t) => ['vision', 'livetext'].filter((e) => t[e] !== undefined)
+const engineOrder = (t) => ['vision', 'livetext', 'tesseract'].filter((e) => t[e] !== undefined)
 
 // A county cover sheet (e-recording receipt, return-to page) carries none of the instrument's
 // own wording; the mortgage itself then starts on the next page. It is short; a full page of an
@@ -1252,12 +1053,11 @@ export function isCoverSheet(text) {
   )
 }
 
-// Tick boxes: OCR can read a ticked one as empty, so when the engines differ nobody knows.
-const tickBoxes = ['condominium_rider', 'pud_rider', 'interest_rate_type', 'occupancy']
+// Omit optional fields with conflicting OCR readings.
 function pick(name, order, results) {
   const value = (e) => results[e][name]
   const read = order.filter((e) => !isBlank(value(e)))
-  if (tickBoxes.includes(name) && read.some((e) => !sameValue(value(e), value(read[0])))) return
+  if (read.some((e) => !sameValue(value(e), value(read[0])))) return
   return read[0]
 }
 
@@ -1324,13 +1124,11 @@ export function coverParcel(reading, texts) {
 export function finish(reading, recordDate, texts) {
   const f = reading.fields
   const all = Object.values(texts).filter((t) => typeof t === 'string')
-  const amount = f.loan_amount === null ? null : amountByTaxes(f.loan_amount, all)
-  const term = termFromDates(f.note_date, f.maturity_date) ?? f.term_months
+  const amount = f.loan_amount
+  const term = f.term_months
   const review = reading.review.filter(
     (r) => !keyFields.some((k) => r === 'missing ' + k && !isBlank(f[k])),
   )
-  if (amount !== f.loan_amount)
-    review.push(`loan_amount ${f.loan_amount} does not match the taxes paid, used ${amount}`)
   const fields = {
     loan_amount: amount,
     note_amount: amount,
@@ -1351,7 +1149,7 @@ export function finish(reading, recordDate, texts) {
     loan_purpose: f.loan_purpose,
     lien_priority: f.lien_priority,
     occupancy: f.occupancy,
-    // Names read from the document. The county index stays the source of truth for parties.
+    // Only names explicitly identified in the mortgage.
     lender_name: f.lender,
     borrower_names: f.borrowers,
   }
@@ -1376,7 +1174,7 @@ export function finish(reading, recordDate, texts) {
 // The pages' text per engine, numbered from 1 as the parser expects.
 function textsOf(pages) {
   const texts = {}
-  for (const engine of ['vision', 'livetext']) {
+  for (const engine of ['vision', 'livetext', 'tesseract']) {
     if (!pages.length || pages.some((p) => typeof p[engine] !== 'string')) continue
     texts[engine] = pages.map((p, i) => `=== PAGE ${i + 1} ===\n` + p[engine]).join('\n')
   }
@@ -1391,7 +1189,9 @@ export const pagesToRead = 4
 // skipped (its parcel number still counts); fields still blank after the first two pages of
 // the instrument are read again with the next page.
 export function record(pages, recordDate) {
-  const cover = pages.length > 1 && isCoverSheet(pages[0].vision ?? pages[0].livetext ?? '')
+  const cover =
+    pages.length > 1 &&
+    isCoverSheet(pages[0].vision ?? pages[0].livetext ?? pages[0].tesseract ?? '')
   const start = cover ? 1 : 0
   const first = pages.slice(start, start + 2)
   let reading = read(textsOf(first))
@@ -1406,18 +1206,16 @@ export function record(pages, recordDate) {
   }
   if (cover) reading = coverParcel(reading, textsOf([pages[0]]))
   const all = textsOf(used.map((n) => pages[n - 1]))
-  // Where one engine misread the address, the other's may still be whole.
-  const addresses = [reading.fields, ...engineOrder(all).map((e) => extract(all[e]))].flatMap((f) =>
-    f.property_address
-      ? [{ written: f.property_address, line: f.property_address_line ?? f.property_address }]
-      : [],
+  // Check all OCR pages and engines for competing addresses, including later clauses.
+  const addresses = pages.flatMap((page) =>
+    engineOrder(page).flatMap((engine) => propertyCandidates(page[engine])),
   )
   return { ...finish(reading, recordDate, all), pages: used, addresses }
 }
 
 // ---- address-repair ----
 // US address rules: split a printed address into its parts.
-export const { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, REASONS } = (() => {
+export const { parseAddress, schemaProblem } = (() => {
   // Deterministic US site-address repair for Elephant county data.
   // Same input -> same output, no network, no model. Every address ends as `repaired` or one reason code.
 
@@ -1800,24 +1598,6 @@ export const { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, 
       parts.splice(1, 1)
     }
     if (parts.length < 2) {
-      // Comma-less "100 SAMPLE FORD RD TESTVILLE NC" when the seed carries city_name and state_code.
-      if (hint?.city && hint?.state && out.street) {
-        const hc = clean(String(hint.city))
-        const hs = clean(String(hint.state))
-        if (hc && /^[A-Z]{2}$/.test(hs)) {
-          const esc = hc.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          const hm = out.street.match(
-            new RegExp(`^(.+?)\\s+${esc}\\s+${hs}(?:\\s+(\\d{5})(?:-?(\\d{4}))?)?$`),
-          )
-          if (hm) {
-            out.street = hm[1].trim()
-            out.city = hc
-            out.state = hs
-            out.zip = hm[2] ?? null
-            out.zip4 = hm[3] && hm[3] !== '0000' ? hm[3] : null
-          }
-        }
-      }
       return out
     }
     let last = parts[parts.length - 1]
@@ -1879,12 +1659,14 @@ export const { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, 
     for (let i = 0; i < toks.length; i++) {
       const t = toks[i]
       if (t.startsWith('#') && t.length > 1) {
+        if (unit || i !== toks.length - 1) return { status: 'reason', reason: 'AMBIGUOUS_UNIT' }
         unit = t.slice(1)
         toks = toks.slice(0, i)
         unitSource = 'designator'
         break
       }
       if (UNIT_DESIGNATOR.test(t) && i + 1 < toks.length && i > 0) {
+        if (unit) return { status: 'reason', reason: 'AMBIGUOUS_UNIT' }
         unit = toks
           .slice(i + 1)
           .join(' ')
@@ -1941,7 +1723,8 @@ export const { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, 
       }
       // City repeated after the street ("100 SAMPLE DR TESTVILLE, TESTVILLE") or a designator with no value ("APT").
       if (rest.length && line.city && rest.join(' ') === line.city) rest = []
-      if (rest.length === 1 && UNIT_DESIGNATOR.test(rest[0])) rest = []
+      if (rest.length === 1 && UNIT_DESIGNATOR.test(rest[0]))
+        return { status: 'reason', reason: 'MISSING_UNIT' }
       if (rest.length && !unit) {
         // Anything else after the street must look like a unit; "& 41 SAMPLE W", "CR 23D", "- CR 23A N" do not.
         if (rest.length !== 1 || !TRAILING_UNIT.test(rest[0]))
@@ -1991,89 +1774,7 @@ export const { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, 
     return null
   }
 
-  const CONDO_TYPES = new Set([
-    'Condominium',
-    'DetachedCondominium',
-    'NonWarrantableCondo',
-    'Cooperative',
-    'Unit',
-    'Apartment',
-    'Timeshare',
-  ])
-  // Land without a home on it. A home and its empty lot often share one situs address; that is not a unit.
-  const NOT_A_HOME = new Set(['LandParcel', 'VacantLand', 'ResidentialCommonElementsAreas'])
-  /** A row counts as a home unless its property type says it is land only. Unknown types count as homes. */
-  const isHome = (r) => !NOT_A_HOME.has(r.propertyType)
-
-  /**
-   * Decision D3, as agreed Dec 3: a unit is required for condo-like properties, or when two or more
-   * HOMES share one street address. Land sharing an address with a home does not make it a unit.
-   */
-  function unitRequired({
-    propertyType,
-    ownershipEstateType,
-    homesAtStreetAddress,
-    parcelsAtStreetAddress,
-  }) {
-    const homes = homesAtStreetAddress ?? parcelsAtStreetAddress ?? 1
-    return CONDO_TYPES.has(propertyType) || CONDO_TYPES.has(ownershipEstateType) || homes > 1
-  }
-
-  const streetKey = (f) =>
-    [
-      f.street_number,
-      f.street_pre_directional_text,
-      f.street_name,
-      f.street_suffix_type,
-      f.street_post_directional_text,
-      f.postal_code,
-    ].join('|')
-  const fullKey = (f) => streetKey(f) + '|' + (f.unit_identifier ?? '')
-
-  /**
-   * Repair one county's site addresses.
-   * rows: [{ id, parcelId|null, text, propertyType?, ownershipEstateType? }]
-   * Returns rows with { status: 'repaired', fields } or { status: 'reason', reason }. Order kept.
-   * Sharing is counted within one class (homes with homes, land with land), so a home and its empty
-   * lot at one address are each matched to their own parcel.
-   */
-  function repairCounty(rows) {
-    const parsed = rows.map((r) => ({ r, p: parseAddress(r.text) }))
-    const byStreet = new Map(),
-      byFull = new Map()
-    const add = (m, k, v) => {
-      if (!m.has(k)) m.set(k, new Set())
-      m.get(k).add(v)
-    }
-    for (const { r, p } of parsed) {
-      if (p.status !== 'parsed' || !r.parcelId) continue
-      const cls = isHome(r) ? 'H' : 'L'
-      add(byStreet, cls + streetKey(p.fields), r.parcelId)
-      add(byFull, cls + fullKey(p.fields), r.parcelId)
-    }
-    return parsed.map(({ r, p }) => {
-      if (p.status !== 'parsed') return { id: r.id, status: 'reason', reason: p.reason }
-      if (!r.parcelId) return { id: r.id, status: 'reason', reason: 'NO_PARCEL_MATCH' }
-      const cls = isHome(r) ? 'H' : 'L'
-      const homes = cls === 'H' ? byStreet.get('H' + streetKey(p.fields)).size : 1
-      if (unitRequired({ ...r, homesAtStreetAddress: homes }) && !p.fields.unit_identifier)
-        return { id: r.id, status: 'reason', reason: 'UNIT_REQUIRED_NOT_FOUND' }
-      if (byFull.get(cls + fullKey(p.fields)).size > 1)
-        return { id: r.id, status: 'reason', reason: 'MULTIPLE_PARCEL_MATCH' }
-      return { id: r.id, status: 'repaired', fields: p.fields, unitSource: p.unitSource }
-    })
-  }
-
-  const REASONS = [
-    'NO_ADDRESS_TEXT',
-    'NO_HOUSE_NUMBER',
-    'UNPARSEABLE',
-    'SCHEMA_PATTERN_FAIL',
-    'NO_PARCEL_MATCH',
-    'MULTIPLE_PARCEL_MATCH',
-    'UNIT_REQUIRED_NOT_FOUND',
-  ]
-  return { parseAddress, schemaProblem, isHome, unitRequired, repairCounty, REASONS }
+  return { parseAddress, schemaProblem }
 })()
 
 // ---- address ----
@@ -2137,8 +1838,6 @@ const STATES = {
   WY: 'WYOMING',
 }
 // Suffixes that end a street far more often than they start a city's name ("Lake", "Port", "Park").
-const PLAIN_SUFFIX = new Set(['Ave', 'Blvd', 'Cir', 'Ct', 'Dr', 'Ln', 'Pkwy', 'Pl', 'Rd', 'St'])
-
 const parseLine = (text) => parseAddress(text, undefined)
 
 // A county's name as the lexicon lists it, from its short name ("san-diego-ca", "duval").
@@ -2151,10 +1850,7 @@ export function countyName(county, state) {
     .replace(/^St /, 'St. ')
 }
 
-// "100 TEST RD TAMPA" with nothing between the street and the city. Every place where a street could
-// end is tried with the address rules. More than one that works is a guess ("TEST RD WEST PALM
-// BEACH"), unless only one ends in a plain suffix ("TEST RD LAKE WORTH"): no address is better than
-// a wrong one, which would tie the loan to another property.
+// A comma-less street and city need a unique valid split.
 function splitCity(text, tail) {
   const words = text.split(' ')
   const found = []
@@ -2164,29 +1860,27 @@ function splitCity(text, tail) {
     const parsed = parseLine(`${words.slice(0, i).join(' ')}, ${city}, ${tail}`)
     if (parsed.status === 'parsed' && parsed.fields.street_suffix_type) found.push(parsed)
   }
-  if (found.length === 1) return found[0]
-  const plain = found.filter((p) => PLAIN_SUFFIX.has(p.fields.street_suffix_type))
-  return plain.length === 1 ? plain[0] : null
+  return found.length === 1 ? found[0] : null
 }
 
-// `text` is the property address as the document prints it; `state` and `county` are where the loan
-// was recorded, which is where its property is.
-export function normalizeAddress(text, state, county) {
+// The state must appear on the instrument. The recorder alone cannot prove situs county.
+export function normalizeAddress(text, state) {
   const code = state.toUpperCase()
-  let line = text
+  const line = text
     .toUpperCase()
     .replace(/\./g, '')
     .replace(/_+/g, ',') // a blank line of the form, which OCR reads as underscores, ends a part
     .replace(/\s+/g, ' ')
     .replace(/(?:\s*,\s*)+/g, ', ')
     .replace(/^[ ,]+|[ ,]+$/g, '')
-  // "535W SAMPLE AVE" is 535 W with the space lost. "12E" may be a number of its own.
-  const joined = /^(\d+)(N[EW]?|S[EW]?|E|W) (\S+)/.exec(line)
-  if (joined) {
-    if (joined[2] === 'E' || /^(?:N[EW]?|S[EW]?|E|W)$/.test(joined[3]))
-      return { reason: 'HOUSE_NUMBER_UNCLEAR' }
-    line = line.replace(/^(\d+)/, '$1 ')
-  }
+  if (
+    /\b(?:UNKNOWN|UNAVAILABLE|UNASSIGNED|NONE|TBD|TBA|UNDETERMINED|PLACEHOLDER|N\/?A|XXX+)\b/.test(
+      line,
+    ) ||
+    /^\d+(?:N[EW]?|S[EW]?|E|W)\b/.test(line) ||
+    /\b0{5}(?:-\d{4})?$/.test(line)
+  )
+    return { reason: 'UNCLEAR_ADDRESS' }
   // The recording state at the end, spelled out or as its code, always as ", FL 33602". The bare
   // code needs a comma or a ZIP code beside it: "1 OAK CT" ends in a court, not in Connecticut.
   const end = new RegExp(
@@ -2207,7 +1901,8 @@ export function normalizeAddress(text, state, county) {
   )
   const parts = body.split(', ')
   const between = parts.slice(1, end || !/^[A-Z]{2}(?: \d{5}.*)?$/.test(parts.at(-1)) ? -1 : -2)
-  if (between.some((part) => !/^#?\d[0-9A-Z-]{0,5}$/.test(part))) return { reason: 'EXTRA_PART' }
+  if (between.length > 1 || between.some((part) => !/^#?\d[0-9A-Z-]{0,5}$/.test(part)))
+    return { reason: 'EXTRA_PART' }
   let parsed = parseLine(tail ? `${body}, ${tail}` : body)
   if (tail && !body.includes(',') && !(parsed.status === 'parsed' && parsed.fields.city_name))
     parsed = splitCity(body, tail) ?? { status: 'reason', reason: 'CITY_NOT_SEPARATE' }
@@ -2216,9 +1911,17 @@ export function normalizeAddress(text, state, county) {
   if (f.state_code && f.state_code !== code) return { reason: 'OTHER_STATE' }
   if (!f.postal_code && /^\d{5}(-\d{4})?$/.test(f.unit_identifier ?? ''))
     return { reason: 'ZIP_READ_AS_UNIT' }
-  // A street alone would be one address for every town that has it.
-  if (!f.city_name && !f.postal_code) return { reason: 'NO_CITY_OR_ZIP' }
-  // The same fields, always all of them, as the county's address: the CID depends on them.
+  if (
+    !f.city_name ||
+    !f.postal_code ||
+    f.state_code !== code ||
+    !/[A-Z]/.test(f.street_name) ||
+    /\b(?:APT|APARTMENT|UNIT|SUITE|STE|BLDG|ROOM|LOT)\b|#/.test(
+      f.street_name + ' ' + f.city_name,
+    ) ||
+    (f.unit_identifier && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(f.unit_identifier))
+  )
+    return { reason: 'INCOMPLETE_OR_AMBIGUOUS_ADDRESS' }
   return {
     address: {
       street_number: f.street_number,
@@ -2234,44 +1937,13 @@ export function normalizeAddress(text, state, county) {
       municipality_name: null,
       route_number: null,
       country_code: 'US',
-      county_name: countyName(county, state),
     },
   }
 }
 
 // ---- transform ----
-// The Mortgage group of the Elephant lexicon, written by the Elephant CLI
-// (`elephant-cli transform --data-group Mortgage`). `writeLoans` below OCRs each loan's PDF with the
-// CLI's ocr() (Apple Vision and LiveText on macOS, Tesseract on Linux), reads it with `record`, and
-// writes each loan with the address it secures and its borrowers.
-//   loan -loan_has_address-> normalized_address (required since lexicon #238)
-//   parcel -parcel_has_loan-> loan            only with a Seed (parcel.json)
-//   person|company -person_has_loan|company_has_loan-> loan
-// The address is split into parts by the address rules above. A loan whose address is
-// missing or cannot be split fails with the reason: the lexicon has no place for free text, and no
-// loan without an address. With a Seed, the parcel is the Seed's own record (same content, same
-// CID), so the loan joins the county's property. Without one the group is a Seedless Mortgage
-// group, keyed by its own root CID. The CLI embeds the PDF as a source_document
-// (`transform --embed-captures`); the group has no file.
-
-// The property's seed for a record, or why the loan is held back. `parcelIdentifier` is the
-// county's own rule; without one every loan is held.
-export function seed(rec, parcelIdentifier) {
-  if (!rec.parcel_id) return { held: 'no parcel number on the document' }
-  if (!parcelIdentifier)
-    return {
-      held: 'no parcel rule for this county',
-    }
-  const parcel = parcelIdentifier(rec.parcel_id)
-  if (!parcel)
-    return { held: `parcel ${rec.parcel_id} is not in ${rec.county}'s parcel number form` }
-  if (typeof rec.property_address !== 'string')
-    return {
-      held: "no property address on the document (the property's Seed is its address and parcel)",
-    }
-  return { parcel, address: rec.property_address }
-}
-
+// Only the recorded mortgage can establish collateral. Parcel links require
+// independently validated parcel evidence, which this source does not supply.
 const ORG =
   /\b(?:LLC|L\.L\.C|INC|TRUST|CORP|CORPORATION|COMPANY|LP|LLP|LTD|BANK|ASSOCIATION|HOLDINGS|PROPERTIES|INVESTMENTS?|PARTNERS|FUND|CHURCH|MINISTRIES)\b/i
 const ROLE = /\b(?:TRUSTEE|TR|ET UX|ET VIR)\b\.?/gi
@@ -2304,206 +1976,202 @@ export function personName(name) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// OCR can misread a lone initial ("T." as "I"). The clerk typed the same name: when all its other
-// words agree, the clerk's initial wins. Any other difference keeps the document's name.
-export function clerkInitial(name, grantors) {
-  const words = name.split(' ')
-  const at = words.findIndex((w) => w.length === 1)
-  if (at < 0 || words.filter((w) => w.length === 1).length > 1) return name
-  const rest = words.filter((_, i) => i !== at)
-  const initials = new Set(
-    grantors.flatMap((grantor) => {
-      const typed = grantor
-        .toUpperCase()
-        .split(/[^A-Z0-9'-]+/)
-        .filter(Boolean)
-      const one = typed.filter((w) => w.length === 1)
-      const others = typed.filter((w) => w.length > 1)
-      return one.length === 1 && others.sort().join(' ') === [...rest].sort().join(' ') ? one : []
-    }),
-  )
-  if (initials.size === 1) words[at] = [...initials][0]
-  return words.join(' ')
-}
-
-// One loan to write: what the county index says about it, and where its pages are.
-
-// OCR runs inside the handler: about 1.5 s a page with Vision and LiveText, documents up to 100 pages.
 export const config = { timeoutMs: 300000 }
 
-// Write a Seed record. `elephant-cli transform` leaves the seed's records to the handler; `package`
-// writes them itself (reserved names). Either way it is the seed's record, so the same CID.
-async function seedRecord(writeJson, name, value) {
-  try {
-    await writeJson(name, value)
-  } catch (error) {
-    if (!/Reserved output name/.test(String(error))) throw error
-  }
-}
-
-// Write each loan with its address and its borrowers.
-export async function writeLoans(helpers, fips, loans) {
-  const { input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship } = helpers
-  if (input.parcel) await seedRecord(writeJson, 'parcel', input.parcel)
-  let k = 0
-  for (const loan of loans) {
-    k++
-    const pages = []
-    // Only the first pages: the fields are there (record reads no further), and a long document
-    // costs no more than a short one. An elephant-cli before `pages` reads every page.
-    if ('document' in loan)
-      pages.push(...ocr(readCaptureBytes(loan.document), { engines: true, pages: pagesToRead }))
-    for (const page of 'pages' in loan ? loan.pages : []) {
-      const text = {}
-      for (const engine of ['vision', 'livetext'])
-        if (page[engine]) text[engine] = await readCapture(page[engine])
-      pages.push(text)
+async function writeLoan(helpers, fips, loan, pdf) {
+  const { ocr, writeJson, writeRelationship } = helpers
+  const pages = ocr(pdf, { engines: true, pages: pagesToRead })
+  const { fields, addresses, checks } = record(pages, loan.recordDate)
+  // A conflicting recording stamp is grounds to stop even if the viewer metadata agrees.
+  for (const page of pages) {
+    for (const engine of engineOrder(page)) {
+      const text = page[engine]
+      for (const stamp of text.matchAll(
+        /^\s*(?:instrument|document)\s*(?:no\.?|number|#)\s*[:#]?\s*([\d-]{7,})\b/gim,
+      ))
+        if (stamp[1] !== loan.instrumentNumber) throw Error('Conflicting recorded instrument stamp')
+      for (const stamp of text.matchAll(
+        /^\s*(?:recorded(?: on| date)?|recording date)\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{4})\b/gim,
+      ))
+        if (parseDate(stamp[1]) !== loan.recordDate) throw Error('Conflicting recording date stamp')
     }
-    const { fields, addresses } = record(pages, loan.recordDate)
-    const rec = { ...loan, ...fields }
-    // The address the loan secures: the one its document prints, or else the Seed's.
-    const seeded = input.address?.unnormalized_address
-    if (!addresses.length && seeded) addresses.push({ written: seeded, line: seeded })
-    if (!addresses.length)
-      throw new Error(`Loan ${loan.instrumentNumber}: no property address on its first pages`)
-    const results = addresses.map(({ line }) => normalizeAddress(line, loan.state, loan.county))
-    const best = results.findIndex((r) => 'address' in r)
-    const result = results[Math.max(best, 0)]
-    if ('reason' in result)
-      throw new Error(
-        `Loan ${loan.instrumentNumber}: address cannot be normalized (${result.reason}): ${addresses[0].line}`,
-      )
-    if (rec.property_address) rec.property_address = addresses[best].written
-    const { address } = result
-    const loanName = `loan_${k}`
-    await writeJson(loanName, toLoan(rec, fips))
-    if (input.parcel)
-      await writeRelationship({
-        type: 'parcel_has_loan',
-        name: `parcel_has_loan_${k}`,
-        from: 'parcel',
-        to: loanName,
-      })
-    await writeJson(`normalized_address_${k}`, address)
-    await writeRelationship({
-      type: 'loan_has_address',
-      name: `loan_has_address_${k}`,
-      from: loanName,
-      to: `normalized_address_${k}`,
+  }
+  if (!addresses.length) throw Error('Missing recorded property address')
+  const normalized = addresses.map(({ line }) => normalizeAddress(line, loan.state))
+  const { address } = normalized[0]
+  if (!address || normalized.some((r) => !sameValue(r.address, address)))
+    throw Error('Ambiguous or unsupported recorded property address')
+
+  const legal = [fields.legal_description, ...loan.legals].filter(Boolean).join(' ')
+  const jurisdiction =
+    /\b(?:property|premises)\s+(?:(?:is |being )?(?:located|situated) )?in (?:the )?(?:County of (\w+)|(\w+) County)\b/gi
+  const locations = pages.flatMap((page) =>
+    engineOrder(page).flatMap((engine) => [
+      ...page[engine].replace(/\s+/g, ' ').matchAll(jurisdiction),
+    ]),
+  )
+  if (locations.some((m) => (m[1] || m[2]).toLowerCase() !== loan.county))
+    throw Error('Recorded property jurisdiction disagrees with index')
+  if (locations.length) address.county_name = countyName(loan.county, loan.state)
+  const units = [
+    ...legal.matchAll(
+      /\b(?:UNIT|APT|APARTMENT)\s*(?:NO\.?|NUMBER|#)?\s*([A-Z0-9-]*\d[A-Z0-9-]*)\b/gi,
+    ),
+  ]
+  if (
+    ((fields.condominium_rider || /\bCONDOMINIUM\b/i.test(legal)) && !address.unit_identifier) ||
+    units.some((m) => m[1].toUpperCase() !== address.unit_identifier)
+  )
+    throw Error('Missing or conflicting collateral unit')
+  if (checks.dates === 'fail' || checks.engines === 'fail')
+    throw Error('Conflicting loan dates or OCR readings')
+  if (checks.amount_words === 'fail') fields.loan_amount = fields.note_amount = null
+  const rec = { ...loan, ...fields, property_address: addresses[0].written }
+  const { input } = helpers
+  const link = async (type, from, to) =>
+    writeRelationship({
+      type,
+      from,
+      to,
+      name: 'rel_' + from + '_' + to,
     })
-    let b = 0
-    for (const printed of rec.borrower_names ?? []) {
-      b++
-      const raw = clerkInitial(printed, loan.grantors ?? [])
-      if (ORG.test(raw)) {
-        const name = `company_${k}_${b}`
-        await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
-        await writeRelationship({
-          type: 'company_has_loan',
-          name: `company_has_loan_${k}_${b}`,
-          from: name,
-          to: loanName,
-        })
-        continue
-      }
-      const person = personName(raw)
-      if (!person) continue
-      const name = `person_${k}_${b}`
-      await writeJson(name, {
-        ...person,
-        prefix_name: null,
-        birth_date: null,
-        us_citizenship_status: null,
-        veteran_status: null,
-      })
+  const loanName = 'loan_1'
+  await writeJson(loanName, toLoan(rec, fips))
+  await writeJson('normalized_address_1', address)
+  await writeRelationship({
+    type: 'loan_has_address',
+    name: 'loan_has_address_1',
+    from: loanName,
+    to: 'normalized_address_1',
+  })
+  // The index establishes recording identity. The viewer establishes collateral
+  // and borrowers. Link each request to its own embedded bytes only.
+  for (const capture of input.captures.captures) {
+    const source = capture.name === 'document' ? 'source_http_request_1' : 'source_http_request_2'
+    await writeJson(source, capture.request)
+    await link('loan_has_source_http_request', loanName, source)
+    if (capture.name === 'document')
+      await link('normalized_address_has_source_http_request', 'normalized_address_1', source)
+    if (input.capture_documents)
+      await link(
+        'source_http_request_has_source_document',
+        source,
+        input.capture_documents[capture.name],
+      )
+  }
+  let b = 0
+  for (const raw of rec.borrower_names ?? []) {
+    b++
+    if (ORG.test(raw)) {
+      const name = `company_1_${b}`
+      await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
+      await link('company_has_source_http_request', name, 'source_http_request_1')
       await writeRelationship({
-        type: 'person_has_loan',
-        name: `person_has_loan_${k}_${b}`,
+        type: 'company_has_loan',
+        name: `company_has_loan_1_${b}`,
         from: name,
         to: loanName,
       })
+      continue
     }
+    const person = personName(raw)
+    if (!person) continue
+    const name = `person_1_${b}`
+    await writeJson(name, {
+      ...person,
+      prefix_name: null,
+      birth_date: null,
+      us_citizenship_status: null,
+      veteran_status: null,
+    })
+    await link('person_has_source_http_request', name, 'source_http_request_1')
+    await writeRelationship({
+      type: 'person_has_loan',
+      name: `person_has_loan_1_${b}`,
+      from: name,
+      to: loanName,
+    })
   }
 }
 
-// ---- dates ----
-// The dates clerks write -> YYYY-MM-DD. The CLI's engine has no Intl, so the zones follow the US
-// rules since 2007: daylight time from 2:00 on the second Sunday of March to 2:00 on the first
-// Sunday of November.
+// The recorder host and mortgage types must agree with this package's prepare.
+const county = 'dallas'
+const fips = '48113'
+const host = county + '.tx.publicsearch.us'
+const origin = 'https://' + host
+const mortgages = ['DT', 'CORR DT', 'D/T & ASGMT', 'MTG', 'MDT', 'MORTGAGE']
 
-// "11/2/2026", "11-2-2026", also at the start of a longer text ("11/02/2026 8:00 AM").
-export function usToIso(text) {
-  const m = /^\s*(\d{1,2})[/-](\d{1,2})[/-](\d{4})\b/.exec(text)
-  return m ? `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}` : null
-}
+export async function handler(helpers) {
+  const { input, readCapture, readCaptureBytes } = helpers
+  if (input.parcel != null || input.address != null)
+    throw Error('Mortgage does not accept parcel or address inputs')
+  const captures = input.captures?.captures
+  if (!Array.isArray(captures) || captures.length !== 2)
+    throw Error('Expected two PublicSearch captures')
+  const document = captures.find((c) => c.name === 'document')
+  const index = captures.find((c) => c.name === 'index-record')
+  if (
+    document?.type !== 'pdf' ||
+    index?.type !== 'json' ||
+    document.request?.method !== 'GET' ||
+    index.request?.method !== 'GET'
+  )
+    throw Error('Missing PublicSearch document or index source')
 
-const HOUR_MS = 3600000
-function nthSunday(year, month, nth) {
-  const first = new Date(Date.UTC(year, month, 1)).getUTCDay()
-  return Date.UTC(year, month, 1 + ((7 - first) % 7) + 7 * (nth - 1))
-}
+  const doc = JSON.parse(await readCapture('index-record'))
+  const instrumentNumber = String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim()
+  const docId = String(doc.docId ?? doc.id)
+  const recordDate =
+    /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(doc.recordedDate) && parseDate(doc.recordedDate)
+  if (
+    !recordDate ||
+    !/^[1-9]\d*$/.test(docId) ||
+    !/^[A-Z\d-]+$/.test(instrumentNumber) ||
+    !/\d/.test(instrumentNumber) ||
+    (doc.instrumentNumber != null && String(doc.instrumentNumber).trim() !== instrumentNumber) ||
+    !mortgages.includes(doc.docTypeCode)
+  )
+    throw Error('Invalid PublicSearch mortgage index record')
 
-// The calendar date of an instant where standard time is `offset` hours from UTC.
-export function localDate(ms, offset, daylight) {
-  const year = new Date(ms).getUTCFullYear()
-  if (!Number.isFinite(ms) || year < 2007) return null
-  const start = nthSunday(year, 2, 2) + (2 - offset) * HOUR_MS
-  const end = nthSunday(year, 10, 1) + (1 - offset) * HOUR_MS
-  const summer = daylight && ms >= start && ms < end
-  return new Date(ms + (offset + (summer ? 1 : 0)) * HOUR_MS).toISOString().slice(0, 10)
-}
-export const easternDate = (ms) => localDate(ms, -5, true)
-export const pacificDate = (ms) => localDate(ms, -8, true)
-export const arizonaDate = (ms) => localDate(ms, -7, false)
-
-// Acclaim's grid dates: "2026/11/02" or "/Date(1793624400000)/", an instant in the county's zone.
-export function acclaimDate(value, zone) {
-  const text = String(value ?? '')
-  const plain = /^(\d{4})[/-](\d{2})[/-](\d{2})/.exec(text)
-  if (plain) return `${plain[1]}-${plain[2]}-${plain[3]}`
-  const instant = /^\/Date\((-?\d+)\)\/$/.exec(text)
-  return instant ? zone(Number(instant[1])) : null
-}
-
-// ---- county ----
-// The input is what this county's prepare script saved: the PDF as "document" and the clerk's own search record, untouched, as "index-record".
-
-// What a county's reader gives: the counties its prepare script serves, and how to read their record.
-
-export function countyHandler(county, counties, readRecord) {
-  const { state, fips } = counties[county]
-  return async (helpers) => {
-    const { instrumentNumber, recordDate, grantors } = readRecord(
-      await helpers.readCapture('index-record'),
-    )
-    // These two identify the loan: a changed clerk format must fail, never publish a wrong one.
-    if (!/^[A-Z\d][\w.-]*$/i.test(instrumentNumber))
-      throw new Error(`No instrument number in the ${county} index record`)
-    if (!recordDate || !/^\d{4}-\d{2}-\d{2}$/.test(recordDate) || isNaN(Date.parse(recordDate)))
-      throw new Error(`No recording date in the ${county} index record`)
-    const loan = { instrumentNumber, recordDate, state, county, grantors, document: 'document' }
-    await writeLoans(helpers, fips, [loan])
+  const day = recordDate.replaceAll('-', '')
+  const query = index.request.multiValueQueryString
+  const expected = {
+    department: 'RP',
+    docTypes: doc.docTypeCode,
+    recordedDateRange: day + ',' + day,
+    searchType: 'advancedSearch',
+    limit: '250',
   }
+  if (
+    Object.keys(document.request).length !== 2 ||
+    Object.keys(index.request).length !== 3 ||
+    index.request.url !== origin + '/results' ||
+    document.request.url !== origin + '/doc/' + docId ||
+    !query ||
+    Object.keys(query).length !== 6 ||
+    Object.entries(expected).some(([key, value]) => !sameValue(query[key], [value])) ||
+    !Array.isArray(query.offset) ||
+    query.offset.length !== 1 ||
+    !/^\d+$/.test(query.offset[0])
+  )
+    throw Error('PublicSearch capture origin or query mismatch')
+
+  // The viewer supplied the document id, instrument and page count when prepare
+  // assembled these scans. Reject a different PDF even under the same filename.
+  const pdf = readCaptureBytes('document')
+  const header = /^%PDF-1\.4\n%PublicSearch (\[.*?\])\n/.exec(
+    String.fromCharCode(...pdf.subarray(0, 512)),
+  )
+  if (!header) throw Error('Missing PublicSearch viewer identity')
+  const identity = JSON.parse(header[1])
+  const count = identity[3]
+  if (
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    (doc.pageCount != null && count !== doc.pageCount) ||
+    !sameValue(identity, [host, docId, instrumentNumber, count, recordDate, doc.docTypeCode])
+  )
+    throw Error('PublicSearch viewer and clerk record disagree')
+  const legals = (doc.legals ?? []).map((l) => l.description).filter(Boolean)
+  await writeLoan(helpers, fips, { county, state: 'TX', instrumentNumber, recordDate, legals }, pdf)
 }
-
-// ---- counties/texas ----
-// Texas PublicSearch counties: one document of the site's WebSocket reply, in JSON.
-
-export const counties = {
-  bexar: { state: 'TX', fips: '48029' },
-  collin: { state: 'TX', fips: '48085' },
-  dallas: { state: 'TX', fips: '48113' },
-  denton: { state: 'TX', fips: '48121' },
-  tarrant: { state: 'TX', fips: '48439' },
-}
-
-export function readRecord(text) {
-  const doc = JSON.parse(text)
-  return {
-    instrumentNumber: String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim(),
-    recordDate: usToIso(String(doc.recordedDate ?? '')),
-    grantors: Array.isArray(doc.grantor) ? doc.grantor.map(String) : [],
-  }
-}
-
-export const handler = countyHandler('dallas', counties, readRecord)

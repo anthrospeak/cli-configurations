@@ -35,19 +35,12 @@ export async function fetch({ input, tools }) {
   const rows = response.json()
   if (!Array.isArray(rows) || rows.length !== 1 || rows[0].Account !== id)
     throw Error('Expected a single RivCoView assessment matching the requested APN')
-  // An optional DocNumber selects one historical transfer in the response.
-  const doc = input.sale_document
-  if (
-    doc != null &&
-    (!/^\d{4}-\d+$/.test(doc) || rows[0].sales?.filter((s) => s.DocNumber === doc).length !== 1)
-  )
-    throw Error('No unique sale matching the requested document')
   // The public JSON includes a Maps key and a Street View URL containing it.
   // Omit those two presentation fields before embedding the assessment.
   delete rows[0].key
   delete rows[0].strview
   const encoded = encodeCapture(JSON.stringify(rows))
-  await tools.capture.save(doc ? 'assessment-' + doc : 'assessment', { ...response, encoded })
+  await tools.capture.save('assessment', { ...response, encoded })
   await siteAddress(id, tools)
 }
 

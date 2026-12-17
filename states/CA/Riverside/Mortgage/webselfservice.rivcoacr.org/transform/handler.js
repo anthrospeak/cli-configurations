@@ -11,9 +11,31 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const captures = input.captures.captures
   const recorded = date[3] + '-' + date[1] + '-' + date[2]
-  const parcel = captures.some((c) => c.name === 'notice' || c.name === 'situs')
-    ? collateral(cheerio.load(await readCapture('notice')), number, recorded)
-    : null
+  if (
+    !['instrument', 'notice', 'situs'].every(
+      (name) => captures.filter((c) => c.name === name).length === 1,
+    )
+  )
+    throw Error('Mortgage requires recorder, trustee notice and parcel situs evidence')
+  const notice = captures.find((c) => c.name === 'notice').request
+  const index = captures.find((c) => c.name === 'instrument').request
+  if (
+    captures.length !== 3 ||
+    notice?.method !== 'GET' ||
+    index?.method !== 'GET' ||
+    !/^https:\/\/legals\.hsjchronicle\.com\/notices\/ORD-[A-Z0-9]+$/.test(notice.url) ||
+    !/^https:\/\/webselfservice\.rivcoacr\.org\/Web\/document\/DOC[\dA-Z-]+$/.test(index.url)
+  )
+    throw Error('Unexpected recorder or notice capture')
+  const parcel = collateral(cheerio.load(await readCapture('notice')))
+  if (parcel.number !== number || parcel.recorded !== recorded)
+    throw Error('Notice instrument or recording date differs from recorder')
+  const address = await situs(
+    readCapture,
+    parcel.apn,
+    captures.find((c) => c.name === 'situs').request,
+  )
+  verifyAddress(address, parcel)
   await writeJson('loan', {
     loan_identifier: '06065:' + number,
     recording_date: recorded,
@@ -33,7 +55,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     mers_mortgage_identification_number: null,
     loan_term_months: null,
     interest_rate_type: null,
-    trustee_name: parcel?.trustee ?? null,
+    trustee_name: parcel.trustee ?? null,
     property_address_as_written: null,
     condominium_rider_indicator: null,
     planned_unit_development_rider_indicator: null,
@@ -65,51 +87,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (/\b(?:INC|LLC|CORP|CORPORATION|BANK|LTD|LP|LLP)\b/i.test(name))
       await addCompany(name, 'source_http_request')
   }
-  if (parcel) {
-    const address = await situs(readCapture, parcel.apn)
-    verifyAddress(address, parcel)
-    // Only an explicit appointment establishes the trustee role. A notice
-    // signed by a servicing company identifies a party but not its exact role.
-    if (parcel.trustee || parcel.signer)
-      await addCompany(parcel.trustee || parcel.signer, 'source_http_request_notice')
-    let count = 0
-    for (const name of indexedNames($, 'Grantor:')) {
-      const person = confirmedGrantor(name, parcel.trustors)
-      if (!person) continue
-      const entity = 'person_' + ++count
-      await writeJson(entity, person)
-      await link('person_has_loan', entity, 'loan')
-      await link('person_has_source_http_request', entity, 'source_http_request')
-      await link('person_has_source_http_request', entity, 'source_http_request_notice')
-    }
-    await writeJson('normalized_address', address)
-    await writeJson('parcel', { parcel_identifier: parcel.apn })
-    await link('parcel_has_loan', 'parcel', 'loan')
-    await link('parcel_has_source_http_request', 'parcel', 'source_http_request_notice')
-    await link('loan_has_source_http_request', 'loan', 'source_http_request_notice')
-    await link(
-      'normalized_address_has_source_http_request',
-      'normalized_address',
-      'source_http_request_situs',
-    )
-  } else {
-    // Standalone index entries have only a recording jurisdiction.
-    await writeJson('normalized_address', {
-      county_name: 'Riverside',
-      state_code: 'CA',
-      country_code: 'US',
-      city_name: null,
-      street_number: null,
-      street_name: null,
-      street_suffix_type: null,
-      route_number: null,
-      street_pre_directional_text: null,
-      street_post_directional_text: null,
-      unit_identifier: null,
-      postal_code: null,
-      plus_four_postal_code: null,
-    })
+  // Only the explicit appointment identifies the trustee.
+  if (/\b(?:INC|LLC|CORP|CORPORATION|BANK|LTD|LP|LLP)\b/i.test(parcel.trustee ?? ''))
+    await addCompany(parcel.trustee, 'source_http_request_notice')
+  let count = 0
+  for (const name of indexedNames($, 'Grantor:')) {
+    const person = confirmedGrantor(name, parcel.trustors)
+    if (!person) continue
+    const entity = 'person_' + ++count
+    await writeJson(entity, person)
+    await link('person_has_loan', entity, 'loan')
+    await link('person_has_source_http_request', entity, 'source_http_request')
+    await link('person_has_source_http_request', entity, 'source_http_request_notice')
   }
+  await writeJson('normalized_address', address)
+  await writeJson('parcel', { parcel_identifier: parcel.apn })
+  await link('parcel_has_loan', 'parcel', 'loan')
+  await link('parcel_has_source_http_request', 'parcel', 'source_http_request_notice')
+  await link('loan_has_source_http_request', 'loan', 'source_http_request_notice')
+  await link(
+    'normalized_address_has_source_http_request',
+    'normalized_address',
+    'source_http_request_situs',
+  )
   await link('loan_has_deed', 'loan', 'deed')
   await link('loan_has_address', 'loan', 'normalized_address')
   await link('loan_has_source_http_request', 'loan', 'source_http_request')
@@ -153,65 +153,56 @@ function confirmedGrantor(name, clause) {
   }
 }
 
-// Link the original instrument, never a later modification, default notice,
-// or the address of the auction venue. Only accept single-parcel notices.
-function collateral($, number, recorded) {
-  const body = $('p[itemprop="description"]')
+// Accept a single original deed and collateral description. Neither the
+// trustee's office nor the auction venue identifies the mortgaged property.
+function collateral($) {
+  const body = $('pre')
   const text = body.text().replace(/\s+/g, ' ').trim()
-  if (
-    body.length !== 1 ||
-    !/NOTICE OF TRUSTEE['’]S SALE/i.test(text) ||
-    !/Recorder of Riverside County/i.test(text) ||
-    !/Deed of Trust/i.test(text)
-  )
-    throw Error('Expected a Riverside trustee sale notice')
   const recordings = [
     ...text.matchAll(
-      /(?:Deed of Trust recorded |Recorded: )(\d{1,2})\/(\d{1,2})\/(\d{4}) as Instrument No\. (\d{4}-\d{7})\b/gi,
+      /Deed of Trust recorded (\d{1,2})\/(\d{1,2})\/(\d{4}),? as Instrument No\. (\d{4}-\d{7})(?!\d)[^.;]{0,120}Recorder of Riverside County, California/gi,
     ),
   ]
-  if (recordings.length !== 1) throw Error('Ambiguous original trust deed')
-  const [, month, day, year, instrument] = recordings[0]
-  if (
-    instrument !== number ||
-    year + '-' + month.padStart(2, '0') + '-' + day.padStart(2, '0') !== recorded
+  const ids = new Set(
+    [...text.matchAll(/\bA\.?P\.?N\.?:\s*(\d{3}-\d{3}-\d{3})(?![-\d])/gi)].map((m) => m[1]),
   )
-    throw Error('Notice instrument or recording date differs from recorder')
-  const ids = [
+  const sites = [
     ...text.matchAll(
-      /(?:\bAPN:|Assessor['’]s Parcel No\.\s*:)\s*(\d{3}-\d{3}-\d{3})(?= (?:NOTICE OF TRUSTEE|All bidders|Legal Description))/gi,
+      /Street Address or other common designation of real property:\s*(\d[^,;]{1,120}),\s*CA(?:LIFORNIA)?\s+(\d{5})(?!\d)/gi,
     ),
   ]
-  const addresses = [
-    ...text.matchAll(
-      /(?:purported to be: |purported property address is: )([^,]+), ([^,]+), CA (\d{5})(?:-\d{4})? (?=The undersigned|Assessor['’]s Parcel)/gi,
-    ),
-  ]
-  if (ids.length !== 1 || addresses.length !== 1) throw Error('Missing or ambiguous collateral')
-
-  const trustee =
-    /, ([A-Z][A-Z .&'-]+(?:CORP|INC|LLC|CORPORATION)), as duly appointed trustee under and pursuant to Deed of Trust recorded /i.exec(
-      text,
-    )?.[1]
-  const signature = /Date: ([A-Z][A-Z .&'-]+(?:CORP|INC|LLC|CORPORATION)) \d+ /i.exec(text)?.[1]
-  const signer = signature && text.includes(signature + ' TS No.') ? signature : null
-  const trustors = /(?:executed by: |Trustor\(s\): )(.+?) (?:WILL SELL|Recorded: )/i.exec(text)?.[1]
+  if (
+    body.length !== 1 ||
+    text.match(/NOTICE OF TRUSTEE['’]S SALE/gi)?.length !== 1 ||
+    recordings.length !== 1 ||
+    ids.size !== 1 ||
+    sites.length !== 1
+  )
+    throw Error('Missing or ambiguous original deed, APN or collateral address')
+  const [, month, day, year, number] = recordings[0]
+  const recorded = year + '-' + month.padStart(2, '0') + '-' + day.padStart(2, '0')
+  const trustors = /Trustor:\s*(.+?) Duly Appointed Trustee:/i.exec(text)?.[1]
+  const trustee = /Duly Appointed Trustee:\s*(.{1,130}?)\s*Deed of Trust Recorded/i
+    .exec(text)?.[1]
+    ?.split(' FKA ')[0]
+  const header = /Property Address:\s*([^,]+),\s*([^,]+),\s*CA (\d{5})/i.exec(text)
   return {
+    apn: [...ids][0].replace(/-/g, ''),
+    number,
+    recorded,
     trustee,
-    signer,
     trustors,
-    apn: ids[0][1].replace(/-/g, ''),
-    street: addresses[0][1],
-    city: addresses[0][2],
-    zip: addresses[0][3],
+    location: sites[0][1],
+    zip: sites[0][2],
+    header,
   }
 }
-
 function verifyAddress(site, parcel) {
   const suffixes = {
     STREET: 'ST',
     DRIVE: 'DR',
     LANE: 'LN',
+    TRAIL: 'TRL',
     COURT: 'CT',
     ROAD: 'RD',
     AVENUE: 'AVE',
@@ -220,6 +211,7 @@ function verifyAddress(site, parcel) {
   const normalize = (s) =>
     s
       .toUpperCase()
+      .replace(/\b(NORTH|SOUTH|EAST|WEST)\b/g, (word) => word[0])
       .replace(/\./g, '')
       .replace(/\s+/g, ' ')
       .trim()
@@ -237,16 +229,30 @@ function verifyAddress(site, parcel) {
     !site.street_number ||
     !site.street_name ||
     site.unit_identifier ||
-    normalize(parcel.street) !== normalize(street) ||
-    parcel.city.toUpperCase() !== site.city_name ||
+    !site.city_name ||
+    !parcel.location.toUpperCase().endsWith(site.city_name) ||
+    normalize(parcel.location.slice(0, -site.city_name.length)) !== normalize(street) ||
+    (parcel.header &&
+      (normalize(parcel.header[1]) !== normalize(street) ||
+        parcel.header[2].toUpperCase() !== site.city_name ||
+        parcel.header[3] !== site.postal_code)) ||
     parcel.zip !== site.postal_code
   )
     throw Error('Notice street, city or ZIP differs from parcel situs')
 }
 
-async function situs(readCapture, id) {
-  const { features } = JSON.parse(await readCapture('situs'))
-  if (features?.length !== 1 || features[0].attributes.apn !== id)
+async function situs(readCapture, id, request) {
+  const filter = request?.multiValueQueryString?.where
+  if (
+    request?.method !== 'GET' ||
+    request.url !==
+      'https://gis.conserveriverside.com/arcgis/rest/services/PublicServices/Parcel_Info_Public/FeatureServer/0/query' ||
+    filter?.length !== 1 ||
+    filter[0] !== "apn='" + id + "'"
+  )
+    throw Error('Situs request does not identify this parcel')
+  const { features, exceededTransferLimit } = JSON.parse(await readCapture('situs'))
+  if (exceededTransferLimit || features?.length !== 1 || features[0].attributes.apn !== id)
     throw Error('Mismatched situs parcel')
   const a = features[0].attributes
   const clean = (value) =>
@@ -256,7 +262,8 @@ async function situs(readCapture, id) {
   const direction = (value) =>
     /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(clean(value)) ? clean(value) : null
   const zip = clean(a.zip_code)?.match(/^(\d{5})(?:-?(\d{4}))?$/)
-  const suffix = clean(a.street_type)
+  // Riverside County Road Standards, street name signs, use TR for Trail.
+  const suffix = clean(a.street_type) === 'TR' ? 'TRL' : clean(a.street_type)
   const types =
     'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row'.split(
       ' ',

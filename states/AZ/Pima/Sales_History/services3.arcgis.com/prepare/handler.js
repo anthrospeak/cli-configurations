@@ -1,10 +1,13 @@
+// This layer is keyed by the assessor parcel, with no transaction-date index.
 function parcelId(row) {
-  const id = String(row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier ?? '')
-    .trim()
-    .replace(/-/g, '')
-    .toUpperCase()
-  if (!/^\d{8}[A-Z0-9]$/.test(id)) throw Error('Expected a nine-character Pima parcel ID')
-  return id
+  const value = row.parcel_id ?? row.request_identifier
+  if (
+    Object.keys(row).length !== 1 ||
+    typeof value !== 'string' ||
+    !/^\d{3}-?\d{2}-?\d{3}[A-Z0-9]$/i.test(value)
+  )
+    throw Error('Expected one direct Pima parcel identifier')
+  return value.replace(/-/g, '').toUpperCase()
 }
 
 async function captureAddress(id, tools) {
@@ -14,7 +17,7 @@ async function captureAddress(id, tools) {
     multiValueQueryString: {
       where: [`PARCEL='${id}'`],
       outFields: [
-        'PARCEL,ADR_PRIM,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
+        'PARCEL,ADR_PRIM,ADDRESS,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
       ],
       returnGeometry: ['false'],
       f: ['json'],
@@ -40,7 +43,9 @@ export async function fetch({ input, tools }) {
     url: 'https://services3.arcgis.com/9coHY2fvuFjG9HQX/arcgis/rest/services/Sold_Parcels/FeatureServer/0/query',
     multiValueQueryString: {
       where: [`PARCEL='${id}'`],
-      outFields: ['*'],
+      outFields: [
+        'OBJECTID,PARCEL,ADDRESS,SalePrice,RecordingDate,SaleDate,PropertyType,Deed,ZIP,PartialInterest,PersonalProperty,ValidationDescription',
+      ],
       returnGeometry: ['false'],
       f: ['json'],
     },
@@ -55,7 +60,9 @@ export async function fetch({ input, tools }) {
   )
     throw Error('No matching Pima affidavits')
   if (
-    !data.features.some((f) => f.attributes.SalePrice > 0 && Number.isFinite(f.attributes.RecordingDate))
+    !data.features.some(
+      (f) => f.attributes.SalePrice > 0 && Number.isFinite(f.attributes.RecordingDate),
+    )
   ) {
     throw Error('No priced, recorded affidavit')
   }

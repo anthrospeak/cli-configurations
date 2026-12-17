@@ -1,6 +1,15 @@
-async function situs(readCapture, id) {
-  const { features } = JSON.parse(await readCapture('situs'))
-  if (features?.length !== 1 || features[0].attributes.apn !== id)
+async function situs(readCapture, id, request, reportedStreet) {
+  const filter = request?.multiValueQueryString?.where
+  if (
+    request?.method !== 'GET' ||
+    request.url !==
+      'https://gis.conserveriverside.com/arcgis/rest/services/PublicServices/Parcel_Info_Public/FeatureServer/0/query' ||
+    filter?.length !== 1 ||
+    filter[0] !== "apn='" + id + "'"
+  )
+    throw Error('Situs request does not identify this parcel')
+  const { features, exceededTransferLimit } = JSON.parse(await readCapture('situs'))
+  if (exceededTransferLimit || features?.length !== 1 || features[0].attributes.apn !== id)
     throw Error('Mismatched situs parcel')
   const a = features[0].attributes
   const clean = (value) =>
@@ -10,12 +19,39 @@ async function situs(readCapture, id) {
   const direction = (value) =>
     /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(clean(value)) ? clean(value) : null
   const zip = clean(a.zip_code)?.match(/^(\d{5})(?:-?(\d{4}))?$/)
-  const suffix = clean(a.street_type)
+  // Riverside County Road Standards, street name signs, use TR for Trail.
+  const suffix = clean(a.street_type) === 'TR' ? 'TRL' : clean(a.street_type)
   const types =
     'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row'.split(
       ' ',
     )
   const city = clean(a.city)
+  const number = clean(a.street_number)
+  const street = clean(a.street_name)
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number ?? '') ||
+    !street ||
+    /^(UNKNOWN|UNASSIGNED|NONE|N\/A|TBD|0)$/.test(street)
+  )
+    throw Error('Missing property street in parcel situs')
+  const line = [
+    number,
+    a.street_predirection,
+    street,
+    a.street_type,
+    a.street_suffix,
+    a.unit_number,
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const normalize = (value) =>
+    clean(value)
+      ?.replace(/[.#,]/g, ' ')
+      .replace(/\b(?:UNIT|APT|SUITE)\s+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  if (clean(reportedStreet) && normalize(reportedStreet) !== normalize(line))
+    throw Error('Source street or unit conflicts with parcel situs')
   return {
     street_number: clean(a.street_number),
     street_pre_directional_text: direction(a.street_predirection),
@@ -34,14 +70,16 @@ async function situs(readCapture, id) {
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const capture = input.captures.captures.find((entry) =>
-    /^assessment(?:-\d{4}-\d+)?$/.test(entry.name),
-  )
-  const rows = JSON.parse(await readCapture(capture.name))
-  const request = capture.request
-  const doc = capture.name.slice('assessment-'.length)
+  const rows = JSON.parse(await readCapture('assessment'))
+  const request = input.captures.captures.find((entry) => entry.name === 'assessment')?.request
   const id = rows[0]?.Account
-  if (rows.length !== 1 || !/^\d{9}$/.test(id) || !request?.body?.endsWith('&value=' + id))
+  if (
+    rows.length !== 1 ||
+    !/^\d{9}$/.test(id) ||
+    request?.method !== 'POST' ||
+    request.url !== 'https://rivcoview.rivcoacr.org/data/ajaxcalls/db/getData.php' ||
+    request.body !== 'qtype=assessment_info&field=mv_Location%3APIN&value=' + id
+  )
     throw Error('Assessment and requested Riverside APN do not match')
 
   const row = rows[0]
@@ -53,7 +91,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link(
       'source_http_request_has_source_document',
       'source_http_request',
-      input.capture_documents[capture.name],
+      input.capture_documents.assessment,
     )
     await link(
       'source_http_request_has_source_document',
@@ -69,7 +107,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       legal,
     )
   const buildings = Array.isArray(row.imprv) ? row.imprv : []
-  const building = buildings.length === 1 ? buildings[0] : null
+  // A separately assessed residential garage is not a second dwelling.
+  const candidates = buildings.filter(
+    (b) =>
+      !Array.isArray(b.details) ||
+      !b.details.some(
+        (item) => item.label === 'Building Type' && item.value === 'Residential Garage',
+      ),
+  )
+  const building = candidates.length === 1 ? candidates[0] : null
   const detail = (label) => {
     if (!Array.isArray(building?.details)) return null
     const matches = building.details.filter((item) => item.label === label)
@@ -98,7 +144,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
 
-  await writeJson('normalized_address', await situs(readCapture, id))
+  await writeJson('normalized_address', await situs(readCapture, id, site.request, row.address))
   await link(
     'normalized_address_has_source_http_request',
     'normalized_address',
@@ -134,8 +180,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : null
   }
 
-  const selected = (row.sales ?? []).filter((sale) => !doc || sale.DocNumber === doc)
-  if (doc && selected.length !== 1) throw Error('Ambiguous or missing transfer')
+  const selected = row.sales ?? []
   const sales = new Map()
   for (const sale of selected) {
     if (sale.id !== id) throw Error('Sale does not belong to the assessment')
@@ -150,7 +195,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   if (!sales.size) throw Error('No sales history reported for this APN')
-  // Only the latest (or explicitly requested) transfer can own the direct
+  // Only the latest transfer can own the direct
   // property link. Each distinct transfer retains the report as its source.
   const ordered = Array.from(sales.values()).sort((a, b) =>
     a.date < b.date ? 1 : a.date > b.date ? -1 : 0,

@@ -6,13 +6,6 @@ function parcelId(row) {
   return id.replace(/-/g, '')
 }
 
-// These are parcel lookups. Supply a seed batch, independent of the date range.
-export function list({ params }) {
-  const rows = params?.rows ?? params?.parcel_ids?.map((parcel_id) => ({ parcel_id }))
-  if (!Array.isArray(rows)) throw Error('Supply params.rows or params.parcel_ids')
-  return rows.map((row) => ({ parcel_id: parcelId(row) }))
-}
-
 // The assessor's single street line omits city and postal code. Join the RCA's
 // structured situs fields by exact APN, without requesting mailing information.
 async function siteAddress(id, tools) {

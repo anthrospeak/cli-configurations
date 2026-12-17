@@ -1,17 +1,13 @@
+// This layer is keyed by the assessor parcel, with no transaction-date index.
 function parcelId(row) {
-  const id = String(row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier ?? '')
-    .trim()
-    .replace(/-/g, '')
-    .toUpperCase()
-  if (!/^\d{8}[A-Z0-9]$/.test(id)) throw Error('Expected a nine-character Pima parcel ID')
-  return id
-}
-
-// Parcel-driven workflows use the caller's batch, independently of date range.
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }))
-  if (!Array.isArray(rows)) throw Error('Supply rows or parcel_ids in params')
-  return rows.map((row) => ({ ...row, request_identifier: parcelId(row) }))
+  const value = row.parcel_id ?? row.request_identifier
+  if (
+    Object.keys(row).length !== 1 ||
+    typeof value !== 'string' ||
+    !/^\d{3}-?\d{2}-?\d{3}[A-Z0-9]$/i.test(value)
+  )
+    throw Error('Expected one direct Pima parcel identifier')
+  return value.replace(/-/g, '').toUpperCase()
 }
 
 async function captureAddress(id, tools) {
@@ -21,7 +17,7 @@ async function captureAddress(id, tools) {
     multiValueQueryString: {
       where: [`PARCEL='${id}'`],
       outFields: [
-        'PARCEL,ADR_PRIM,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
+        'PARCEL,ADR_PRIM,ADDRESS,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
       ],
       returnGeometry: ['false'],
       f: ['json'],
@@ -38,8 +34,6 @@ async function captureAddress(id, tools) {
     throw Error('No matching parcel address')
   await tools.capture.save('addresses', response)
 }
-
-// City of Tucson GIS republishes the Pima Assessor's sales affidavits by parcel.
 
 // Tucson republishes Pima's residential appraisal records. Only use a unique
 // assessed dwelling with a construction year, never a permit or inspection date.

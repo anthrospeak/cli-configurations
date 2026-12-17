@@ -32,7 +32,7 @@ function fields($) {
 }
 
 async function search(tools, params, filters) {
-  if (params.disclaimerApproved !== true)
+  if (params?.disclaimerApproved !== true || Object.keys(params).length !== 1)
     throw Error('Volusia Clerk requires explicit params.disclaimerApproved === true')
   const home = await page(tools, 'Default.aspx')
   if (home.$('#accept').attr('value') !== 'Accept') throw Error('Unexpected Clerk landing page')
@@ -93,34 +93,32 @@ export async function list({ from, to, params, tools }) {
 
 export async function fetch({ input, params, tools }) {
   const raw = input.request_identifier
-  if (raw != null && typeof raw !== 'string') throw Error('Expected request identifier as a string')
-  const instrument = input.instrument ?? (instrumentPattern.test(raw) ? raw : undefined)
-  const requested = input.parcel_id ?? input.parcel?.parcel_identifier ?? (instrument ? undefined : raw)
+  const instrument = input.instrument ?? raw
   if (
-    instrument !== undefined &&
-    (typeof instrument !== 'string' || !instrumentPattern.test(instrument))
+    Object.keys(input).some((key) => !['instrument', 'request_identifier'].includes(key)) ||
+    typeof instrument !== 'string' ||
+    !instrumentPattern.test(instrument) ||
+    (raw !== undefined && raw !== instrument) ||
+    ('instrument' in input && input.instrument !== instrument)
   )
-    throw Error('Expected a ten digit Volusia instrument number')
-  if (requested !== undefined && typeof requested !== 'string')
-    throw Error('Expected parcel ID as a string')
-  const parcel = requested?.toUpperCase().replace(/-/g, '')
-  if ((!instrument && !parcel) || (parcel !== undefined && !parcelPattern.test(parcel)))
-    throw Error('Supply a Volusia parcel ID or instrument number')
+    throw Error('Supply one Volusia mortgage instrument without property hints')
 
-  const entries = await search(tools, params, instrument ? { instrument } : { parcel })
-  if (entries.size !== 1)
-    throw Error('Expected one distinct mortgage. Specify the instrument number for this parcel.')
-  const [[number, token]] = entries
-  if (instrument && instrument !== number) throw Error('Wrong instrument in Clerk index')
+  const entries = await search(tools, params, { instrument })
+  if (entries.size !== 1 || !entries.has(instrument)) throw Error('Wrong instrument in Clerk index')
+  const token = entries.get(instrument)
   const { res, $ } = await page(tools, 'view_details.aspx?ID=' + token)
   if (
-    $('#instr').text().trim() !== number ||
+    ['instr', 'DocType', 'DocStatus', 'parcel', 'Date'].some(
+      (key) => $('[id="' + key + '"]').length !== 1,
+    ) ||
+    $('#instr').text().trim() !== instrument ||
     $('#DocType').text().trim() !== 'MORTGAGE' ||
     $('#DocStatus').text().trim() !== 'VERIFIED'
   )
     throw Error('Unverified or mismatched mortgage')
-  const id = $('#parcel').text().trim().toUpperCase().replace(/-/g, '')
-  if (!parcelPattern.test(id) || (parcel && id !== parcel))
+  const parcel = $('#parcel').text().trim().toUpperCase()
+  const id = parcel.replace(/-/g, '')
+  if (!parcelPattern.test(parcel) && !/^\d{4}-[A-Z0-9]{2}-[A-Z0-9]{2}-[A-Z0-9]{4}$/.test(parcel))
     throw Error('Expected one matching parcel in the Clerk record')
 
   const lookup = await tools.http.request({
@@ -139,11 +137,19 @@ export async function fetch({ input, params, tools }) {
     ),
   ]
   if (keys.length !== 1 || !/^\d{7}$/.test(keys[0])) throw Error('No unique VCPA parcel match')
-  const report = await tools.http.get(vcpa + '/parcel/export/?altkey=' + keys[0] + '&report=appraiser')
+  const report = await tools.http.get(
+    vcpa + '/parcel/export/?altkey=' + keys[0] + '&report=appraiser',
+  )
   if (report.status !== 200) throw Error('VCPA report HTTP ' + report.status)
   const card = tools.cheerio.load(report.text())
-  if (card('strong:contains("Parcel ID:")').first().parent().next().text().trim() !== id)
-    throw Error('Clerk and VCPA parcel mismatch')
+  for (const [label, expected] of [
+    ['Parcel ID:', id],
+    ['Alternate Key:', String(keys[0])],
+  ]) {
+    const match = card('strong').filter((_, el) => card(el).text().trim() === label)
+    if (match.length !== 1 || match.parent().next().text().trim() !== expected)
+      throw Error('Clerk and VCPA report mismatch')
+  }
   await tools.capture.save('mortgage', res)
   await tools.capture.save('appraiser', report)
 }

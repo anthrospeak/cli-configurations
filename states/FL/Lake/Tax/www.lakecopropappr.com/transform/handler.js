@@ -1,7 +1,100 @@
 import { load } from 'cheerio';
 
+// The request identifies the capture. Parcel facts must agree in both response bodies.
+function verifyRequest(input, name, id, key) {
+  const matches = input.captures.captures.filter((c) => c.name === name);
+  const request = matches[0]?.request;
+  const urls = {
+    appraiser: 'https://www.lakecopropappr.com/property-details.aspx',
+    parcel: 'https://gis.lakecountyfl.gov/lakegis/rest/services/InteractiveMap/MapServer/20/query',
+    permits:
+      'https://gis.lakecountyfl.gov/lakegis/rest/services/PropertyAppraiser/PermitMap_Working/MapServer/1/query',
+  };
+  const query = request?.multiValueQueryString;
+  const values = name === 'appraiser' ? query?.AltKey : query?.where;
+  if (
+    matches.length !== 1 ||
+    request?.method !== 'GET' ||
+    request.url !== urls[name] ||
+    !Array.isArray(values) ||
+    values.length !== 1 ||
+    values[0] !== (name === 'appraiser' ? key : "ParcelNumber='" + id + "'")
+  )
+    throw Error('Mismatched Lake source request for ' + name);
+}
+
+function readSitus($) {
+  const situs = $('td.property_field')
+    .filter((_, el) => $(el).text().trim() === 'Property Location:')
+    .next();
+  const parts = (situs.html() || '')
+    .split(/<br\s*\/?>/i)
+    .map((line) => load(line).text().trim().toUpperCase().replace(/\s+/g, ' '))
+    .filter(Boolean);
+  const city = parts[1]?.match(/^([A-Z][A-Z .'\-]*?),?\s+FL,?\s*(\d{5})(?:-(\d{4}))?$/);
+  if (situs.length !== 1 || parts.length !== 2 || !city)
+    throw Error('Expected one Florida property location with city and ZIP');
+  const tokens = parts[0].replace(/#(?=[A-Z0-9])/g, '# ').split(' ');
+  const number = tokens.shift();
+  const marker = /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/;
+  const unitAt = tokens.findIndex((t, i) => i > 0 && marker.test(t));
+  let unit = unitAt > 0 ? tokens.splice(unitAt).slice(1).join(' ') : null;
+  // Only use a bare trailing identifier when the legal description corroborates it.
+  const legal = $('td.property_field')
+    .filter((_, el) => $(el).text().trim() === 'Property Description:')
+    .next()
+    .text()
+    .toUpperCase();
+  const condo = /\b(?:CONDO|CONDOMINIUM)\b/.test(legal);
+  const units = [...legal.matchAll(/\bUNIT\s+(?:NO\.?\s+|#\s*)?([A-Z0-9-]*\d[A-Z0-9-]*)\b/g)];
+  if (condo && units.length) {
+    if (!unit && tokens.at(-1) === units[0][1]) unit = tokens.pop();
+    if (units.some((m) => m[1] !== unit)) throw Error('Condominium unit and property location disagree');
+  }
+  const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/;
+  const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null;
+  const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null;
+  const suffixes =
+    'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Pt Rd Sq St Ter Trl Way Path Run Cv Aly Bnd Xing Lndg Trce Pass Cres Rdg Gln Walk Vw Grv Holw Plz'.split(
+      ' ',
+    );
+  if (
+    !unit &&
+    tokens.length > 2 &&
+    /^\d+[A-Z]?$/.test(tokens.at(-1)) &&
+    suffixes.some((s) => s.toUpperCase() === tokens.at(-2)) &&
+    !/^(?:STATE|COUNTY|US) (?:ROAD|RD|HIGHWAY|HWY) /.test(tokens.join(' '))
+  )
+    throw Error('Ambiguous trailing Lake unit');
+  const suffix = suffixes.find((s) => tokens.length > 1 && s.toUpperCase() === tokens.at(-1));
+  if (suffix) tokens.pop();
+  const street = tokens.join(' ');
+  if (
+    !/^[1-9]\d*[A-Z]?(?:-\d+)?$/.test(number) ||
+    !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
+    !/[A-Z]/.test(street) ||
+    /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street) ||
+    (unitAt > 0 && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit))
+  )
+    throw Error('Incomplete or ambiguous Lake property street or unit');
+  return {
+    country_code: 'US',
+    state_code: 'FL',
+    county_name: 'Lake',
+    city_name: city[1],
+    postal_code: city[2],
+    plus_four_postal_code: city[3] || null,
+    street_number: number,
+    street_name: street,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    street_suffix_type: suffix || null,
+    unit_identifier: unit,
+    route_number: null,
+  };
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const parcel = JSON.parse(await readCapture('parcel')).features[0].attributes;
   const $ = load(await readCapture('appraiser'));
   const field = (label) =>
     $('td.property_field')
@@ -10,15 +103,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       .text()
       .trim();
   const id = field('Parcel Number:').replace(/-/g, '');
-  const expected = input.captures.request_identifier ?? input.parcel?.parcel_identifier;
+  const key = field('Alternate Key:');
+  const selector = input.captures.request_identifier;
   if (
-    !id ||
-    parcel.ParcelNumber !== id ||
-    field('Alternate Key:') !== parcel.AltKey ||
-    (expected && expected.replace(/-/g, '').toUpperCase() !== id)
-  ) {
+    !/^\d{6}[A-Z0-9]{12}$/.test(id) ||
+    !/^\d+$/.test(key) ||
+    (selector != null && selector.replace(/-/g, '').toUpperCase() !== id)
+  )
+    throw Error('Invalid Lake appraiser identity');
+  verifyRequest(input, 'appraiser', id, key);
+  const address = readSitus($);
+  verifyRequest(input, 'parcel', id, key);
+  const lookup = JSON.parse(await readCapture('parcel'));
+  const parcel = lookup.features?.[0]?.attributes;
+  if (
+    lookup.error ||
+    lookup.exceededTransferLimit ||
+    !Array.isArray(lookup.features) ||
+    lookup.features.length !== 1 ||
+    parcel?.ParcelNumber !== id ||
+    parcel.AltKey !== key
+  )
     throw Error('Lake GIS and appraiser parcel identifiers must match');
-  }
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
@@ -37,8 +143,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const appraiser = await source('appraiser');
   const property = {
     parcel_identifier: id,
-    property_legal_description_text: field('Property Description:') || null,
-    property_type: 'LandParcel',
+    property_legal_description_text: /^(?:--|N\/A|UNKNOWN)?$/i.test(field('Property Description:'))
+      ? null
+      : field('Property Description:'),
+    // The query returns a parcel. A separately described condominium unit is more specific.
+    property_type:
+      address.unit_identifier && /\b(?:CONDO|CONDOMINIUM)\b/i.test(field('Property Description:'))
+        ? 'Unit'
+        : 'LandParcel',
   };
   if (parcel.Vacant === 'Yes') property.build_status = 'VacantLand';
   if (parcel.Vacant === 'No') property.build_status = 'Improved';
@@ -49,53 +161,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (/^(SINGLE FAMILY|MULTI FAMILY|RESIDENTIAL)\b/i.test(parcel.LandUseDescription)) {
     property.property_usage_type = 'Residential';
   }
-  if (
-    /^SINGLE FAMILY\b/i.test(parcel.LandUseDescription) &&
-    parcel.Vacant === 'No' &&
-    $('.property_building').length === 1
-  )
-    property.number_of_units = 1;
   await writeJson('property', property);
   await link('property_has_source_http_request', 'property', gis);
   await link('property_has_source_http_request', 'property', appraiser);
 
-  // Use the situs address. The mailing address may be in another state.
-  const situs = $('td.property_field')
-    .filter((_, el) => $(el).text().trim() === 'Property Location:')
-    .next();
-  const parts = (situs.html() || '')
-    .split(/<br\s*\/?>/i)
-    .map((line) => load(line).text().trim().toUpperCase());
-  const city = parts[1]?.match(/^([A-Z '\-]+?)\s+FL,?\s*(\d{5})?(?:-(\d{4}))?/);
-  const tokens = (parts[0] || '').split(/\s+/);
-  const number = /^\d+[A-Z]?(?:-\d+)?$/.test(tokens[0]) ? tokens.shift() : null;
-  const unitAt = tokens.findIndex((t) => ['UNIT', 'APT', 'STE', '#'].includes(t));
-  const unit = unitAt > 0 ? tokens.splice(unitAt).slice(1).join(' ') : null;
-  const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/;
-  const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null;
-  const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null;
-  const suffixes =
-    'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Pt Rd Sq St Ter Trl Way Path Run Cv Aly Bnd Xing Lndg Trce Pass Cres Rdg Gln Walk Vw Grv Holw Plz'.split(
-      ' ',
-    );
-  const suffix = suffixes.find((s) => tokens.length > 1 && s.toUpperCase() === tokens.at(-1));
-  if (suffix) tokens.pop();
-  const name = tokens.some((t) => dir.test(t)) ? null : tokens.join(' ').trim();
-  await writeJson('normalized_address', {
-    country_code: 'US',
-    state_code: 'FL',
-    county_name: 'Lake',
-    city_name: city?.[1] || null,
-    postal_code: city?.[2] || null,
-    plus_four_postal_code: city?.[3] || null,
-    street_number: number,
-    street_name: name && name !== '--' ? name : null,
-    street_pre_directional_text: pre,
-    street_post_directional_text: post,
-    street_suffix_type: suffix || null,
-    unit_identifier: unit || null,
-    route_number: null,
-  });
+  await writeJson('normalized_address', address);
   await link('normalized_address_has_source_http_request', 'normalized_address', appraiser);
   await link('property_has_address', 'property', 'normalized_address');
   const legal = property.property_legal_description_text || '';
@@ -119,9 +189,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_file', 'property', 'file');
   await link('file_has_source_http_request', 'file', appraiser);
 
-  const year = $('#estTaxes')
-    .text()
-    .match(/Values shown are\s+(\d{4})\b/i)?.[1];
+  // Only working assessment values. No bill, inferred exemptions or cap losses.
+  const table = $('#cphMain_gvEstTax');
+  const headers = table
+    .find('th')
+    .toArray()
+    .map((el) => $(el).text().trim())
+    .join('|');
+  const years = [
+    ...$('#estTaxes')
+      .text()
+      .matchAll(/Values shown are\s+(\d{4})\s+Working Values/gi),
+  ];
+  const year = years.length === 1 ? years[0][1] : null;
+  if (
+    table.length &&
+    (table.length !== 1 ||
+      headers !== 'Tax Authority|Market Value|Assessed Value|Taxable Value|Millage|Estimated Taxes')
+  )
+    throw Error('Ambiguous Lake assessment table');
   const rows = $('#cphMain_gvEstTax tr')
     .toArray()
     .map((tr) =>
@@ -130,11 +216,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         .toArray()
         .map((td) => $(td).text().trim()),
     );
-  const county = rows.find((row) => /^LAKE COUNTY BCC GENERAL FUND$/i.test(row[0]));
+  const countyRows = rows.filter((row) => /^LAKE COUNTY BCC GENERAL FUND$/i.test(row[0]));
+  const county = countyRows.length === 1 && countyRows[0].length === 6 ? countyRows[0] : null;
   if (!year || !county) throw Error('Missing Lake assessment year or county tax row');
 
   function amount(value) {
-    const cleaned = value?.replace(/[$,]/g, '');
+    if (!/^\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(value)) throw Error('Invalid appraiser amount');
+    const cleaned = value.replace(/[$,]/g, '');
     if (!/^\d+(?:\.\d+)?$/.test(cleaned)) throw Error('Invalid appraiser value');
     return Number(cleaned);
   }
@@ -178,8 +266,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (values.length && values.every(Boolean)) {
     tax.property_building_amount = values.reduce((sum, v) => sum + amount(v), 0);
   }
-  const savings = amount(county[2]) - amount(county[3]);
-  if (savings >= 0) tax.property_exemption_amount = savings;
   if (districts.length && districts.every((r) => r[3] === county[3]))
     tax.property_taxable_value_amount = amount(county[3]);
   const checks = $('.exemptionline')
@@ -188,11 +274,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     .map((el) => $(el).find('.exemptionname').text().trim().replace(/\s+/g, ' '));
   const homestead = checks.some((s) => /^Homestead Exemption\b/i.test(s));
   const additional = checks.some((s) => /^Additional Homestead Exemption\b/i.test(s));
-  if (homestead && amount(county[1]) >= amount(county[2]))
-    tax.homestead_cap_loss_amount = amount(county[1]) - amount(county[2]);
-  const baseExemption = school ? amount(school[2]) - amount(school[3]) : null;
-  const split =
-    homestead && additional && checks.length === 2 && baseExemption > 0 && savings > baseExemption;
   function category(name) {
     if (/^CITY OF /i.test(name)) return 'Municipal';
     if (/^SCHOOL BOARD/i.test(name)) return 'School Board';
@@ -218,18 +299,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       await link('property_has_tax_authority', 'property', key);
     }
   }
-  for (const [active, type, value] of [
-    [homestead, 'Homestead', baseExemption],
-    [additional, 'Add. Homestead', savings - baseExemption],
+  for (const [active, type] of [
+    [homestead, 'Homestead'],
+    [additional, 'Add. Homestead'],
   ]) {
     if (!active) continue;
     const key = type === 'Homestead' ? 'tax_exemption_1' : 'tax_exemption_2';
     await writeJson(key, {
-      tax_year: tax.tax_year,
+      // The checkmarks have no year or individually assigned dollar values.
       exemption_type: type,
-      ...(split ? { exemption_value: value } : {}),
     });
     await link('tax_exemption_has_source_http_request', key, appraiser);
-    if (type === 'Homestead') await link('tax_has_exemptions', 'tax', key);
   }
 }

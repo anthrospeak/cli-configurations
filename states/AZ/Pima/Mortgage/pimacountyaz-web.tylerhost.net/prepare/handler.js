@@ -25,7 +25,8 @@ function stop() {
 
 function begin(params) {
   if (params?.disclaimerApproved !== true) throw Error(name + ' requires disclaimerApproved')
-  if (params?.browserFetch !== true) throw Error(name + ' requires browserFetch in the operator browser')
+  if (params?.browserFetch !== true)
+    throw Error(name + ' requires browserFetch in the operator browser')
 }
 
 function browser(tools) {
@@ -108,6 +109,27 @@ export async function fetch({ input: row, params, tools }) {
   if (
     row.county !== county ||
     row.state !== state ||
+    Object.keys(row).some(
+      (k) =>
+        ![
+          'schemaVersion',
+          'state',
+          'county',
+          'instrumentNumber',
+          'recordDate',
+          'docType',
+          'docTypeCode',
+          'book',
+          'page',
+          'requestIdentifier',
+          'request_identifier',
+          'source',
+        ].includes(k),
+    ) ||
+    Object.keys(row.source ?? {}).some(
+      (k) => !['docId', 'vendor', 'key', 'capturedAt'].includes(k),
+    ) ||
+    types.get(row.docTypeCode) !== row.docType ||
     !/^\d+$/.test(row.instrumentNumber) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(row.recordDate) ||
     row.request_identifier !== row.requestIdentifier ||
@@ -135,7 +157,14 @@ export async function fetch({ input: row, params, tools }) {
     (url) => page.fetch(url),
   )
   if (!pdf || !isPdf(pdf.body)) throw Error('Expected ' + name + ' PDF')
-  // Carry the verified list identity through the capture manifest without saving session HTML.
+  // The server names both the Tyler document and the recording in this URL.
+  const path = new URL(pdf.url).pathname
+  if (
+    !path.includes('/DEGRADED-' + idOnFile + '.') ||
+    !path.endsWith('/' + row.instrumentNumber + '.pdf')
+  )
+    throw Error('Download does not identify the listed recording')
+  // The transform independently checks the recorder stamp against these selectors.
   await tools.capture.save('document-' + row.instrumentNumber + '-' + row.recordDate, pdf)
 }
 
@@ -147,7 +176,8 @@ async function download(tools, sourceUrl, navigate, get) {
   const id = detail.attr('data-query-id')
   const index = detail.attr('data-index') ?? ''
   // Only free, explicitly downloadable copies. Anything else goes to the operator.
-  if (!base || !image || detail.length !== 1 || detail.attr('data-allow-download') !== 'true') stop()
+  if (!base || !image || detail.length !== 1 || detail.attr('data-allow-download') !== 'true')
+    stop()
   const viewer = new URL(
     base +
       (id ? '/' + encodeURIComponent(id) : '') +
@@ -236,7 +266,8 @@ async function searchWindow(tools, window, codes, page) {
     messages.length &&
     [undefined, 0, '0'].includes(result.totalPages) &&
     messages.every(
-      (m) => typeof m === 'string' && /^no (results|records|documents)(?: found)?[.]?$/i.test(m.trim()),
+      (m) =>
+        typeof m === 'string' && /^no (results|records|documents)(?: found)?[.]?$/i.test(m.trim()),
     )
   )
     return { rows: [], portalTotal: 0, truncated: false }
@@ -301,7 +332,9 @@ async function searchWindow(tools, window, codes, page) {
       const docType = (heading.join(' ') || column(/^document\s*type/i)[0] || '').toUpperCase()
       const docTypeCode = codes.find((code) => types.get(code) === docType)
       const date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(
-        column(/^recording(?:\s*date)?$|^rec(?:orded|\.)?\s*date$/i)[0] ?? fields.find(isDate) ?? '',
+        column(/^recording(?:\s*date)?$|^rec(?:orded|\.)?\s*date$/i)[0] ??
+          fields.find(isDate) ??
+          '',
       )
       if (!docId || !documentId.test(docId) || !date || !instrumentNumber || !docTypeCode)
         throw Error('Invalid ' + name + ' result')
@@ -310,7 +343,8 @@ async function searchWindow(tools, window, codes, page) {
       seen.add('doc:' + docId)
       seen.add(instrumentNumber)
       const recordDate = date[3] + '-' + date[1].padStart(2, '0') + '-' + date[2].padStart(2, '0')
-      if (recordDate < window.from || recordDate > window.to) throw Error('Stale ' + name + ' result')
+      if (recordDate < window.from || recordDate > window.to)
+        throw Error('Stale ' + name + ' result')
       rows.push({
         schemaVersion: 'elephant.mortgage-index.v1',
         state,

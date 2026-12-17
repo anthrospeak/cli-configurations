@@ -1,8 +1,16 @@
-// An elephant-cli `prepare` workflow (CLI 2.6.0+): `list` pages through the recorder's public
-// API over plain HTTP, `fetch` downloads one listed deed of trust's unofficial PDF as the capture
-// "document" in an attached browser (--cdp-url).
+// Search the public DT index. Fetch independently verifies each selector against the recorder.
 const api = 'https://publicapi.recorder.maricopa.gov/documents/'
-const challenge = /g-recaptcha|h-captcha|cf-turnstile|verify you are human/i
+const legacy = 'https://legacy.recorder.maricopa.gov'
+
+function recordingDate(value) {
+  const match = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(value)
+  if (!match) throw new Error('Invalid Maricopa recording date')
+  const [, month, day, year] = match
+  const iso = [year, month.padStart(2, '0'), day.padStart(2, '0')].join('-')
+  if (!Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString().slice(0, 10) !== iso)
+    throw new Error('Invalid Maricopa recording date')
+  return iso
+}
 
 /** Form-encode fields as a browser does; the CLI's engine has no URLSearchParams. @param {Record<string,string>} fields */
 function formBody(fields) {
@@ -18,9 +26,9 @@ function formBody(fields) {
 
 /** @param {MaricopaRecord} item @param {string} capturedAt @param {string} url */
 function indexRow(item, capturedAt, url) {
-  const match = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(item.recordingDate)
-  if (!match || !item.recordingNumber) throw new Error('Invalid Maricopa record')
-  const [, month, day, year] = match
+  if (!/^\d{8,11}[A-Z]?$/.test(String(item.recordingNumber ?? '') + (item.recordingSuffix ?? '')) ||
+      !['DEED TRST', 'DEED TRST+'].includes(item.documentCode))
+    throw new Error('Invalid Maricopa deed of trust')
   const instrumentNumber = String(item.recordingNumber) + (item.recordingSuffix ?? '')
   return {
     schemaVersion: 'elephant.mortgage-index.v1',
@@ -28,7 +36,7 @@ function indexRow(item, capturedAt, url) {
     county: 'maricopa',
     instrumentNumber,
     requestIdentifier: `maricopa-or:${instrumentNumber}`,
-    recordDate: [year, month.padStart(2, '0'), day.padStart(2, '0')].join('-'),
+    recordDate: recordingDate(item.recordingDate),
     book: item.docketBook ? String(item.docketBook) : null,
     page: item.pageMap ? String(item.pageMap) : null,
     docTypeCode: 'DT',
@@ -39,7 +47,7 @@ function indexRow(item, capturedAt, url) {
     legalDescriptions: [],
     source: {
       vendor: 'maricopa-recorder-api',
-      detailUrl: api + encodeURIComponent(item.recordingNumber),
+      detailUrl: api + encodeURIComponent(instrumentNumber),
       namesFetched: false,
       capturedAt,
       record: { type: 'application/json', text: JSON.stringify(item), url },
@@ -127,127 +135,41 @@ export async function list({ from, to, params, tools }) {
   return { rows, portalTotal: null, truncated: false, gaps }
 }
 
-const legacy = 'https://legacy.recorder.maricopa.gov/recdocdata/'
-const pdfFrom = '/recdocdata/unofficialpdfdocs.aspx'
-const pdfDirectory = '/UnOfficialDocs/pdf/'
+// The viewer sometimes serves the PDF directly. Only follow a redirect for this exact instrument.
+export async function fetch({ input: row, tools }) {
+  const id = row?.instrumentNumber
+  const parts = typeof id === 'string' && /^(\d{8,11})([A-Z]?)$/.exec(id)
+  if (!parts || row.county !== 'maricopa' || row.state !== 'AZ' ||
+      row.docTypeCode !== 'DT' || !['DEED TRST', 'DEED TRST+'].includes(row.docType) ||
+      row.requestIdentifier !== 'maricopa-or:' + id ||
+      !/^\d{4}-\d{2}-\d{2}$/.test(row.recordDate) ||
+      row.parcel || row.address || row.property)
+    throw new Error('Expected a Maricopa DT list row')
 
-/** @param {string} instrumentNumber */
-export function pdfUrl(instrumentNumber) {
+  // Never repackage source.record or issue requests to URLs provided by the caller.
+  const detail = await tools.http.get(api + id)
+  if (detail.status !== 200) throw new Error('Recorder detail HTTP ' + detail.status)
+  const item = JSON.parse(detail.body.toString())
+  if (String(item.recordingNumber) + (item.recordingSuffix ?? '') !== id ||
+      recordingDate(item.recordingDate) !== row.recordDate ||
+      !Array.isArray(item.documentCodes) || !item.documentCodes.includes('DEED TRST') ||
+      item.restricted !== false || !Number.isInteger(item.pageAmount) || item.pageAmount < 1)
+    throw new Error('Recorder detail does not confirm a public Maricopa DT list record')
+
   const query = formBody({
-    rec: instrumentNumber,
-    suf: '',
-    pg: '1',
-    isAffidavit: 'false',
-    cls: 'RecorderDocuments',
+    rec: parts[1], suf: parts[2], pg: '1', isAffidavit: 'false', cls: 'RecorderDocuments',
   })
-  return legacy + 'unofficialpdfdocs.aspx?' + query
-}
-
-// Runs in the page. The viewer can answer with a redirect to the generated PDF, and the CLI's
-// page.fetch refuses redirects. So this asks once with the browser's own fetch, which follows
-// it, notes where it ended and drops the body unread.
-/** @param {string} url */
-async function locate(url) {
-  const controller = new AbortController()
-  const res = await globalThis.fetch(url, { credentials: 'same-origin', signal: controller.signal })
-  controller.abort()
-  return { status: res.status, url: res.url, redirected: res.redirected }
-}
-
-/**
- * The URL to download with page.fetch: the viewer itself when it answered directly, or the PDF it
- * redirected to, which must be a plain same-origin file in the PDF directory (the node's rule).
- * @param {string} sourceUrl @param {{url?:unknown;redirected?:unknown}} probe
- */
-export function pdfTarget(sourceUrl, probe) {
-  if (!probe?.redirected) return sourceUrl
-  const source = new URL(sourceUrl)
-  const target = new URL(String(probe.url ?? ''), source)
-  if (
-    source.pathname !== pdfFrom ||
-    target.origin !== source.origin ||
-    !target.pathname.startsWith(pdfDirectory) ||
-    !/^[\w.-]+\.pdf$/i.test(target.pathname.slice(pdfDirectory.length)) ||
-    target.search ||
-    target.hash
-  )
-    throw new Error('Recorder redirect blocked')
-  return target.href
-}
-
-/** @param {CliPage} page @param {string} sourceUrl */
-async function download(page, sourceUrl) {
-  const landing = await page.goto(legacy)
-  if (landing?.status !== 200) throw new Error('Recorder landing page unavailable')
-  if (challenge.test(await page.content())) {
-    throw Object.assign(new Error('Needs operator review: Maricopa recorder shows a challenge'), {
-      operator: true,
-    })
+  let pdf = await tools.http.get(legacy + '/recdocdata/unofficialpdfdocs.aspx?' + query)
+  if ([301, 302, 303, 307, 308].includes(pdf.status)) {
+    const path = '/UnOfficialDocs/pdf/' + id + '.pdf'
+    if (pdf.headers.location !== legacy + path && pdf.headers.location !== path)
+      throw new Error('Recorder redirect does not identify this document')
+    pdf = await tools.http.get(legacy + path)
   }
-  const probe = /** @type {{url?:unknown;redirected?:unknown}} */ (
-    await page.evaluate(locate, sourceUrl)
-  )
-  return page.fetch(pdfTarget(sourceUrl, probe))
-}
-
-/**
- * Saves the unofficial PDF as the capture "document". Throws on any failure: "missing: ..." when
- * the recorder says the PDF is gone, anything else is worth retrying.
- * @param {CliFetchInput<{instrumentNumber:string}>} input
- */
-export async function fetch({ input: row, tools: cli }) {
-  const tools = /** @type {CliBrowserTools} */ (cli)
-  if (!tools.capture) throw new Error('fetch needs the CLI capture tools')
-  if (!tools.page) throw new Error('Maricopa needs a browser: pass --cdp-url')
-  const instrument = String(row?.instrumentNumber ?? '')
-  if (!instrument) throw new Error('missing: Maricopa row without an instrument number')
-  let response
-  try {
-    response = await download(tools.page, pdfUrl(instrument))
-  } catch (error) {
-    if (error instanceof Error && 'operator' in error) throw error
-    throw new Error('Recorder browser request failed', { cause: error })
-  }
-  const { status, body } = response
-  if (status === 404 || status === 410) throw new Error(`missing: Recorder PDF HTTP ${status}`)
-  if (status !== 200 || body.subarray(0, 5).toString() !== '%PDF-') {
-    throw new Error(`Expected recorder PDF, got HTTP ${status}`)
-  }
-  await tools.capture.save('document', response)
-  await saveRecord(tools.capture, row)
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
-  })
-}
-
-/** The CLI's Buffer cannot encode base64. @param {Uint8Array} bytes */
-function base64(bytes) {
-  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    text += digits[n >> 18] + digits[(n >> 12) & 63] + digits[(n >> 6) & 63] + digits[n & 63]
-  }
-  const padding = (3 - (bytes.length % 3)) % 3
-  return text.slice(0, text.length - padding) + '='.repeat(padding)
+  if (pdf.status === 404 || pdf.status === 410)
+    throw new Error('missing: Recorder PDF HTTP ' + pdf.status)
+  if (pdf.status !== 200 || pdf.body.subarray(0, 5).toString() !== '%PDF-')
+    throw new Error('Expected recorder PDF, got HTTP ' + pdf.status)
+  await tools.capture.save('index-record', detail)
+  await tools.capture.save('document', pdf)
 }

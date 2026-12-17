@@ -1,21 +1,21 @@
 const url = 'https://app1.pinal.gov/Search/Parcel-Details.aspx';
 
 export async function fetch({ input, tools }) {
-  const id = input.parcel_id ?? input.parcel?.parcel_identifier ?? input.request_identifier;
-  const apn = String(id ?? '').trim().replace(/-/g, '').toUpperCase();
-  if (!/^\d{8}[0-9A-Z]$/.test(apn)) throw Error('Expected a Pinal parcel number');
-
+  // Accept exactly one direct selector, including the CLI parcel envelope.
+  const value = input.parcel_id ?? input.request_identifier ?? input.parcel?.parcel_identifier;
+  if (Object.keys(input).length !== 1 ||
+      (input.parcel && Object.keys(input.parcel).length !== 1) ||
+      typeof value !== 'string' || !/^(?:\d{8}|\d{3}-\d{2}-\d{3})[0-9A-Z]$/i.test(value)) {
+    throw Error('Expected a single Pinal parcel number');
+  }
+  const apn = value.replace(/-/g, '').toUpperCase();
   const response = await tools.http.get(url + '?parcel_ID=' + apn);
   if (response.status !== 200) throw Error('Pinal Assessor HTTP ' + response.status);
   const $ = tools.cheerio.load(response.text());
-  const actual = $('#lblParcelNum').text().trim().replace(/-/g, '').toUpperCase();
-  if (actual !== apn) throw Error('Missing or mismatched Pinal parcel');
+  const number = $('[id="lblParcelNum"]');
+  if (number.length !== 1 || number.text().trim().replace(/-/g, '').toUpperCase() !== apn ||
+      $('form#form1').attr('action') !== './Parcel-Details.aspx?parcel_ID=' + apn) {
+    throw Error('Missing or mismatched Pinal parcel');
+  }
   await tools.capture.save('parcel-detail', response);
-}
-
-// This is a parcel lookup. Date windows do not filter caller-supplied seeds.
-export async function list({ params }) {
-  if (Array.isArray(params.rows)) return params.rows;
-  if (Array.isArray(params.parcel_ids)) return params.parcel_ids.map(parcel_id => ({ parcel_id }));
-  throw Error('Supply params.rows or params.parcel_ids');
 }

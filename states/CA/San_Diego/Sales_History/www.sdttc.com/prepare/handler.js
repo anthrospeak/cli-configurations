@@ -1,27 +1,51 @@
-// For each APN, supply the public report URL from the Treasurer's Prior Sales Results.
-async function report(tools, url) {
+function apnOf(input) {
+  const id = input.parcel_id ?? input.request_identifier
   if (
-    !/^https:\/\/www\.sdttc\.com\/content\/dam\/ttc\/docs\/(?:taxcollection\/)?final[-_]?report[-_]?of[-_]?sale[-_a-z0-9]+\.pdf$/i.test(
-      url,
-    )
-  ) {
-    throw Error('Expected a San Diego Treasurer final report of sale PDF URL')
-  }
-  const response = await tools.http.get(url)
-  if (response.status !== 200 || response.body.subarray(0, 5).toString() !== '%PDF-') {
-    throw Error('Expected a final report PDF, HTTP ' + response.status)
-  }
-  return response
+    Object.keys(input).length !== 1 ||
+    typeof id !== 'string' ||
+    !/^(?:\d{10}|\d{3}-\d{3}-\d{2}-\d{2})$/.test(id) ||
+    /^0[-0]+$/.test(id)
+  )
+    throw Error('Expected only a ten-digit San Diego APN')
+  return id.replace(/-/g, '')
 }
 
-export async function fetch({ input, params, tools }) {
-  const apn = input.parcel_id ?? input.request_identifier
-  if (typeof apn !== 'string' || !/^\d{10}$/.test(apn)) throw Error('Expected a ten-digit San Diego APN')
-  const response = await report(tools, input.report_url ?? params.report_url ?? input.url)
-  const matches = Array.from(soldRows(response.body)).filter((s) => s.apn === apn)
-  if (matches.length !== 1) throw Error('No unique sale of this parcel in the supplied report')
-  await tools.capture.save('sales', response)
-  await captureParcel(tools, apn)
+// Search the Treasurer's recent public reports in index order. These
+// are tax auctions only. No assumption about undocumented private sales.
+const indexUrl =
+  'https://www.sdttc.com/content/ttc/en/tax-collection/property-tax-sales/prior-sales-results.html'
+const reportPattern =
+  /^https:\/\/www\.sdttc\.com\/content\/dam\/ttc\/docs\/(?:taxcollection\/)?final[-_]?report[-_]?of[-_]?sale[-_a-z0-9]+\.pdf$/i
+export async function fetch({ input, tools }) {
+  const apn = apnOf(input)
+  const index = await tools.http.get(indexUrl)
+  if (index.status !== 200) throw Error('Prior sales index HTTP ' + index.status)
+  const urls = new Set()
+  for (const m of index.text().matchAll(/\bhref=["']([^"']+\.pdf)["']/gi)) {
+    const url = m[1].startsWith('/') ? 'https://www.sdttc.com' + m[1] : m[1]
+    if (reportPattern.test(url)) urls.add(url)
+  }
+  if (!urls.size) throw Error('No final reports indexed')
+  let unsupported = 0
+  for (const url of [...urls].slice(0, 5)) {
+    const response = await tools.http.get(url)
+    if (response.status !== 200) throw Error('Sale report HTTP ' + response.status)
+    let sales
+    try {
+      sales = Array.from(soldRows(response.body))
+    } catch {
+      unsupported++
+      continue
+    }
+    const matches = sales.filter((s) => s.apn === apn)
+    if (matches.length > 1) throw Error('Ambiguous sale')
+    if (matches.length === 1) {
+      await tools.capture.save('sales', response)
+      await captureParcel(tools, apn)
+      return
+    }
+  }
+  throw Error('No supported sale in recent reports, unsupported layouts: ' + unsupported)
 }
 
 async function captureParcel(tools, apn) {
@@ -48,7 +72,6 @@ async function captureParcel(tools, apn) {
   }
   await tools.capture.save('parcel', reply)
 }
-
 // These county reports have text layers. Read their exact digits, including
 // cents and APN zeros. QuickJS has no zlib. Decode only the bounded Flate
 // streams used by these reports, failing closed on other PDF layouts.
@@ -86,7 +109,9 @@ function inflate(bytes) {
   function tables(type) {
     if (type === 1)
       return [
-        decoder(Array.from({ length: 288 }, (_, i) => (i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8))),
+        decoder(
+          Array.from({ length: 288 }, (_, i) => (i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8)),
+        ),
         decoder(Array(32).fill(5)),
       ]
     if (type !== 2) throw Error('Unsupported compression block')
@@ -111,8 +136,8 @@ function inflate(bytes) {
   }
 
   const bases = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163,
-    195, 227, 258,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
   ]
   const output = []
   let last
@@ -150,14 +175,16 @@ function inflate(bytes) {
 
 function binaryString(bytes) {
   let text = ''
-  for (let i = 0; i < bytes.length; i += 4096) text += String.fromCharCode(...bytes.slice(i, i + 4096))
+  for (let i = 0; i < bytes.length; i += 4096)
+    text += String.fromCharCode(...bytes.slice(i, i + 4096))
   return text
 }
 
 function* reportPages(bytes) {
   const pdf = binaryString(bytes)
   const pageIds = new Set(Array.from(pdf.matchAll(/\/Contents\s+(\d+) 0 R/g), (m) => m[1]))
-  const streams = /(\d+) 0 obj\s*<<\s*\/Filter\s*\/FlateDecode\s*\/Length\s+(\d+)\s*>>\s*stream\r?\n/g
+  const streams =
+    /(\d+) 0 obj\s*<<\s*\/Filter\s*\/FlateDecode\s*\/Length\s+(\d+)\s*>>\s*stream\r?\n/g
   for (const match of pdf.matchAll(streams)) {
     if (!pageIds.delete(match[1])) continue
     const start = match.index + match[0].length
@@ -168,6 +195,7 @@ function* reportPages(bytes) {
 // The Treasurer prints item, APN, minimum bid, default data, sale
 // price and deed details in that order. Ignore the default recording date.
 function* soldRows(bytes) {
+  if (binaryString(bytes.slice(0, 5)) !== '%PDF-') throw Error('Expected PDF')
   let tables = 0
   for (const page of reportPages(bytes)) {
     const cells = []
@@ -198,7 +226,12 @@ function* soldRows(bytes) {
       if (!sale) continue
       const date = [sale[4], sale[2].padStart(2, '0'), sale[3].padStart(2, '0')].join('-')
       const price = Number(sale[1].replace(/,/g, ''))
-      if (price > 0 && Number.isFinite(price) && new Date(date).toISOString().slice(0, 10) === date) {
+      if (
+        Date.parse(date) <= Date.now() &&
+        price > 0 &&
+        Number.isFinite(price) &&
+        new Date(date).toISOString().slice(0, 10) === date
+      ) {
         parsed++
         yield { apn: parcel[1].replace(/-/g, ''), date, price }
       }

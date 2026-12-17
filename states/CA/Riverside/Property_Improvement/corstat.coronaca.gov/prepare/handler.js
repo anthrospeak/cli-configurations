@@ -8,11 +8,8 @@ function parcelId(row) {
 
 const endpoint = 'https://corstat.coronaca.gov/resource/2agx-camz.json'
 
-// A seed batch selects parcels. Without a batch, enumerate all linkable
-// permits issued during the inclusive calendar range.
-export async function list({ from, to, params, tools }) {
-  const seeds = params?.rows ?? params?.parcel_ids?.map((parcel_id) => ({ parcel_id }))
-  if (seeds) return seeds.map((row) => ({ parcel_id: parcelId(row), permit_no: row.permit_no }))
+// Enumerate issued permits from the city for the inclusive date range.
+export async function list({ from, to, tools }) {
   const end = new Date(to + 'T00:00:00Z')
   end.setUTCDate(end.getUTCDate() + 1)
   const where = "issued >= '" + from + "T00:00:00' AND issued < '" + end.toISOString().slice(0, 19) + "'"
@@ -69,7 +66,7 @@ export async function fetch({ input, tools }) {
     endpoint +
     '?$where=' +
     encodeURIComponent(where) +
-    '&$select=permit_no,applied,issued,permittype,permitsubtype,status,site_apn' +
+    '&$select=permit_no,applied,issued,permittype,permitsubtype,status,site_apn,site_addr,site_city,site_state,site_zip' +
     '&$order=issued%20DESC,permit_no%20DESC&$limit=1'
   const response = await tools.http.get(url)
   if (response.status !== 200) throw Error('Corona CorStat HTTP ' + response.status)

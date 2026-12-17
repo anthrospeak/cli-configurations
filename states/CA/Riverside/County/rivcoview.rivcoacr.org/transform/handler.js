@@ -1,6 +1,15 @@
-async function situs(readCapture, id) {
-  const { features } = JSON.parse(await readCapture('situs'))
-  if (features?.length !== 1 || features[0].attributes.apn !== id)
+async function situs(readCapture, id, request, reportedStreet) {
+  const filter = request?.multiValueQueryString?.where
+  if (
+    request?.method !== 'GET' ||
+    request.url !==
+      'https://gis.conserveriverside.com/arcgis/rest/services/PublicServices/Parcel_Info_Public/FeatureServer/0/query' ||
+    filter?.length !== 1 ||
+    filter[0] !== "apn='" + id + "'"
+  )
+    throw Error('Situs request does not identify this parcel')
+  const { features, exceededTransferLimit } = JSON.parse(await readCapture('situs'))
+  if (exceededTransferLimit || features?.length !== 1 || features[0].attributes.apn !== id)
     throw Error('Mismatched situs parcel')
   const a = features[0].attributes
   const clean = (value) =>
@@ -10,12 +19,39 @@ async function situs(readCapture, id) {
   const direction = (value) =>
     /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(clean(value)) ? clean(value) : null
   const zip = clean(a.zip_code)?.match(/^(\d{5})(?:-?(\d{4}))?$/)
-  const suffix = clean(a.street_type)
+  // Riverside County Road Standards, street name signs, use TR for Trail.
+  const suffix = clean(a.street_type) === 'TR' ? 'TRL' : clean(a.street_type)
   const types =
     'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row'.split(
       ' ',
     )
   const city = clean(a.city)
+  const number = clean(a.street_number)
+  const street = clean(a.street_name)
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number ?? '') ||
+    !street ||
+    /^(UNKNOWN|UNASSIGNED|NONE|N\/A|TBD|0)$/.test(street)
+  )
+    throw Error('Missing property street in parcel situs')
+  const line = [
+    number,
+    a.street_predirection,
+    street,
+    a.street_type,
+    a.street_suffix,
+    a.unit_number,
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const normalize = (value) =>
+    clean(value)
+      ?.replace(/[.#,]/g, ' ')
+      .replace(/\b(?:UNIT|APT|SUITE)\s+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+  if (clean(reportedStreet) && normalize(reportedStreet) !== normalize(line))
+    throw Error('Source street or unit conflicts with parcel situs')
   return {
     street_number: clean(a.street_number),
     street_pre_directional_text: direction(a.street_predirection),
@@ -37,7 +73,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const rows = JSON.parse(await readCapture('assessment'))
   const request = input.captures.captures.find((entry) => entry.name === 'assessment')?.request
   const id = rows[0]?.Account
-  if (rows.length !== 1 || !/^\d{9}$/.test(id) || !request?.body?.endsWith('&value=' + id))
+  if (
+    rows.length !== 1 ||
+    !/^\d{9}$/.test(id) ||
+    request?.method !== 'POST' ||
+    request.url !== 'https://rivcoview.rivcoacr.org/data/ajaxcalls/db/getData.php' ||
+    request.body !== 'qtype=assessment_info&field=mv_Location%3APIN&value=' + id
+  )
     throw Error('Assessment and requested Riverside APN do not match')
 
   const row = rows[0]
@@ -65,7 +107,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       legal,
     )
   const buildings = Array.isArray(row.imprv) ? row.imprv : []
-  const building = buildings.length === 1 ? buildings[0] : null
+  // A separately assessed residential garage is not a second dwelling.
+  const candidates = buildings.filter(
+    (b) =>
+      !Array.isArray(b.details) ||
+      !b.details.some(
+        (item) => item.label === 'Building Type' && item.value === 'Residential Garage',
+      ),
+  )
+  const building = candidates.length === 1 ? candidates[0] : null
   const detail = (label) => {
     if (!Array.isArray(building?.details)) return null
     const matches = building.details.filter((item) => item.label === label)
@@ -94,7 +144,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
 
-  await writeJson('normalized_address', await situs(readCapture, id))
+  await writeJson('normalized_address', await situs(readCapture, id, site.request, row.address))
   await link(
     'normalized_address_has_source_http_request',
     'normalized_address',
@@ -170,70 +220,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   if (dwelling && property.property_structure_built_year) {
-    const positiveInteger = (value) => {
-      const raw = String(value ?? '').trim()
-      if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(raw)) return null
-      const n = Number(raw.replace(/,/g, ''))
-      return Number.isSafeInteger(n) && n > 0 ? n : null
-    }
-    const buildingNumber = positiveInteger(/^Building (\d+)$/i.exec(building.BuildingName)?.[1])
-    // The roll describes an existing residence with finished living space.
-    const living = positiveInteger(detail('Living Area sqft'))
-    if (living) {
-      const layout = {
-        flooring_material_type: null,
-        size_square_feet: null,
-        has_windows: null,
-        window_design_type: null,
-        window_material_type: null,
-        window_treatment_type: null,
-        furnished: null,
-        paint_condition: null,
-        flooring_wear: null,
-        clutter_level: null,
-        visible_damage: null,
-        countertop_material: null,
-        cabinet_style: null,
-        fixture_finish_quality: null,
-        design_style: null,
-        natural_light_quality: null,
-        decor_elements: null,
-        pool_type: null,
-        pool_equipment: null,
-        spa_type: null,
-        safety_features: null,
-        view_type: null,
-        lighting_features: null,
-        condition_issues: null,
-        pool_condition: null,
-        pool_surface_type: null,
-        pool_water_quality: null,
-        is_exterior: false,
-        is_finished: true,
-        building_number: buildingNumber,
-      }
-      await writeJson('layout', {
-        ...layout,
-        space_type: 'Building',
-        space_type_index: '1',
-        built_year: Number(built),
-        livable_area_sq_ft: living,
-        total_area_sq_ft: positiveInteger(detail('Actual Area sqft')),
-      })
-      await link('property_has_layout', 'property', 'layout')
-      await link('layout_has_source_http_request', 'layout', 'source_http_request')
-
-      // "Baths" does not specify full, partial, or en-suite. Only bedrooms
-      // have a generic room type in the layout schema.
-      const count = positiveInteger(detail('Bedrooms'))
-      for (let i = 1; i <= count && count <= 100; i++) {
-        const room = 'layout_bedroom_' + i
-        await writeJson(room, { ...layout, space_type: 'Bedroom', space_type_index: String(i) })
-        await link('layout_has_layout', 'layout', room)
-        await link('layout_has_source_http_request', room, 'source_http_request')
-      }
-    }
-
+    // Layout requires explicit finish and interior/exterior flags.
+    // Living area and bedroom totals do not establish both for each space.
     const structure = {
       number_of_buildings: buildings.length,
       architectural_style_type: null,

@@ -1,6 +1,6 @@
 // Mecklenburg County, NC, Register of Deeds (Aumentum Recorder). `list` searches a range of filing
 // dates and reads every results page. `fetch` saves one listed record's free unofficial copy as
-// "document" and its row of the results table as "index-record".
+// "document-<globalId>" and its row of the results table as "index-record".
 //
 // Both need a browser passed with --cdp-url: the site refuses plain HTTP clients. They only use the
 // free copy, never the basket, and stop for an operator when the site asks for anything else.
@@ -25,6 +25,21 @@ function stop(why) {
   throw Error('Mecklenburg requires operator review: ' + why)
 }
 
+function validDay(day) {
+  return (
+    typeof day === 'string' &&
+    /^\d{4}-\d\d-\d\d$/.test(day) &&
+    Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day
+  )
+}
+
+function checkResults(page, n) {
+  const url = page.url()
+  if (url !== results + '?pg=' + n && !(n === 1 && url === results)) stop('unexpected results URL')
+  return url
+}
+
 function browser(tools) {
   if (!tools.page) throw Error('Mecklenburg needs a browser: pass --cdp-url')
   return tools.page
@@ -34,7 +49,7 @@ function browser(tools) {
 function check(reply, what) {
   if (!reply) throw Error('Mecklenburg ' + what + ' failed')
   if (reply.url && new URL(reply.url).origin !== root) stop(what + ' left the site')
-  if ([401, 402, 403, 407].includes(reply.status)) stop(what + ' was refused')
+  if ([401, 402, 403, 407, 429].includes(reply.status)) stop(what + ' was refused')
   if (reply.status !== 200) throw Error(`Mecklenburg ${what} failed: HTTP ${reply.status}`)
   return reply
 }
@@ -91,6 +106,11 @@ async function search(page, { from, to, codes, instrument = '' }) {
 
 /** Lists the mortgages filed from `from` to `to`, both included. */
 export async function list({ from, to, params, tools }) {
+  if (
+    Object.keys(params ?? {}).some((k) => k !== 'docTypes') ||
+    (params?.docTypes !== undefined && !Array.isArray(params.docTypes))
+  )
+    throw Error('Invalid Mecklenburg options')
   const page = browser(tools)
   const codes = params?.docTypes?.length ? params.docTypes : ['D/T', 'MTG']
   if (codes.some((code) => !types.has(code))) throw Error('Invalid Mecklenburg document type')
@@ -101,13 +121,16 @@ export async function list({ from, to, params, tools }) {
   let portalTotal = 0
   for (let n = 1; n === 1 || rows.length < portalTotal; n++) {
     if (n > 1) check(await page.goto(results + '?pg=' + n), 'results page')
+    checkResults(page, n)
     const html = await page.content()
     const found = readPage(tools.cheerio.load(html), { from, to, codes, n })
     if (n > 1 && found.total !== portalTotal) throw Error('Mecklenburg total changed')
     portalTotal = found.total
     for (const row of found.rows) {
-      if (seen.has(row.instrumentNumber)) throw Error('Duplicate Mecklenburg result')
+      if (seen.has(row.instrumentNumber) || seen.has(row.source.globalId))
+        throw Error('Duplicate Mecklenburg result')
       seen.add(row.instrumentNumber)
+      seen.add(row.source.globalId)
       rows.push(row)
     }
   }
@@ -128,6 +151,7 @@ function readPage($, { from, to, codes, n }) {
   const total = Number(printed.replaceAll(',', ''))
   const link = 'a[href*="global_id="][href*="type=dtl"]'
   const rows = []
+  const records = []
   for (const tr of new Set(
     $(link)
       .toArray()
@@ -135,7 +159,23 @@ function readPage($, { from, to, codes, n }) {
   )) {
     const cells = $(tr).children('td')
     const value = (i) => cells.eq(i).text().replace(/\s+/g, ' ').trim()
-    const globalId = new URL($(tr).find(link).attr('href'), results).searchParams.get('global_id')
+    const details = cells
+      .find(link)
+      .toArray()
+      .map((a) => new URL($(a).attr('href'), results))
+    const globalId = details[0]?.searchParams.get('global_id')
+    if (
+      details.some(
+        (u) =>
+          u.origin + u.pathname !== results ||
+          u.searchParams.getAll('type').length !== 1 ||
+          u.searchParams.get('type') !== 'dtl' ||
+          u.searchParams.getAll('global_id').length !== 1 ||
+          u.searchParams.get('global_id') !== globalId,
+      ) ||
+      (value(23) && value(23) !== globalId)
+    )
+      throw Error('Conflicting Mecklenburg clerk ID')
     const [m, d, y] = value(8).split(' ')[0].split('/')
     const recordDate = `${y}-${m}-${d}`
     const instrumentNumber = value(5)
@@ -143,58 +183,89 @@ function readPage($, { from, to, codes, n }) {
     if (
       !/^[A-Z]{3}\d{10}$/.test(globalId ?? '') ||
       !/^\d{10}$/.test(instrumentNumber) ||
-      !/^\d{4}-\d\d-\d\d$/.test(recordDate) ||
+      !validDay(recordDate) ||
+      value(8).split(' ')[0] !== [m, d, y].join('/') ||
+      [value(6), value(7)].some((v) => v && !/^\d+$/.test(v)) ||
       recordDate < from ||
       recordDate > to ||
       !codes.includes(docTypeCode) ||
       value(9) !== types.get(docTypeCode)
     )
       throw Error('Unexpected Mecklenburg result')
+    records.push($.html(tr))
     rows.push({
       schemaVersion: 'elephant.mortgage-index.v1',
       state: 'NC',
       county: 'mecklenburg',
       recordDate,
       instrumentNumber,
-      requestIdentifier: 'mecklenburg-or:' + instrumentNumber,
+      request_identifier: 'mecklenburg-or:' + instrumentNumber,
       book: value(6) || null,
       page: value(7) || null,
       docType: value(9),
       docTypeCode,
-      source: {
-        vendor: 'aumentum-recorder',
-        globalId,
-        capturedAt: new Date().toISOString(),
-        record: { type: 'text/html', text: $.html(tr), url: results + '?pg=' + n },
-      },
+      source: { vendor: 'aumentum-recorder', globalId },
     })
   }
   if (rows.length !== Math.min(pageSize, total - (n - 1) * pageSize))
     throw Error('Incomplete Mecklenburg results page')
-  return { total, rows }
+  return { total, rows, records }
 }
 
 /** Saves one listed record: its free unofficial copy and the register's own row. */
-export async function fetch({ input: row, tools }) {
+// Only the listed selectors are accepted. Never repackage caller-supplied HTML as evidence.
+export async function fetch({ input: row, tools, params }) {
+  const { globalId } = row?.source ?? {}
+  if (
+    row?.county !== 'mecklenburg' ||
+    row.state !== 'NC' ||
+    row.schemaVersion !== 'elephant.mortgage-index.v1' ||
+    typeof row.instrumentNumber !== 'string' ||
+    !/^\d{10}$/.test(row.instrumentNumber) ||
+    row.request_identifier !== 'mecklenburg-or:' + row.instrumentNumber ||
+    !validDay(row.recordDate) ||
+    !types.has(row.docTypeCode) ||
+    row.docType !== types.get(row.docTypeCode) ||
+    row.source?.vendor !== 'aumentum-recorder' ||
+    !/^[A-Z]{3}\d{10}$/.test(globalId ?? '') ||
+    Object.keys(row.source).length !== 2 ||
+    Object.keys(row).some(
+      (key) =>
+        ![
+          'schemaVersion',
+          'state',
+          'county',
+          'recordDate',
+          'instrumentNumber',
+          'request_identifier',
+          'book',
+          'page',
+          'docType',
+          'docTypeCode',
+          'source',
+        ].includes(key),
+    ) ||
+    Object.keys(params ?? {}).some((key) => key !== 'docTypes') ||
+    (params?.docTypes !== undefined &&
+      (!Array.isArray(params.docTypes) ||
+        params.docTypes.some((code) => !types.has(code)) ||
+        (params.docTypes.length && !params.docTypes.includes(row.docTypeCode))))
+  )
+    throw Error('missing: Invalid Mecklenburg list input')
   const page = browser(tools)
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
-  const { globalId, record } = row.source ?? {}
-  if (
-    row.county !== 'mecklenburg' ||
-    !/^\d{10}$/.test(row.instrumentNumber ?? '') ||
-    !/^\d{4}-\d\d-\d\d$/.test(row.recordDate ?? '') ||
-    !types.has(row.docTypeCode) ||
-    !/^[A-Z]{3}\d{10}$/.test(globalId ?? '')
-  )
-    throw Error('missing: Invalid Mecklenburg identity')
-  if (!record?.text) throw Error('Row has no clerk record: list its day again')
 
-  // The viewer shows only records of the session's last search, so search for this one again.
-  const codes = [row.docTypeCode]
-  const day = { from: row.recordDate, to: row.recordDate, codes }
+  // The viewer is session-bound. Re-query this recording and retain only the actual result row,
+  // excluding unrelated page content and ASP.NET state from the evidence.
+  const day = { from: row.recordDate, to: row.recordDate, codes: [row.docTypeCode] }
   await search(page, { ...day, instrument: row.instrumentNumber })
-  const found = readPage(tools.cheerio.load(await page.content()), { ...day, n: 1 }).rows
-  if (found.length !== 1 || found[0].source.globalId !== globalId)
+  const url = checkResults(page, 1)
+  const { rows, records } = readPage(tools.cheerio.load(await page.content()), { ...day, n: 1 })
+  if (
+    rows.length !== 1 ||
+    rows[0].source.globalId !== globalId ||
+    Object.keys(rows[0]).some((k) => k !== 'source' && rows[0][k] !== row[k])
+  )
     throw Error('missing: Mecklenburg no longer lists this record')
   // The site answers this with a redirect to the viewer's page, which page.fetch refuses.
   const opened = await page.evaluate(async (url) => {
@@ -205,11 +276,13 @@ export async function fetch({ input: row, tools }) {
     throw Error('Mecklenburg did not open the record')
   const html = check(await page.fetch(viewer), 'viewer').text()
   const $ = tools.cheerio.load(await html)
+  checkText($('body').text(), 'viewer')
   const shown = $('#lblInstNum').text().trim()
   const pages = $('#pageList input[type=checkbox]').length
-  const free = $('#pnlFreePrint input[value=I]').length && $('#lblFreePrint').text().trim()
+  const free =
+    $('#pnlFreePrint input[value=I]:not([disabled])').length === 1 &&
+    $('#lblFreePrint').text().trim()
   if (shown !== row.instrumentNumber || !pages) {
-    checkText($('body').text(), 'viewer')
     throw Error('The Mecklenburg viewer shows another record')
   }
   // The free copy must still be free: this is the only option the script ever asks for.
@@ -224,7 +297,7 @@ export async function fetch({ input: row, tools }) {
     'copy request',
   ).text()
   const path = /^OK:(\/Controls\/PrintHelper\.aspx\?t=ond&id=\d+)$/.exec(ordered.trim())?.[1]
-  if (!path) stop('the copy request was answered with: ' + ordered.slice(0, 200))
+  if (!path) stop('unexpected copy response')
   check(await page.fetch(root + path), 'copy')
   const pdf = check(
     await page.fetch(`${root}/Controls/printHelper.aspx?r=${Math.random()}`),
@@ -232,14 +305,14 @@ export async function fetch({ input: row, tools }) {
   )
   if (String.fromCharCode(...pdf.body.subarray(0, 5)) !== '%PDF-')
     throw Error('Expected a Mecklenburg PDF')
-  await tools.capture.save('document', pdf)
+  await tools.capture.save('document-' + globalId.toLowerCase(), pdf)
 
-  const body = Buffer.from(record.text)
+  const body = Buffer.from(records[0])
   await tools.capture.save('index-record', {
     status: 200,
     headers: {},
-    type: record.type,
-    url: record.url,
+    type: 'text/html',
+    url,
     body,
     encoded: base64(body),
   })

@@ -1,6 +1,7 @@
 // ArcGIS returns epoch milliseconds. Use Denver's local calendar date at issuance.
 function issueDate(ms) {
-  if (!Number.isFinite(ms)) throw Error('Missing permit date');
+  if (!Number.isSafeInteger(ms) || !Number.isFinite(new Date(ms).getTime()))
+    throw Error('Missing permit date');
   const year = new Date(ms).getUTCFullYear();
   const sunday = (month, day, hour) => {
     const start = Date.UTC(year, month, day, hour);
@@ -35,9 +36,27 @@ function situs(card) {
     unit_identifier: null,
     route_number: null,
   };
-  if (addresses.length !== 1) return address;
-  const parts = addresses[0].trim().toUpperCase().split(/\s+/);
-  if (!/^\d+[A-Z]?$/.test(parts[0])) return address;
+  const details = card.parcel.sections[0][0];
+  if (details.length !== 1 || details[0].id !== card.id || card.active !== true)
+    throw Error('Ambiguous assessor schedule');
+  const clean = (v) => v.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (addresses.length !== 1 || typeof addresses[0] !== 'string')
+    throw Error('Expected one assessor situs');
+  let street = clean(addresses[0]);
+  const listed = details[0].address_list;
+  if (listed != null) {
+    const sites = Array.isArray(listed) ? listed : JSON.parse(listed);
+    if (sites.length !== 1 || clean(sites[0]) !== street) throw Error('Conflicting assessor situs');
+  }
+  const unit = street.match(/ (?:#\s*|(?:UNIT|APT|STE|SUITE)\s+#?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/);
+  if (unit) {
+    address.unit_identifier = unit[1];
+    street = street.slice(0, unit.index);
+  }
+  if (/[#,;/]|\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|UNASSIGNED|TBD)\b/.test(street))
+    throw Error('Ambiguous street or unit');
+  const parts = street.split(' ');
+  if (!/^[1-9]\d*[A-Z]?$/.test(parts[0])) throw Error('Missing situs number');
   address.street_number = parts.shift();
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
   if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
@@ -50,7 +69,9 @@ function situs(card) {
     address.street_suffix_type = suffix;
     parts.pop();
   }
-  if (parts.length && !parts.some((s) => direction.test(s))) address.street_name = parts.join(' ');
+  if (!parts.length || parts.some((s) => direction.test(s)) || !/[A-Z]/.test(parts.join(' ')))
+    throw Error('Missing or ambiguous situs street');
+  address.street_name = parts.join(' ');
   return address;
 }
 
@@ -76,6 +97,7 @@ function parcelProperty(card) {
   if (plat) property.subdivision = plat[1];
   if (details.zone?.trim()) property.zoning = details.zone.trim();
   const buildings = sections[2]?.[0] ?? [];
+  if (buildings.some((b) => b.id != null && b.id !== id)) throw Error('Building schedule mismatch');
   if (buildings.length === 1) {
     const { YearBlt, UnitCount, ResStyle } = buildings[0];
     if (Number.isInteger(YearBlt) && YearBlt >= 1000) {
@@ -108,16 +130,34 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const matches = rows.filter((p) => 'permit-' + p.PermitNum.toLowerCase() === capture.name);
   if (matches.length !== 1) throw Error('Permit number mismatch');
   const selected = matches[0];
-  if (input.permit_number != null && input.permit_number !== selected.PermitNum)
-    throw Error('Permit selection mismatch');
   const id = selected.parcel;
+  const url = 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query';
+  const selection = input.captures.captures.filter((c) => c.name === 'selection');
+  if (
+    selection.length !== 1 ||
+    input.captures.captures.filter((c) => c.name === 'card').length !== 1
+  )
+    throw Error('Missing or duplicate permit evidence');
+  const lookup = JSON.parse(await readCapture('selection'));
+  const single = lookup.features?.[0]?.attributes;
   if (
     !/^\d{10}$/.test(id) ||
-    capture.request.multiValueQueryString.where[0] !== "parcel='" + id + "'" ||
-    (input.captures.request_identifier != null && input.captures.request_identifier !== id) ||
-    (input.parcel && input.parcel.parcel_identifier !== id)
+    capture.request.url !== url ||
+    capture.request.multiValueQueryString.where.join() !== "parcel='" + id + "'" ||
+    (input.captures.request_identifier != null &&
+      input.captures.request_identifier !== selected.PermitNum) ||
+    selection[0].request.url !== url ||
+    selection[0].request.multiValueQueryString.where.join() !==
+      "PermitNum='" + selected.PermitNum + "'" ||
+    lookup.error ||
+    lookup.exceededTransferLimit ||
+    lookup.features?.length !== 1 ||
+    !single ||
+    !Number.isInteger(single.OBJECTID) ||
+    Object.keys(selected).some((k) => selected[k] !== single[k]) ||
+    Object.keys(single).some((k) => selected[k] !== single[k])
   )
-    throw Error('Permit parcel mismatch');
+    throw Error('Conflicting permit selection or parcel');
   // Keep the permit as issued in the capture. Link the assessor's current
   // parcel address, even when a historical permit used a different ZIP.
   const card = JSON.parse(await readCapture('card'));
@@ -143,21 +183,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       field(p.StreetType) === field(site.street_suffix_type) &&
       field(p.StreetDir) === field(site.street_pre_directional_text) &&
       !site.street_post_directional_text &&
-      field(p.AddressSuite) === field(site.unit_identifier)
+      Object.prototype.hasOwnProperty.call(p, 'AddressSuite') &&
+      field(p.AddressSuite).replace(/^(?:#|UNIT |APT |STE |SUITE )\s*/, '') ===
+        field(site.unit_identifier) &&
+      (!field(p.AddressSuite) || !!site.unit_identifier)
     );
   }
-  await writeJson('source_http_request', capture.request);
-  await writeJson('parcel', { parcel_identifier: id });
-  await writeJson('source_http_request_card', request);
-  await writeJson('property', parcelProperty(card));
-  await writeRelationship({
-    type: 'property_has_source_http_request',
-    name: 'rel_property_source',
-    from: 'property',
-    to: 'source_http_request_card',
-  });
+  const property = parcelProperty(card);
+  const compatible = [];
   const seen = new Set();
-  let index = 0;
   for (const p of rows) {
     // Some older rows omit the state. A secondary permit still needs a
     // matching county district, parcel and complete street with no contradictions.
@@ -168,7 +202,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       ((p === selected || field(p.StreetState)) && p.StreetState !== 'CO')
     )
       throw Error('Permit parcel mismatch');
-    if (!/^[A-Z0-9]+$/.test(p.PermitNum) || seen.has(p.PermitNum))
+    if (
+      typeof p.PermitNum !== 'string' ||
+      !/^[A-Z0-9]+$/.test(p.PermitNum) ||
+      seen.has(p.PermitNum)
+    )
       throw Error('Missing or ambiguous building permit');
     seen.add(p.PermitNum);
     // A schedule can include old permits explicitly addressed to another street.
@@ -177,6 +215,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       if (p === selected) throw Error('Permit street and assessor situs disagree');
       continue;
     }
+    issueDate(p.PermitDate);
+    compatible.push(p);
+  }
+  await writeJson('source_http_request', capture.request);
+  await writeJson('parcel', { parcel_identifier: id });
+  await writeJson('source_http_request_card', request);
+  await writeJson('property', property);
+  await writeRelationship({
+    type: 'property_has_source_http_request',
+    name: 'rel_property_source',
+    from: 'property',
+    to: 'source_http_request_card',
+  });
+  await writeJson('source_http_request_selection', selection[0].request);
+  let index = 0;
+  for (const p of compatible) {
     const description = p.ProjectDesc?.toUpperCase() || '';
     const roof = /\bRE[ -]?ROOF\b/.test(description);
     const residential = /^(RESIDENCE|RES-MODULAR)$/.test(description);
@@ -186,8 +240,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         ? 'Solar'
         : residential
           ? 'ResidentialConstruction'
-          : 'GeneralBuilding';
-    const status = { F: 'Completed', O: 'Permitted', L: 'OnHold', P: 'Planned' };
+          : null;
+    // F is Finaled. Locked and Pending do not establish a project phase.
+    const status = { F: 'Completed', O: 'Permitted' };
     const name = p === selected ? 'property_improvement' : 'property_improvement_' + ++index;
     await writeJson(name, {
       permit_number: p.PermitNum,
@@ -216,6 +271,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       to: 'source_http_request',
     });
   }
+  await writeRelationship({
+    type: 'property_improvement_has_source_http_request',
+    name: 'rel_source_selection',
+    from: 'property_improvement',
+    to: 'source_http_request_selection',
+  });
   await writeJson('normalized_address', site);
   await writeRelationship({
     type: 'normalized_address_has_source_http_request',

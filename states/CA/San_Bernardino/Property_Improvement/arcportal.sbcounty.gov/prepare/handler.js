@@ -1,16 +1,11 @@
 function parcelId(row) {
+  if (Object.keys(row).length !== 1 || (row.parcel && Object.keys(row.parcel).length !== 1))
+    throw Error('Provide only a parcel selector')
   const id = row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier
   if (typeof id !== 'string' || !/^\d{9}(?:0000)?$/.test(id)) {
     throw Error('Expected a nine-digit San Bernardino parcel number, optionally followed by 0000')
   }
   return id.slice(0, 9)
-}
-
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }))
-  if (!Array.isArray(rows)) throw Error('Provide params.rows or params.parcel_ids')
-  rows.forEach(parcelId)
-  return rows
 }
 
 // govPIMS sends its anonymous profile (PID=5) with every public parcel report.
@@ -77,7 +72,8 @@ function publicProfile(pc) {
   return { ProfileID: encode(state), IV: encode(iv) }
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Provide only a parcel selector')
   const apn = parcelId(input) + '0000'
   const config = await tools.http.get('https://arcpropertyinfo.sbcounty.gov/config.js')
   if (config.status !== 200) throw Error('govPIMS config HTTP ' + config.status)
@@ -90,7 +86,7 @@ export async function fetch({ input, tools }) {
   if (response.status !== 200) throw Error('govPIMS report HTTP ' + response.status)
   const report = response.json()
   if (
-    !report.parcelMainData?.length ||
+    report.parcelMainData?.length !== 1 ||
     report.parcelMainData.some((row) => row.f_PARCEL_NBR !== apn)
   ) {
     throw Error('Missing or mismatched govPIMS parcel')

@@ -17,7 +17,15 @@ async function search(tools, filters) {
   return rows;
 }
 
+function day(value) {
+  const d = String(value).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !Number.isFinite(Date.parse(d)) ||
+      new Date(d).toISOString().slice(0, 10) !== d) throw Error('Invalid recording date');
+  return d;
+}
+
 export async function list({ from, to, tools }) {
+  if (day(from) > day(to)) throw Error('Invalid recording range');
   const rows = await search(tools, {
     DocTypes: mortgages.join(','),
     FromDate: from.replace(/-/g, ''),
@@ -26,16 +34,16 @@ export async function list({ from, to, tools }) {
   const records = new Map();
   for (const row of rows) {
     const instrument = String(row.file_num ?? '').trim();
-    const date = String(row.rec_date).slice(0, 10);
+    const date = day(row.rec_date);
     if (
       !/^\d+$/.test(instrument) ||
-      !mortgages.includes(row.doc_type) ||
+      !mortgages.includes(row.doc_type) || !/^\d+$/.test(String(row.doc_id)) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
       date < from ||
       date > to
     )
       throw Error('Unexpected instrument in mortgage search');
-    if (records.has(instrument) && records.get(instrument).doc_id !== String(row.doc_id))
+    if (records.has(instrument) && (records.get(instrument).doc_id !== String(row.doc_id) || records.get(instrument).recording_date !== date))
       throw Error('Ambiguous instrument number');
     records.set(instrument, {
       request_identifier: instrument,
@@ -47,9 +55,13 @@ export async function list({ from, to, tools }) {
 }
 
 export async function fetch({ input, tools }) {
+  if (Object.keys(input).some(k => !['request_identifier','instrumentNumber','doc_id','recording_date'].includes(k)) ||
+      (input.request_identifier != null && input.instrumentNumber != null)) throw Error('Expected clerk identifiers only');
   const instrument = String(input.request_identifier ?? input.instrumentNumber ?? '').trim();
   if (!/^\d+$/.test(instrument)) throw Error('Expected a clerk instrument number');
   const rows = await search(tools, { FileNumber: instrument });
+  if (rows.some(r => String(r.file_num).trim() !== instrument || !mortgages.includes(r.doc_type)))
+    throw Error('Unexpected search result');
   const ids = new Set(
     rows
       .filter((r) => String(r.file_num).trim() === instrument && mortgages.includes(r.doc_type))
@@ -67,7 +79,9 @@ export async function fetch({ input, tools }) {
     String(doc.id) !== id ||
     String(doc.file_num).trim() !== instrument ||
     !mortgages.includes(doc.type) ||
-    (input.recording_date && String(doc.rec_date).slice(0, 10) !== input.recording_date)
+    rows.some(r => day(r.rec_date) !== day(doc.rec_date) || r.doc_type !== doc.type ||
+      String(r.book) !== String(doc.book) || String(r.page) !== String(doc.page)) ||
+    (input.recording_date != null && day(doc.rec_date) !== input.recording_date)
   )
     throw Error('Clerk returned a different document');
   const pages = Number(doc.doc_pages);

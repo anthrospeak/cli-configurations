@@ -1,9 +1,11 @@
 function parcelId(input) {
-  const value = input.parcel_id ?? input.request_identifier ?? input.parcel?.parcel_identifier;
-  if (typeof value !== 'string') throw Error('Supply a Lake parcel number as text');
-  const id = value.trim().toUpperCase().replace(/-/g, '');
-  if (!/^[0-9A-Z]{18}$/.test(id)) throw Error('Expected an 18-character Lake parcel number');
-  return id;
+  const keys = Object.keys(input);
+  const value = input[keys[0]];
+  if (keys.length !== 1 || !['parcel_id', 'request_identifier'].includes(keys[0]) ||
+      typeof value !== 'string' || !/^(?:\d{6}[A-Z0-9]{12}|\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{3}-[A-Z0-9]{5})$/i.test(value)) {
+    throw Error('Supply only one direct Lake parcel number');
+  }
+  return value.toUpperCase().replace(/-/g, '');
 }
 
 export async function fetch({ input, tools }) {
@@ -20,7 +22,7 @@ export async function fetch({ input, tools }) {
   if (lookup.status !== 200) throw Error('Lake GIS lookup HTTP ' + lookup.status);
   const result = lookup.json();
   const parcel = result.features?.[0]?.attributes;
-  if (result.exceededTransferLimit || result.features?.length !== 1 ||
+  if (result.error || result.exceededTransferLimit || result.features?.length !== 1 ||
       parcel?.ParcelNumber !== id || !/^\d+$/.test(parcel.AltKey)) {
     throw Error('Expected one Lake GIS parcel with a matching alternate key');
   }

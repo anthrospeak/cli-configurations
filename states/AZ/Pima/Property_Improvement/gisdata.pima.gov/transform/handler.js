@@ -6,6 +6,17 @@ function normalize(row) {
   const suffix = text(row.AD_SUFFIX)
   const suffixes = {
     RD: 'Rd',
+    TE: 'Ter',
+    TER: 'Ter',
+    PW: 'Pkwy',
+    PK: 'Pkwy',
+    BV: 'Blvd',
+    LOOP: 'Loop',
+    SQ: 'Sq',
+    CV: 'Cv',
+    PT: 'Pt',
+    PS: 'Pass',
+    PASS: 'Pass',
     ST: 'St',
     AV: 'Ave',
     AVE: 'Ave',
@@ -26,17 +37,29 @@ function normalize(row) {
     HY: 'Hwy',
     HWY: 'Hwy',
   }
-  const dir = (value) => (/^(N|S|E|W|NE|NW|SE|SW)$/.test(text(value)) ? text(value) : null)
+  function dir(value) {
+    const token = text(value)
+    if (token && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(token)) throw Error('Unknown street direction')
+    return token
+  }
+  if (suffix && !Object.hasOwn(suffixes, suffix)) throw Error('Unrecognized street type: ' + suffix)
+  if (!/^[1-9]\d*[A-Z]?$/.test(text(row.STREET_NO))) throw Error('Missing street number')
   const city = text(row.ZIPCITY)
   const street = text(row.AD_STREET)
-  if (!street || /\b(N|S|E|W|NE|NW|SE|SW)\b/.test(street)) throw Error('Ambiguous street name')
+  if (
+    !street ||
+    !/[A-Z0-9]/.test(street) ||
+    /^(UNKNOWN|NOT ASSIGNED|NONE|TBD|N\/A|UNASSIGNED|UNNAMED|VACANT)$/.test(street) ||
+    /\b(N|S|E|W|NE|NW|SE|SW)\b/.test(street)
+  )
+    throw Error('Ambiguous street name')
   return {
     street_number: text(row.STREET_NO),
     street_name: street,
     street_pre_directional_text: dir(row.STREET_DIR),
     street_post_directional_text: dir(row.SUFFIX_DIR),
     street_suffix_type: suffixes[suffix] ?? null,
-    unit_identifier: null,
+    unit_identifier: row.unit ?? null,
     route_number: null,
     city_name: city && /^[A-Z '\-]+$/.test(city) ? city : null,
     county_name: 'Pima',
@@ -47,57 +70,124 @@ function normalize(row) {
   }
 }
 
-async function primaryAddress(readCapture, id) {
-  const rows = JSON.parse(await readCapture('addresses')).features.map((f) => f.attributes)
-  const primary = rows.length === 1 ? rows : rows.filter((row) => row.ADR_PRIM === 'Y')
-  if (primary.length !== 1 || primary[0].PARCEL !== id) throw Error('No unique primary address')
-  return primary[0]
+function features(data) {
+  if (
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    !data.features.length
+  )
+    throw Error('Missing or incomplete Pima features')
+  return data.features
 }
 
-export async function handler({ readCapture, writeJson, writeRelationship }) {
-  const parcel = JSON.parse(await readCapture('parcel')).features
-  if (parcel?.length !== 1 || !/^\d{8}[A-Z0-9]$/.test(parcel[0].attributes.PARCEL)) {
-    throw Error('Invalid permit parcel')
-  }
-  await writeJson('parcel', { parcel_identifier: parcel[0].attributes.PARCEL })
-  const address = await primaryAddress(readCapture, parcel[0].attributes.PARCEL)
-  await writeJson('normalized_address', normalize(address))
-  const { features } = JSON.parse(await readCapture('permits'))
-  const seen = new Set()
-  for (const { attributes: row } of features) {
-    const number = row.AA_ALT_ID?.trim()
-    if (!number || seen.has(number) || !Number.isFinite(row.APPR_DATE)) continue
-    const name = 'property_improvement_' + seen.size
-    seen.add(number)
-    const status = row.AA_STATUS?.trim().toUpperCase()
-    const statuses = {
-      ACTIVE: 'Permitted',
-      APPROVED: 'Permitted',
-      ISSUED: 'Permitted',
-      COMPLETED: 'Completed',
-      CANCELLED: 'Cancelled',
-      CANCELED: 'Cancelled',
+function checkStreet(row, raw, separateUnit) {
+  const clean = (value) =>
+    String(value ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/\./g, '')
+      .replace(/\s+/g, ' ')
+  const components = [row.STREET_NO, row.STREET_DIR, row.AD_STREET, row.AD_SUFFIX, row.SUFFIX_DIR]
+    .map(clean)
+    .filter(Boolean)
+    .join(' ')
+  const line = clean(raw)
+  const suffix = line.slice(components.length)
+  const unit = /^(?:,?\s+)(?:UNIT\s*|APT\s*|STE\s*|SUITE\s*|#\s*)([A-Z0-9-]+)$/.exec(suffix)?.[1]
+  const explicit = clean(separateUnit).replace(/^(?:UNIT |APT |STE |SUITE |#\s*)/, '')
+  if (
+    !line.startsWith(components) ||
+    (suffix && !unit) ||
+    (explicit && !/^[A-Z0-9-]+$/.test(explicit)) ||
+    (explicit && unit && explicit !== unit) ||
+    (row.unit && (unit || explicit) !== row.unit)
+  )
+    throw Error('Street or unit conflicts with Pima address')
+  row.unit = unit || explicit || null
+}
+
+// Even-odd containment across disjoint parts and holes. A parcel centroid
+// intersection alone cannot support a permit-to-address relationship.
+function inside(point, rings) {
+  if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) throw Error('Missing site point')
+  const { x, y } = point
+  let hit = false
+  for (const ring of rings) {
+    if (ring.length < 4 || ring[0][0] !== ring.at(-1)[0] || ring[0][1] !== ring.at(-1)[1])
+      throw Error('Open permit ring')
+    for (let i = 1; i < ring.length; i++) {
+      const [a, b] = ring[i - 1],
+        [c, d] = ring[i]
+      if (![a, b, c, d].every(Number.isFinite)) throw Error('Invalid polygon')
+      if (
+        (x - a) * (d - b) === (y - b) * (c - a) &&
+        x >= Math.min(a, c) &&
+        x <= Math.max(a, c) &&
+        y >= Math.min(b, d) &&
+        y <= Math.max(b, d)
+      )
+        throw Error('Site on permit boundary')
+      if (b > y !== d > y && x < ((c - a) * (y - b)) / (d - b) + a) hit = !hit
     }
-    await writeJson(name, {
-      permit_number: number,
-      improvement_type: 'SiteDevelopment',
-      permit_issue_date: new Date(row.APPR_DATE).toISOString().slice(0, 10),
-      improvement_status: statuses[status] ?? null,
-      completion_date: null,
-      contractor_type: null,
-    })
-    await writeRelationship({
-      type: 'property_improvement_has_address',
-      name: 'rel_address_' + name,
-      from: name,
-      to: 'normalized_address',
-    })
-    await writeRelationship({
-      type: 'parcel_has_property_improvement',
-      name: 'rel_parcel_' + name,
-      from: 'parcel',
-      to: name,
-    })
   }
-  if (!seen.size) throw Error('No approved development permits with permit numbers')
+  return hit
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const data = JSON.parse(await readCapture('permits'))
+  const permits = features(data)
+  const row = permits[0].attributes
+  const number = row.AA_ALT_ID?.trim()
+  if (
+    permits.length !== 1 ||
+    !number ||
+    input.captures.request_identifier !== number ||
+    !Number.isSafeInteger(row.APPR_DATE) ||
+    row.APPR_DATE <= 0
+  )
+    throw Error('Expected one matching dated permit')
+  const sites = JSON.parse(await readCapture('sites'))
+  const rings = permits[0].geometry?.rings
+  if (
+    !rings?.length ||
+    data.spatialReference?.wkid !== 4326 ||
+    sites.spatialReference?.wkid !== 4326
+  )
+    throw Error('Missing WGS84 permit or address geometry')
+  const points = features(sites).filter((p) => inside(p.geometry, rings))
+  if (points.length !== 1) throw Error('No unique site in development permit boundary')
+  const address = points[0].attributes
+  if (!/^\d{8}[A-Z0-9]$/.test(address.PARCEL) || address.ADR_PRIM !== 'Y')
+    throw Error('No primary parcel address in permit')
+  checkStreet(address, address.ADDRESS)
+  // APPR_DATE is an approval, not an issue or completion date.
+  const statuses = {
+    ISSUED: 'Permitted',
+    COMPLETED: 'Completed',
+    CANCELLED: 'Cancelled',
+    CANCELED: 'Cancelled',
+  }
+  const improvement = {
+    permit_number: number,
+    improvement_type: 'SiteDevelopment',
+    improvement_status: statuses[row.AA_STATUS?.trim().toUpperCase()] ?? null,
+    completion_date: null,
+    contractor_type: null,
+  }
+  await writeJson('normalized_address', normalize(address))
+  await writeJson('parcel', { parcel_identifier: address.PARCEL })
+  await writeJson('property_improvement', improvement)
+  await writeRelationship({
+    type: 'property_improvement_has_address',
+    name: 'rel_improvement_address',
+    from: 'property_improvement',
+    to: 'normalized_address',
+  })
+  await writeRelationship({
+    type: 'parcel_has_property_improvement',
+    name: 'rel_parcel_improvement',
+    from: 'parcel',
+    to: 'property_improvement',
+  })
 }

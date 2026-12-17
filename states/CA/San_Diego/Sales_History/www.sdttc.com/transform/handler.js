@@ -1,3 +1,5 @@
+const reportPattern =
+  /^https:\/\/www\.sdttc\.com\/content\/dam\/ttc\/docs\/(?:taxcollection\/)?final[-_]?report[-_]?of[-_]?sale[-_a-z0-9]+\.pdf$/i
 // These county reports have text layers. Read their exact digits, including
 // cents and APN zeros. QuickJS has no zlib. Decode only the bounded Flate
 // streams used by these reports, failing closed on other PDF layouts.
@@ -35,7 +37,9 @@ function inflate(bytes) {
   function tables(type) {
     if (type === 1)
       return [
-        decoder(Array.from({ length: 288 }, (_, i) => (i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8))),
+        decoder(
+          Array.from({ length: 288 }, (_, i) => (i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8)),
+        ),
         decoder(Array(32).fill(5)),
       ]
     if (type !== 2) throw Error('Unsupported compression block')
@@ -60,8 +64,8 @@ function inflate(bytes) {
   }
 
   const bases = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163,
-    195, 227, 258,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
   ]
   const output = []
   let last
@@ -99,14 +103,16 @@ function inflate(bytes) {
 
 function binaryString(bytes) {
   let text = ''
-  for (let i = 0; i < bytes.length; i += 4096) text += String.fromCharCode(...bytes.slice(i, i + 4096))
+  for (let i = 0; i < bytes.length; i += 4096)
+    text += String.fromCharCode(...bytes.slice(i, i + 4096))
   return text
 }
 
 function* reportPages(bytes) {
   const pdf = binaryString(bytes)
   const pageIds = new Set(Array.from(pdf.matchAll(/\/Contents\s+(\d+) 0 R/g), (m) => m[1]))
-  const streams = /(\d+) 0 obj\s*<<\s*\/Filter\s*\/FlateDecode\s*\/Length\s+(\d+)\s*>>\s*stream\r?\n/g
+  const streams =
+    /(\d+) 0 obj\s*<<\s*\/Filter\s*\/FlateDecode\s*\/Length\s+(\d+)\s*>>\s*stream\r?\n/g
   for (const match of pdf.matchAll(streams)) {
     if (!pageIds.delete(match[1])) continue
     const start = match.index + match[0].length
@@ -117,6 +123,7 @@ function* reportPages(bytes) {
 // The Treasurer prints item, APN, minimum bid, default data, sale
 // price and deed details in that order. Ignore the default recording date.
 function* soldRows(bytes) {
+  if (binaryString(bytes.slice(0, 5)) !== '%PDF-') throw Error('Expected PDF')
   let tables = 0
   for (const page of reportPages(bytes)) {
     const cells = []
@@ -147,7 +154,12 @@ function* soldRows(bytes) {
       if (!sale) continue
       const date = [sale[4], sale[2].padStart(2, '0'), sale[3].padStart(2, '0')].join('-')
       const price = Number(sale[1].replace(/,/g, ''))
-      if (price > 0 && Number.isFinite(price) && new Date(date).toISOString().slice(0, 10) === date) {
+      if (
+        Date.parse(date) <= Date.now() &&
+        price > 0 &&
+        Number.isFinite(price) &&
+        new Date(date).toISOString().slice(0, 10) === date
+      ) {
         parsed++
         yield { apn: parcel[1].replace(/-/g, ''), date, price }
       }
@@ -157,35 +169,84 @@ function* soldRows(bytes) {
   if (!tables) throw Error('No recognizable sale tables in report')
 }
 function address(row) {
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(row.situs_zip?.trim())
-  const direction = (value) => (/^(N|NE|E|SE|S|SW|W|NW)$/.test(value) ? value : null)
-  const street = row.situs_street?.trim()
-  const city = row.situs_community?.trim() || ''
-  const suffix = row.situs_suffix?.trim()
-  const known =
-    /^(AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PKWY|PL|RD|SQ|ST|TER|TRL|WAY|PLZ|PT|VW|WALK|PATH|ROW|CV|RUN|VIS|GLN)$/
+  const clean = (v) => v?.trim() || ''
+  const street = clean(row.situs_street),
+    city = clean(row.situs_community),
+    unit = clean(row.situs_suite)
+  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(clean(row.situs_zip))
+  const dir = (v) => {
+    if (!clean(v)) return null
+    if (!/^(N|NE|E|SE|S|SW|W|NW)$/.test(clean(v))) throw Error('Unsupported situs direction')
+    return clean(v)
+  }
+  const suffix = clean(row.situs_suffix)
+  const placeholder =
+    /^(?:UNKNOWN|NONE|NULL|N\/?A|VACANT|NO (?:SITUS|ADDRESS)|UNASSIGNED|UNNAMED|TBD|0+)$/i
+  if (
+    !Number.isInteger(row.situs_address) ||
+    row.situs_address <= 0 ||
+    !street ||
+    !/[A-Z]/i.test(street) ||
+    placeholder.test(street) ||
+    /\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ||
+    !/^[A-Z][A-Z '-]*$/.test(city) ||
+    placeholder.test(city) ||
+    !zip ||
+    !/^9[12]/.test(zip[1]) ||
+    clean(row.situs_fraction) ||
+    clean(row.situs_building) ||
+    clean(row.nucleus_situs_thru_fractn) ||
+    (row.nucleus_situs_from_nbr && row.nucleus_situs_from_nbr !== row.situs_address) ||
+    (row.nucleus_situs_thru_nbr && row.nucleus_situs_thru_nbr !== row.situs_address) ||
+    (unit && placeholder.test(unit))
+  )
+    throw Error('Missing or ambiguous parcel situs')
   return {
     state_code: 'CA',
     county_name: 'San Diego',
     country_code: 'US',
-    city_name: /^[A-Z '\-]+$/.test(city) ? city : null,
-    street_number: row.situs_address > 0 ? String(row.situs_address) : null,
-    street_name: street && !/\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ? street : null,
-    street_pre_directional_text: direction(row.situs_pre_dir),
-    street_post_directional_text: direction(row.situs_post_dir),
-    street_suffix_type: known.test(suffix) ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: row.situs_suite?.trim() || null,
+    city_name: city,
+    street_number: String(row.situs_address),
+    street_name: street,
+    street_pre_directional_text: dir(row.situs_pre_dir),
+    street_post_directional_text: dir(row.situs_post_dir),
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    unit_identifier: unit || null,
     route_number: null,
-    postal_code: zip?.[1] || null,
-    plus_four_postal_code: zip?.[2] || null,
+    postal_code: zip[1],
+    plus_four_postal_code: zip[2] || null,
   }
 }
 
-export async function handler({ input, readCapture, readCaptureBytes, writeJson, writeRelationship }) {
+function requestFor(input, name) {
+  const hits = input.captures.captures.filter((c) => c.name === name)
+  if (hits.length !== 1 || hits[0].request.method !== 'GET' || !input.capture_documents[name])
+    throw Error('Missing or ambiguous source ' + name)
+  return hits[0].request
+}
+
+export async function handler({
+  input,
+  readCapture,
+  readCaptureBytes,
+  writeJson,
+  writeRelationship,
+}) {
   const data = JSON.parse(await readCapture('parcel'))
   const row = data.features?.[0]?.attributes
-  const request = (name) => input.captures.captures.find((c) => c.name === name).request
-  const where = request('parcel').multiValueQueryString.where[0]
+  const request = (name) => requestFor(input, name)
+  const query = request('parcel')
+  if (
+    query.url !==
+      'https://geo.sandag.org/server/rest/services/Hosted/Parcels/FeatureServer/0/query' ||
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    typeof row?.apn !== 'string' ||
+    row.apn_8 !== row.apn.slice(0, 8)
+  )
+    throw Error('Invalid parcel source')
+  const where = query.multiValueQueryString.where.join()
   if (
     !/^\d{10}$/.test(row?.apn) ||
     data.features.length !== 1 ||
@@ -193,6 +254,25 @@ export async function handler({ input, readCapture, readCaptureBytes, writeJson,
     (input.parcel && input.parcel.parcel_identifier !== row.apn)
   )
     throw Error('Ambiguous or mismatched APN')
+
+  const siteAddress = address(row)
+  const center = data.features[0].centroid
+  if (
+    !Number.isFinite(center?.x) ||
+    !Number.isFinite(center?.y) ||
+    data.spatialReference?.wkid !== 4326 ||
+    query.multiValueQueryString.outSR?.join() !== '4326' ||
+    center.x < -118 ||
+    center.x > -116 ||
+    center.y < 32 ||
+    center.y > 34
+  )
+    throw Error('Missing geographic centroid')
+  if (!reportPattern.test(request('sales').url)) throw Error('Invalid sale source')
+  const matches = Array.from(soldRows(readCaptureBytes('sales'))).filter((s) => s.apn === row.apn)
+  if (matches.length !== 1)
+    throw Error('Expected one completed sale of the requested parcel in this report')
+  const sale = matches[0]
 
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
@@ -203,7 +283,7 @@ export async function handler({ input, readCapture, readCaptureBytes, writeJson,
     return stem
   }
   const parcelSource = await source('parcel')
-  await writeJson('normalized_address', address(row))
+  await writeJson('normalized_address', siteAddress)
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
   const property = {
     parcel_identifier: row.apn,
@@ -212,16 +292,9 @@ export async function handler({ input, readCapture, readCaptureBytes, writeJson,
     subdivision: row.subname?.trim() || null,
     number_of_units: Number.isInteger(row.unitqty) && row.unitqty > 0 ? row.unitqty : null,
   }
-  if (row.total_lvg_area > 0) property.build_status = 'Improved'
+  if (Number.isInteger(row.total_lvg_area) && row.total_lvg_area > 0 && row.total_lvg_area < 99999)
+    property.build_status = 'Improved'
   await writeJson('property', property)
-  const center = data.features[0].centroid
-  if (
-    !Number.isFinite(center?.x) ||
-    !Number.isFinite(center?.y) ||
-    Math.abs(center.x) > 180 ||
-    Math.abs(center.y) > 90
-  )
-    throw Error('Missing geographic centroid')
   await writeJson('location', {
     longitude: center.x,
     latitude: center.y,
@@ -235,10 +308,6 @@ export async function handler({ input, readCapture, readCaptureBytes, writeJson,
   await link('location_has_source_http_request', 'location', parcelSource)
   await link('property_has_source_http_request', 'property', parcelSource)
 
-  const matches = Array.from(soldRows(readCaptureBytes('sales'))).filter((s) => s.apn === row.apn)
-  if (matches.length !== 1)
-    throw Error('Expected one completed sale of the requested parcel in this report')
-  const sale = matches[0]
   const salesSource = await source('sales')
   await writeJson('file', {
     name: 'San Diego County Treasurer-Tax Collector final report of sale',

@@ -1,18 +1,3 @@
-// Parcel workflows enumerate supplied seed rows. The date window does not filter parcels.
-function parcelId(input) {
-  const value = input.parcel_id ?? input.parcel?.parcel_identifier ?? input.request_identifier;
-  if (typeof value !== 'string' || !/^\d{2}-\d{2}-\d{2}-[A-Z\d]{4}-[A-Z\d]{5}-[A-Z\d]{4}$/i.test(value)) {
-    throw Error('Expected a dashed Pasco parcel_id or request_identifier');
-  }
-  return value.toUpperCase();
-}
-
-export async function list({ params }) {
-  const rows = params?.rows ?? params?.parcel_ids;
-  if (!Array.isArray(rows) || !rows.length) throw Error('Supply params.rows or params.parcel_ids');
-  return rows.map(row => ({ request_identifier: parcelId(typeof row === 'string' ? { parcel_id: row } : row) }));
-}
-
 const origin = 'https://aca-prod.accela.com';
 const home = origin + '/PASCO/Cap/CapHome.aspx?module=Building';
 const detail = origin + '/PASCO/Cap/CapDetail.aspx';
@@ -35,7 +20,7 @@ function page(response, tools) {
   return tools.cheerio.load(response.text());
 }
 
-async function post(tools, $, target, argument, parcel) {
+async function post(tools, $, target, argument, filters) {
   const fields = {};
   $('input[type="hidden"][name]').each((_, el) => {
     fields[$(el).attr('name')] = $(el).attr('value') || '';
@@ -47,7 +32,7 @@ async function post(tools, $, target, argument, parcel) {
   for (const key of ['StartDate', 'EndDate']) {
     fields[prefix + key] = $('input[name="' + prefix + key + '"]').attr('value') || '';
   }
-  fields[prefix + 'ParcelNo'] = parcel.replace(/-/g, ' ');
+  for (const [key, value] of Object.entries(filters)) fields[prefix + key] = value;
   return tools.http.request({
     url: home, method: 'POST',
     headers: { origin, referer: home, 'content-type': 'application/x-www-form-urlencoded' },
@@ -55,53 +40,106 @@ async function post(tools, $, target, argument, parcel) {
   });
 }
 
-export async function fetch({ input, tools }) {
-  const parcel = parcelId(input);
+
+function recordKey(url) {
+  return ['capID1', 'capID2', 'capID3'].map(key => new RegExp('[?&]' + key + '=([A-Z0-9]+)&').exec(url)[1]).join('-');
+}
+
+function building(type) {
+  return /^(?:Residential|Commercial|Building|Electrical|Plumbing|Mechanical|Roofing|Demolition|Pool|Fence|Solar|Mobile Home)\b/i.test(type);
+}
+
+async function search(tools, filters, window) {
   const form = page(await tools.http.get(home), tools);
-  let response = await post(tools, form, 'ctl00$PlaceHolderMain$btnNewSearch', '', parcel);
+  let response = await post(tools, form, 'ctl00$PlaceHolderMain$btnNewSearch', '', filters);
   const records = new Map();
   if (response.status === 302 || response.status === 303) {
-    // A single result redirects to the permit directly.
     records.set(detailUrl(response.headers.location), null);
-  } else {
-    while (true) {
-      const $ = page(response, tools);
-      const before = records.size;
-      $('a[href*="CapDetail.aspx"]').each((_, a) => {
-        records.set(detailUrl($(a).attr('href')), $(a).text().trim());
-      });
-      if (records.size === before) throw Error(before ? 'Repeated Accela results' : 'No Pasco building permits found');
-      const next = $('a').filter((_, a) => /^next\s*>?$/i.test($(a).text().trim())).attr('href');
-      const more = /__doPostBack\('([^']+)','([^']*)'\)/.exec(next || '');
-      if (!more) {
-        const count = /Showing\s+\d+-\d+\s+of\s+(\d+)(\+?)/i.exec($.text());
-        if (next || (count && (count[2] || Number(count[1]) !== records.size))) {
-          throw Error('Incomplete Accela search results');
-        }
-        break;
-      }
-      response = await post(tools, $, more[1], more[2], parcel);
-    }
+    return { records };
   }
+  for (let n = 1; n <= 25; n++) {
+    const $ = page(response, tools);
+    const before = records.size;
+    $('a[id$="_hlPermitNumber"][href*="CapDetail.aspx"]').each((_, a) => {
+      const row = $(a).closest('tr');
+      const url = detailUrl($(a).attr('href'));
+      const number = $(a).text().trim();
+      const type = row.find('[id$="_lblType"]').text().trim();
+      if (!number || !type || records.has(url)) throw Error('Invalid or repeated Accela result');
+      if (window) {
+        const stamp = row.find('[id$="_lblUpdatedTime"]').text().trim();
+        const iso = stamp.replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$1-$2');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso) || iso < window.from || iso > window.to) {
+          throw Error('Accela search date outside requested window');
+        }
+      }
+      records.set(url, { number, type });
+    });
+    if (records.size === before) {
+      if (!before && /no records found|no records to display|no results found/i.test($.text())) return { records };
+      throw Error('Unrecognized Accela search results');
+    }
+    const next = $('a').filter((_, a) => /^next\s*>?$/i.test($(a).text().trim())).attr('href');
+    const more = /__doPostBack\('([^']+)','([^']*)'\)/.exec(next || '');
+    if (!more || n === 25) {
+      const count = /Showing\s+\d+-\d+\s+of\s+(\d+)(\+?)/i.exec($.text());
+      return { records, truncated: Boolean(next || !count || count[2] || Number(count[1]) !== records.size) };
+    }
+    response = await post(tools, $, more[1], more[2], filters);
+  }
+}
 
+// Record creation dates are search criteria only. They do not establish issuance.
+export async function list({ from, to, tools }) {
+  const us = date => date.slice(5).replace('-', '/') + '/' + date.slice(0, 4);
+  const { records, truncated } = await search(tools, { StartDate: us(from), EndDate: us(to) }, { from, to });
+  const rows = [];
+  for (const [url, result] of records) {
+    const info = result || (await readDetail(tools, url));
+    if (building(info.type)) rows.push({ request_identifier: info.number, record_key: recordKey(url) });
+  }
+  return { rows, truncated: Boolean(truncated), gaps: truncated ? ['Accela result count or paging incomplete'] : [] };
+}
+
+async function readDetail(tools, url) {
+  const response = await tools.http.request({ url, headers: { referer: home } });
+  const $ = page(response, tools);
+  const number = $('#ctl00_PlaceHolderMain_lblPermitNumber').text().trim();
+  const type = $('#ctl00_PlaceHolderMain_lblPermitType').text().trim();
+  if (!number || !type) throw Error('Missing Accela record');
+  const ids = $('#trParcelList').text().match(/\b\d{2} \d{2} \d{2} [A-Z0-9]{4} [A-Z0-9]{5} [A-Z0-9]{4}\b/gi) || [];
+  return { response, number, type, ids: [...new Set(ids.map(id => id.replace(/ /g, '-')))] };
+}
+
+export async function fetch({ input, tools }) {
+  const id = input.request_identifier ?? input.parcel_id;
+  if (typeof id !== 'string') throw Error('Missing Pasco record identifier');
+  let records;
+  let parcel;
+  if (Object.keys(input).length === 1 && /^\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{5}-[A-Z0-9]{4}$/.test(id)) {
+    parcel = id;
+    const result = await search(tools, { ParcelNo: parcel.replace(/-/g, ' ') });
+    if (result.truncated) throw Error('Incomplete Accela parcel results');
+    records = result.records;
+  } else {
+    const key = input.record_key;
+    if (Object.keys(input).length !== 2 || !input.request_identifier || !/^[A-Z0-9-]+$/.test(id) ||
+        typeof key !== 'string' || !/^[A-Z0-9]+-[A-Z0-9]+-[A-Z0-9]+$/.test(key)) throw Error('Invalid Accela record key');
+    const [one, two, three] = key.split('-');
+    const url = detailUrl(detail + '?capID1=' + one + '&capID2=' + two + '&capID3=' + three);
+    records = new Map([[url, { number: id }]]);
+  }
   let index = 0;
   for (const [url, expected] of records) {
-    const result = await tools.http.request({ url, headers: { referer: home } });
-    const $ = page(result, tools);
-    const number = $('#ctl00_PlaceHolderMain_lblPermitNumber').text().trim();
-    if (!number || (expected && number !== expected)) throw Error('Permit number mismatch');
-    const ids = $('#trParcelList').text().match(/\b\d{2} \d{2} \d{2} [A-Z0-9]{4} [A-Z0-9]{5} [A-Z0-9]{4}\b/gi) || [];
-    if (!ids.some(id => id.replace(/ /g, '-') === parcel)) throw Error('Accela parcel mismatch');
-    await tools.capture.save('permit-' + (++index), result);
-
-    // Processing history uses the session's currently opened record. Request
-    // it immediately after each detail, before opening another record.
-    const history = await tools.http.request({
-      url: detail + '/GetProcessingData', method: 'POST',
-      headers: { 'content-type': 'application/json', referer: url },
-      json: { agencyCode: 'PASCO', moduleName: 'Building' },
-    });
-    if (history.status !== 200 || typeof history.json().d !== 'string') throw Error('Missing Accela processing history');
-    await tools.capture.save('processing-' + index, history);
+    if (expected?.type && !building(expected.type)) continue;
+    const result = await readDetail(tools, url);
+    if (expected && (result.number !== expected.number || (expected.type && expected.type !== result.type))) {
+      throw Error('Accela permit identity mismatch');
+    }
+    if (!building(result.type) || result.ids.length !== 1 || (parcel && parcel !== result.ids[0])) {
+      throw Error('Missing or ambiguous Accela permit parcel or type');
+    }
+    await tools.capture.save('permit-' + (++index), result.response);
   }
+  if (!index) throw Error('No Pasco building permits found');
 }

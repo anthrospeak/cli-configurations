@@ -1,6 +1,7 @@
-const base = 'https://publicrecordsearch.elpasoco.com/';
-const entry = base + 'RealEstate/SearchEntry.aspx';
-const results = base + 'RealEstate/SearchResults.aspx';
+// The recorder's search requires accepting a disclaimer. The county Public
+// Trustee publishes the original deed separately from the foreclosure notice.
+const url = 'https://elpasopublictrustee.com/GTSSearch/';
+const prefix = 'ctl00$ctl00$MainContent$CustomContentPlaceHolder$';
 
 async function get(tools, url) {
   const response = await tools.http.get(url);
@@ -13,7 +14,7 @@ async function post(tools, url, $, target, fields) {
   $('input[type="hidden"][name]').each((_, field) => {
     form[$(field).attr('name')] = $(field).attr('value') || '';
   });
-  Object.assign(form, fields);
+  Object.assign(form, fields, { __EVENTTARGET: target });
   const body = Object.entries(form)
     .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
     .join('&');
@@ -25,159 +26,41 @@ async function post(tools, url, $, target, fields) {
   });
 }
 
-// Infragistics serializes the editor's submitted value in its hidden client state.
-function editor(value) {
-  const state = '01' + value;
-  return '|0|' + state + '||' + JSON.stringify([[[[], {}], [], []], [[], []], state]);
+async function search(tools, fields) {
+  const home = tools.cheerio.load((await get(tools, url)).text());
+  if (!home('#txtForeclosureNumber').length) throw Error('Trustee search unavailable');
+  const result = await post(tools, url, home, '', { ...fields, [prefix + 'btnSearch']: 'Search' });
+  if (result.status !== 200) throw Error('Trustee search HTTP ' + result.status);
+  return tools.cheerio.load(result.text());
 }
 
-async function search(tools, filters) {
-  const home = tools.cheerio.load((await get(tools, base)).text());
-  if (!home('#cph1_lnkAccept').length) throw Error('Recorder disclaimer page changed');
-  const welcome = await post(tools, base, home, 'ctl00$cph1$lnkAccept', {});
-  if (!(welcome.status === 302 && welcome.headers.location === '/'))
-    throw Error('Recorder index unavailable');
-  const form = tools.cheerio.load((await get(tools, entry)).text());
-  const type = form('input[value="TD"]').attr('name');
-  if (!type) throw Error('Deed of trust filter unavailable');
-  const button = 'ctl00$cphNoMargin$SearchButtons1$btnSearch';
-  const response = await post(tools, entry, form, button, {
-    [button]: 'Search',
-    [type]: 'TD',
-    ...filters,
+// Date bounds apply to NED recording. Fetch reads the original trust deed,
+// whose recording date and reception number are separate from the NED.
+export async function list({ tools, from, to }) {
+  const $ = await search(tools, {
+    [prefix + 'txtNedDate1']: from,
+    [prefix + 'txtNedDate2']: to,
   });
-  if (response.status !== 302 || response.headers.location !== '/RealEstate/SearchResults.aspx') {
-    throw Error('No recorder results or unexpected search response HTTP ' + response.status);
-  }
-  return get(tools, results);
-}
-
-// Resolve columns by the recorder grid's field keys instead of display order.
-function records($) {
-  const fields = [];
-  $('th[data-ig]').each((_, th) => {
-    const m = $(th)
-      .attr('data-ig')
-      .match(/:idx:(\d+):key:([^:]+):/);
-    if (m) fields[Number(m[1])] = m[2];
+  const rows = [];
+  const seen = new Set();
+  $('a[id*="gvSearchResults_linkBtn_"]').each((_, a) => {
+    const id = $(a).text().trim();
+    if (!/^EPC\d{9}$/.test(id) || seen.has(id)) throw Error('Invalid trustee result');
+    seen.add(id);
+    rows.push({ request_identifier: id });
   });
-  const docs = new Map();
-  $('tbody[data-ig$=":mkr:rows"] > tr').each((_, row) => {
-    const values = {};
-    $(row)
-      .children('td')
-      .each((i, cell) => {
-        values[fields[i]] = $(cell).text().trim();
-      });
-    if (values.DOCUMENT_TYPE_DESC !== 'DEED OF TRUST')
-      throw Error('Unexpected recorder document type');
-    const id = values.INSTRUMENT_NUMBER;
-    const date = values.DATE_RECEIVED?.match(/^(\d\d)\/(\d\d)\/(\d{4})$/);
-    if (!/^\d{9}$/.test(id) || !date) throw Error('Missing recording number or date');
-    const iso = date[3] + '-' + date[1] + '-' + date[2];
-    if (docs.has(id) && docs.get(id) !== iso) throw Error('Conflicting recording dates');
-    docs.set(id, iso);
-  });
-  if (!docs.size) throw Error('No deed of trust in recorder grid');
-  return docs;
-}
-
-export async function list({ from, to, tools }) {
-  const date = (day) => editor(day.split('-').map(Number).join('-') + '-0-0-0-0');
-  let response = await search(tools, {
-    cphNoMargin_f_ddcDateFiledFrom_clientState: date(from),
-    cphNoMargin_f_ddcDateFiledTo_clientState: date(to),
-  });
-  const docs = new Map();
-  let total,
-    end = 0,
-    page = 1;
-  do {
-    const $ = tools.cheerio.load(response.text());
-    const count = (name) =>
-      Number(
-        $('#cphNoMargin_cphNoMargin_SearchCriteriaTop_' + name)
-          .text()
-          .trim(),
-      );
-    total = count('TotalRows');
-    const start = count('StartRow');
-    if (start !== end + 1 || !(count('EndRow') >= start && count('EndRow') <= total)) {
-      throw Error('Inconsistent recorder pagination');
-    }
-    end = count('EndRow');
-    for (const [id, recorded] of records($)) {
-      if (recorded < from || recorded > to) throw Error('Recording outside requested dates');
-      docs.set(id, recorded);
-    }
-    if (end < total) response = await get(tools, results + '?pg=' + ++page);
-  } while (end < total);
-  const rows = Array.from(docs, ([request_identifier, recording_date]) => ({
-    request_identifier,
-    recording_date,
-  }));
-  // The public index can stop counting at 300 party rows.
-  const truncated = total >= 300;
-  return {
-    rows,
-    portal_total: total,
-    listed_count: rows.length,
-    truncated,
-    gaps: truncated ? ['Possible recorder result cap. Narrow the date range.'] : [],
-  };
+  if (!rows.length) throw Error('No trustee search results');
+  const truncated = $('a[id*="BottomPager_Page_"]').length > 1;
+  return { rows, listed_count: rows.length, truncated,
+    gaps: truncated ? ['More trustee pages. Narrow the NED date range.'] : [] };
 }
 
 export async function fetch({ input, tools }) {
-  const id = input.instrument_number ?? input.request_identifier;
-  if (
-    typeof id !== 'string' ||
-    !/^\d{9}$/.test(id) ||
-    (input.request_identifier && input.request_identifier !== id)
-  )
-    throw Error('Expected one recorder instrument');
-  const parcel = input.parcel_id ?? input.parcel?.parcel_identifier;
-  const file = input.trustee_number;
-  if (file != null || parcel != null || input.parcel) {
-    if (
-      typeof file !== 'string' ||
-      !/^EPC\d{9}$/.test(file) ||
-      typeof parcel !== 'string' ||
-      !/^\d{10}$/.test(parcel) ||
-      (input.parcel && input.parcel.parcel_identifier !== parcel) ||
-      (input.county && input.county !== 'El Paso')
-    )
-      throw Error('A collateral match requires a trustee number and parcel');
-  }
-  const response = await search(tools, {
-    cphNoMargin_f_txtInstrumentNoFrom: id,
-    cphNoMargin_f_txtInstrumentNoTo: id,
-    cphNoMargin_f_txtInstrumentNoFrom_clientState: editor(id),
-    cphNoMargin_f_txtInstrumentNoTo_clientState: editor(id),
-  });
-  const docs = records(tools.cheerio.load(response.text()));
-  if (
-    docs.size !== 1 ||
-    !docs.has(id) ||
-    (input.recording_date && input.recording_date !== docs.get(id))
-  ) {
-    throw Error('Recorder instrument mismatch');
-  }
-  await tools.capture.save('instrument', response);
-  if (file) await collateral(tools, file, parcel, id, docs.get(id));
-}
-
-// The recorder grid alone does not establish collateral. For a parcel match,
-// follow a Public Trustee file to its property and original trust deed tabs.
-async function collateral(tools, file, parcel, instrument, recorded) {
-  const url = 'https://elpasopublictrustee.com/GTSSearch/';
-  const prefix = 'ctl00$ctl00$MainContent$CustomContentPlaceHolder$';
+  const file = input.request_identifier;
+  if (typeof file !== 'string' || !/^EPC\d{9}$/.test(file) || Object.keys(input).length !== 1)
+    throw Error('Expected only a Public Trustee file identifier');
   const parse = (response) => tools.cheerio.load(response.text());
-  const home = parse(await get(tools, url));
-  const result = await post(tools, url, home, '', {
-    [prefix + 'txtForeclosureNumber']: file,
-    [prefix + 'btnSearch']: 'Search',
-  });
-  const rows = parse(result);
+  const rows = await search(tools, { [prefix + 'txtForeclosureNumber']: file });
   const links = rows('a[id*="gvSearchResults_linkBtn_"]');
   if (links.length !== 1 || links.text().trim() !== file) throw Error('Ambiguous trustee file');
   function target(link) {
@@ -207,15 +90,52 @@ async function collateral(tools, file, parcel, instrument, recorded) {
       .next('dd')
       .text()
       .trim();
-  const date = recorded.split('-').map(Number);
-  if (
-    value('Reception #') !== instrument ||
-    value('Recorded Date') !== [date[1], date[2], date[0]].join('/')
-  )
-    throw Error('Trustee and recorder disagree');
+  if (response.status !== 200 || !/^\d{9}$/.test(value('Reception #')) || !value('Recorded Date'))
+    throw Error('Missing original deed of trust');
   await tools.capture.save('trustee-property', property);
   await tools.capture.save('trustee-basics', response);
-  await captureCard(tools, parcel);
+
+  // Look up candidates by house number. Never select a parcel just because
+  // its house number matches. Compare all street components including suite.
+  const site = tab('h2').filter((_, h) => tab(h).text().trim() === 'Property').next('dl');
+  const address = site.find('dt').filter((_, dt) => tab(dt).text().trim() === 'Address')
+    .next('dd').text().trim().split(/[\r\n]/)[0];
+  const street = normalize(address);
+  const number = street.match(/^([1-9]\d{0,6}) /)?.[1];
+  if (!number) throw Error('Missing trustee street');
+  const lookup = await tools.http.request({
+    method: 'GET',
+    url: 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query',
+    multiValueQueryString: {
+      where: ['AddressLow=' + number],
+      returnGeometry: ['false'], f: ['json'],
+      outFields: ['parcel,AddressLow,AddressHigh,AddressSuite,StreetName,StreetType,StreetDir,StreetState,EPC_BOCC_DistrictNum,PermitDate,PermitNum'],
+    },
+  });
+  if (lookup.status !== 200) throw Error('Street lookup HTTP ' + lookup.status);
+  const data = lookup.json();
+  if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
+    throw Error('Incomplete street lookup');
+  const ids = new Set(data.features.map(f => f.attributes)
+    .filter(p => sameStreet(p, street)).map(p => p.parcel));
+  if (ids.size !== 1) throw Error('Missing or ambiguous street schedule');
+  await tools.capture.save('street-search', lookup);
+  await captureCard(tools, [...ids][0]);
+}
+
+function normalize(value) {
+  const suffixes = { DRIVE: 'DR', STREET: 'ST', ROAD: 'RD', AVENUE: 'AVE', COURT: 'CT',
+    LANE: 'LN', CIRCLE: 'CIR', PLACE: 'PL', BOULEVARD: 'BLVD', TRAIL: 'TRL', PARKWAY: 'PKWY' };
+  return value.trim().toUpperCase().replace(/\s+/g, ' ')
+    .replace(/ (?:APT|UNIT|SUITE|STE|#)\s*([A-Z0-9-]+)$/, ' #$1')
+    .replace(/ ([A-Z]+)(?= #|$)/, (word, key) => ' ' + (suffixes[key] || key));
+}
+
+function sameStreet(p, street) {
+  return p.AddressLow === p.AddressHigh && p.StreetState === 'CO' && p.EPC_BOCC_DistrictNum > 0 &&
+    /^\d{10}$/.test(p.parcel) && p.StreetName &&
+    normalize([p.AddressLow, p.StreetDir, p.StreetName, p.StreetType,
+      p.AddressSuite?.trim() ? '#' + p.AddressSuite.trim() : ''].filter(Boolean).join(' ')) === street;
 }
 
 async function captureCard(tools, id) {

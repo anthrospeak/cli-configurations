@@ -15,6 +15,15 @@ function normalize(row) {
   const suffix = text(row.AD_SUFFIX)
   const suffixes = {
     RD: 'Rd',
+    TE: 'Ter',
+    TER: 'Ter',
+    PW: 'Pkwy',
+    BV: 'Blvd',
+    LOOP: 'Loop',
+    SQ: 'Sq',
+    CV: 'Cv',
+    PT: 'Pt',
+    PASS: 'Pass',
     ST: 'St',
     AV: 'Ave',
     AVE: 'Ave',
@@ -35,17 +44,29 @@ function normalize(row) {
     HY: 'Hwy',
     HWY: 'Hwy',
   }
-  const dir = (value) => (/^(N|S|E|W|NE|NW|SE|SW)$/.test(text(value)) ? text(value) : null)
+  function dir(value) {
+    const token = text(value)
+    if (token && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(token)) throw Error('Unknown street direction')
+    return token
+  }
+  if (suffix && !Object.hasOwn(suffixes, suffix)) throw Error('Unrecognized street type: ' + suffix)
+  if (!/^[1-9]\d*[A-Z]?$/.test(text(row.STREET_NO))) throw Error('Missing street number')
   const city = text(row.ZIPCITY)
   const street = text(row.AD_STREET)
-  if (!street || /\b(N|S|E|W|NE|NW|SE|SW)\b/.test(street)) throw Error('Ambiguous street name')
+  if (
+    !street ||
+    !/[A-Z0-9]/.test(street) ||
+    /^(UNKNOWN|NOT ASSIGNED|NONE|TBD|N\/A|UNASSIGNED|UNNAMED|VACANT)$/.test(street) ||
+    /\b(N|S|E|W|NE|NW|SE|SW)\b/.test(street)
+  )
+    throw Error('Ambiguous street name')
   return {
     street_number: text(row.STREET_NO),
     street_name: street,
     street_pre_directional_text: dir(row.STREET_DIR),
     street_post_directional_text: dir(row.SUFFIX_DIR),
     street_suffix_type: suffixes[suffix] ?? null,
-    unit_identifier: null,
+    unit_identifier: row.unit ?? null,
     route_number: null,
     city_name: city && /^[A-Z '\-]+$/.test(city) ? city : null,
     county_name: 'Pima',
@@ -56,17 +77,92 @@ function normalize(row) {
   }
 }
 
-async function primaryAddress(readCapture, id) {
-  const rows = JSON.parse(await readCapture('addresses')).features.map((f) => f.attributes)
-  const primary = rows.length === 1 ? rows : rows.filter((row) => row.ADR_PRIM === 'Y')
-  if (primary.length !== 1 || primary[0].PARCEL !== id) throw Error('No unique primary address')
-  return primary[0]
+function features(data) {
+  if (
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    !data.features.length
+  )
+    throw Error('Missing or incomplete Pima features')
+  return data.features
 }
 
-export async function handler({ readCapture, writeJson, writeRelationship }) {
+function checkStreet(row, raw, separateUnit) {
+  const clean = (value) =>
+    String(value ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/\./g, '')
+      .replace(/\s+/g, ' ')
+  const components = [row.STREET_NO, row.STREET_DIR, row.AD_STREET, row.AD_SUFFIX, row.SUFFIX_DIR]
+    .map(clean)
+    .filter(Boolean)
+    .join(' ')
+  const line = clean(raw)
+  const suffix = line.slice(components.length)
+  const unit = /^(?:,?\s+)(?:UNIT\s*|APT\s*|STE\s*|SUITE\s*|#\s*)([A-Z0-9-]+)$/.exec(suffix)?.[1]
+  const explicit = clean(separateUnit).replace(/^(?:UNIT |APT |STE |SUITE |#\s*)/, '')
+  if (
+    !line.startsWith(components) ||
+    (suffix && !unit) ||
+    (explicit && !/^[A-Z0-9-]+$/.test(explicit)) ||
+    (explicit && unit && explicit !== unit) ||
+    (row.unit && (unit || explicit) !== row.unit)
+  )
+    throw Error('Street or unit conflicts with Pima address')
+  row.unit = unit || explicit || null
+}
+
+async function primaryAddress(readCapture, id) {
+  const rows = features(JSON.parse(await readCapture('addresses'))).map((f) => f.attributes)
+  if (typeof id !== 'string' || !/^\d{8}[A-Z0-9]$/.test(id) || rows.some((r) => r.PARCEL !== id))
+    throw Error('Address parcel mismatch')
+  const primary = rows.length === 1 ? rows : rows.filter((row) => row.ADR_PRIM === 'Y')
+  if (primary.length !== 1) throw Error('No unique primary address')
+  const row = primary[0]
+  checkStreet(row, row.ADDRESS)
+  normalize(row)
+  return row
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const $ = load(await readCapture('inquiry'))
   const id = $('h4 b').first().text().trim()
   if (!/^\d{8}[A-Z0-9]$/.test(id)) throw Error('Invalid Pima tax parcel')
+  const selector = input.captures?.request_identifier
+  if (selector && selector.replace(/-/g, '').toUpperCase() !== id)
+    throw Error('Captured parcel differs from the request')
+  const address = await primaryAddress(readCapture, id)
+  const site = $('h6.card-title')
+    .filter((_, el) => $(el).text().trim() === 'PROPERTY ADDRESS')
+    .next('p')
+  if (site.length !== 1) throw Error('Missing Treasurer situs')
+  checkStreet(address, site.text())
+  const bills = []
+  const years = new Set()
+  for (const panel of $('.yearlyCollapse').toArray()) {
+    const fields = {}
+    $(panel)
+      .find('.card-header')
+      .each((_, header) => {
+        const key = $(header).text().trim()
+        if (['STATE CODE', 'TOTAL TAX', 'TAX YEAR'].includes(key) && Object.hasOwn(fields, key))
+          throw Error('Duplicate tax field')
+        fields[key] = $(header).next('.card-body').text().trim()
+      })
+    const year = fields['TAX YEAR']
+    if (!/^\$?\s*(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/.test(fields['TOTAL TAX']))
+      throw Error('Malformed total tax')
+    const amount = fields['TOTAL TAX'].replace(/[$,\s]/g, '')
+    if (fields['STATE CODE'] !== id || !/^(19|20)\d{2}$/.test(year) || years.has(year)) {
+      throw Error('Inconsistent tax statement')
+    }
+    if (!/^\d+(?:\.\d{1,2})?$/.test(amount)) throw Error('Invalid total tax')
+    years.add(year)
+    bills.push({ panel, year, amount })
+  }
+  if (!years.size) throw Error('No annual tax bills')
   const legal =
     $('h6.card-title')
       .filter((_, el) => $(el).text().trim() === 'LEGAL DESCRIPTION')
@@ -81,7 +177,6 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
     property_legal_description_text: legal,
     subdivision: description?.[1] ?? null,
   })
-  const address = await primaryAddress(readCapture, id)
   const sourceUrl = 'https://www.to.pima.gov/propertyInquiry/?stateCode=' + id
   await writeJson('normalized_address', normalize(address))
   await writeJson('location', {
@@ -119,22 +214,7 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
       to: 'tax_authority',
     })
   }
-  const years = new Set()
-  for (const panel of $('.yearlyCollapse').toArray()) {
-    const fields = {}
-    $(panel)
-      .find('.card-header')
-      .each((_, header) => {
-        const key = $(header).text().trim()
-        fields[key] = $(header).next('.card-body').text().trim()
-      })
-    const year = fields['TAX YEAR']
-    const amount = fields['TOTAL TAX']?.replace(/[$,\s]/g, '')
-    if (fields['STATE CODE'] !== id || !/^\d{4}$/.test(year) || years.has(year)) {
-      throw Error('Inconsistent tax statement')
-    }
-    if (!/^\d+(?:\.\d{1,2})?$/.test(amount)) throw Error('Invalid total tax')
-    years.add(year)
+  for (const { panel, year, amount } of bills) {
     const name = 'tax_' + year
     await writeJson(name, {
       tax_year: Number(year),
@@ -172,5 +252,4 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
       to: name,
     })
   }
-  if (!years.size) throw Error('No annual tax bills')
 }

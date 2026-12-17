@@ -1,10 +1,13 @@
+// This layer is keyed by the assessor parcel, with no transaction-date index.
 function parcelId(row) {
-  const id = String(row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier ?? '')
-    .trim()
-    .replace(/-/g, '')
-    .toUpperCase()
-  if (!/^\d{8}[A-Z0-9]$/.test(id)) throw Error('Expected a nine-character Pima parcel ID')
-  return id
+  const value = row.parcel_id ?? row.request_identifier
+  if (
+    Object.keys(row).length !== 1 ||
+    typeof value !== 'string' ||
+    !/^\d{3}-?\d{2}-?\d{3}[A-Z0-9]$/i.test(value)
+  )
+    throw Error('Expected one direct Pima parcel identifier')
+  return value.replace(/-/g, '').toUpperCase()
 }
 
 const service = 'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer'
@@ -36,7 +39,7 @@ async function captureAddress(id, tools) {
     multiValueQueryString: {
       where: [`PARCEL='${id}'`],
       outFields: [
-        'PARCEL,ADR_PRIM,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
+        'PARCEL,ADR_PRIM,ADDRESS,STREET_NO,STREET_DIR,AD_STREET,AD_SUFFIX,SUFFIX_DIR,ZIPCODE,ZIPCITY,LAT,LON',
       ],
       returnGeometry: ['false'],
       f: ['json'],
@@ -77,7 +80,12 @@ function transfer(row) {
 
 export async function fetch({ input, tools }) {
   const id = parcelId(input)
-  const deed = await query(tools, 12, `PARCEL='${id}'`, 'PARCEL,SEQ_NUM_D,RECORDDATE,DOCKET,PAGE')
+  const deed = await query(
+    tools,
+    12,
+    `PARCEL='${id}'`,
+    'PARCEL,ADDRESS_OL,SEQ_NUM_D,RECORDDATE,DOCKET,PAGE',
+  )
   if (deed.rows.length !== 1 || deed.rows[0].PARCEL !== id) throw Error('Parcel mismatch')
   transfer(deed.rows[0])
   await captureAddress(id, tools)

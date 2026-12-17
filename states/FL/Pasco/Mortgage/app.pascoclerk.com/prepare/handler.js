@@ -13,7 +13,7 @@ async function readPage(tools, start) {
     const cells = $(tr).children('td').map((_, td) => $(td).text().trim()).get();
     if (cells.length < 10 || !/^\d{10}$/.test(cells[3])) return;
     const date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(cells[4]);
-    if (!date) throw Error('Unknown Clerk date');
+    if (!date || !fullDate(cells[4])) throw Error('Unknown Clerk date');
     rows.push({
       request_identifier: cells[3],
       recording_date: [date[3], date[1].padStart(2, '0'), date[2].padStart(2, '0')].join('-'),
@@ -60,53 +60,79 @@ export async function list({ from, to, tools }) {
   return { rows, truncated: true, gaps };
 }
 
-// Adjacent instrument numbers alone are not evidence of a parcel match.
-// Require a linked deed, identical lot/block/subdivision in both filings,
-// contiguous pages, same recording time and at least one common indexed party.
 function recording($) {
   const fields = { first: [], second: [] };
   $('#orInstrumentDetails tr').each((_, row) => {
     const cells = $(row).children('td');
     const key = $(row).children('th').text().trim();
-    if (key && cells.length === 1) fields[key] = cells.text().trim();
+    if (key && cells.length === 1) {
+      if (Object.hasOwn(fields, key)) throw Error('Duplicate Clerk field');
+      fields[key] = cells.text().trim();
+    }
     if (cells.eq(1).text().trim() === 'Party 1') fields.first.push(cells.eq(0).text().trim());
     if (cells.eq(1).text().trim() === 'Party 2') fields.second.push(cells.eq(0).text().trim());
   });
   return fields;
 }
 
-function purchase($) {
-  for (const row of $('#tblSaleLines tbody tr').toArray()) {
-    const cells = $(row).children('td');
-    const href = cells.first().find('a').attr('href') || '';
-    const number = /[?&]instrument=(\d{10})\b/.exec(href)?.[1];
-    const price = Number(cells.last().text().replace(/[$,]/g, ''));
-    const parts = cells.first().text().match(/\d+/g);
-    if (number && price > 0 && /warranty deed/i.test(cells.eq(1).text()) && parts?.length === 2) {
-      return { number, book: Number(parts[0]), page: Number(parts[1]) };
-    }
-  }
-  throw Error('No linked priced warranty deed');
+function fullDate(text) {
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  if (!match) return null;
+  const iso = match[3] + '-' + match[1].padStart(2, '0') + '-' + match[2].padStart(2, '0');
+  const date = new Date(iso + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
 }
 
-function verifyPurchase(card, deed, loan) {
-  const sale = purchase(card);
-  const legal = card('#lblLegalDescription').text().trim().replace(/\s+/g, ' ');
-  // An optional trailing OR reference must identify the same deed. The
-  // Clerk sometimes omits the final REPLAT from both indexed legal names.
-  const parcel = /^(.+?) PB \d+ PG \d+ BLOCK (\w+) LOT (\w+)(?: OR (\d+) PG (\d+))?$/i.exec(legal);
-  const indexed = /^LT\s*(\w+) BLK\s*(\w+) (.+)$/i.exec(deed.Legal);
-  if (!parcel || !indexed || indexed[1] !== parcel[3] || indexed[2] !== parcel[2] ||
-      (indexed[3] !== parcel[1] && indexed[3] + ' REPLAT' !== parcel[1]) ||
-      (parcel[4] && (Number(parcel[4]) !== sale.book || Number(parcel[5]) !== sale.page)) ||
-      loan.Legal !== deed.Legal) throw Error('Unverified subdivision, block or lot');
-  if (deed.Document !== 'DEED / PROPERTY TRANSFER' || deed.Instrument !== sale.number ||
-      Number(deed.Book) !== sale.book || Number(deed.Page) !== sale.page ||
-      loan.Document !== 'MORTGAGE' || Number(loan.Instrument) !== Number(sale.number) + 1 ||
-      !deed.Date || !deed.Time || deed.Date !== loan.Date || deed.Time !== loan.Time || deed.Book !== loan.Book ||
+function pair(deed, loan) {
+  if (deed.Document !== 'DEED / PROPERTY TRANSFER' || loan.Document !== 'MORTGAGE' ||
+      ![deed, loan].every(item => /^\d{10}$/.test(item.Instrument) && fullDate(item.Date) &&
+        /^(?:0?[1-9]|1[0-2]):[0-5]\d[AP]M$/.test(item.Time) &&
+        [item.Book, item.Page, item['# Pages']].every(value => /^\d+$/.test(value) && Number(value) > 0)) ||
+      Number(loan.Instrument) !== Number(deed.Instrument) + 1 ||
+      deed.Date !== loan.Date || deed.Time !== loan.Time || deed.Book !== loan.Book ||
       Number(deed.Page) + Number(deed['# Pages']) !== Number(loan.Page) ||
-      !loan.first.some(name => name && deed.second.includes(name))) {
-    throw Error('No confirmed co-recorded purchase mortgage');
+      !loan.first.some(name => name && deed.second.includes(name)) ||
+      !deed.Legal || loan.Legal !== deed.Legal || !/^LT\s*\d/i.test(deed.Legal)) {
+    throw Error('No corroborating co-recorded deed for this mortgage');
+  }
+}
+
+function lookupParcel($, deed) {
+  const heading = /Official Records Book:\s*(\d+)\s+Page:\s*(\d+)/i.exec($('.searchtitle').text());
+  const links = $('table.results a[href^="parcel.aspx?parcel="]');
+  const id = /([0-9]{2}-[0-9]{2}-[0-9]{2}-[A-Z0-9]{4}-[A-Z0-9]{5}-[A-Z0-9]{4})$/.exec(links.text().trim())?.[1];
+  if (!heading || Number(heading[1]) !== Number(deed.Book) || Number(heading[2]) !== Number(deed.Page) ||
+      !/Displaying\s+1 record\b/i.test($.text()) || links.length !== 1 || !id) {
+    throw Error('Expected one appraiser parcel for Clerk deed book and page');
+  }
+  return id;
+}
+
+function verifyCard(card, id, deed) {
+  if (card('#lblParcelID').text().trim() !== id) throw Error('Mortgage parcel mismatch');
+  const rows = card('#tblSaleLines tbody tr').toArray().filter(row =>
+    card(row).children('td').first().find('a').attr('href') ===
+      'https://app.pascoclerk.com/public-pa-results-or-image-view.asp?instrument=' + deed.Instrument);
+  if (rows.length !== 1) throw Error('Expected unique deed on parcel card');
+  const cells = card(rows[0]).children('td');
+  const period = card(rows[0]).children('th').text().trim();
+  const parts = cells.first().text().match(/\d+/g);
+  const amount = cells.last().text().trim().replace(/^\$/, '').replace(/,/g, '');
+  const month = /^(\d{1,2})\/(\d{4})$/.exec(period);
+  if (parts?.length !== 2 || Number(parts[0]) !== Number(deed.Book) || Number(parts[1]) !== Number(deed.Page) ||
+      !/^(?:Special )?Warranty Deed$/i.test(cells.eq(1).text().trim()) ||
+      !/^\d+(?:\.\d+)?$/.test(amount) || Number(amount) <= 0 ||
+      (month ? month[2] + '-' + month[1].padStart(2, '0') !== fullDate(deed.Date).slice(0, 7) :
+        fullDate(period) !== fullDate(deed.Date))) throw Error('No matching priced warranty deed for recording period');
+
+  // Clerk legal descriptions may omit a plat phase. Never relax lot or block.
+  const legal = card('#lblLegalDescription').text().trim().replace(/\s+/g, ' ');
+  const plat = /^(.+?) PB \d+ PGS? \d+(?:-\d+)?(?: BLOCK (\w+))? LOT (\w+)(?: OR (\d+) PG (\d+))?$/i.exec(legal);
+  const indexed = /^LT\s*(\d+\w*) (?:BLK\s*(\w+) )?(.+)$/i.exec(deed.Legal);
+  if (!plat || !indexed || indexed[1] !== plat[3] || indexed[2] !== plat[2] ||
+      (plat[4] && (Number(plat[4]) !== Number(deed.Book) || Number(plat[5]) !== Number(deed.Page))) ||
+      (indexed[3] !== plat[1] && indexed[3] !== plat[1].replace(/ (?:REPLAT|(?:SUBDIVISION )?(?:PHASES?|UNIT|PARCEL) \w+(?: AND \w+)?)$/i, ''))) {
+    throw Error('Unverified subdivision, block or lot');
   }
 }
 
@@ -119,29 +145,30 @@ async function detail(tools, number) {
 }
 
 export async function fetch({ input, tools }) {
-  const id = input.parcel_id ?? input.parcel?.parcel_identifier ?? input.request_identifier;
-  if (typeof id === 'string' && /^\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{5}-[A-Z0-9]{4}$/.test(id)) {
-    const response = await tools.http.get('https://search.pascopa.com/parcel.aspx?parcel=' + id);
-    if (response.status !== 200) throw Error('Pasco appraiser HTTP ' + response.status);
-    const card = tools.cheerio.load(response.text());
-    if (card('#lblParcelID').text().trim() !== id) throw Error('Appraiser parcel mismatch');
-    const sale = purchase(card);
-    const deed = await detail(tools, sale.number);
-    const loan = await detail(tools, String(Number(sale.number) + 1));
-    verifyPurchase(card, deed.fields, loan.fields);
-    const specified = input.instrument_number ?? input.instrumentNumber;
-    if (specified && specified !== loan.fields.Instrument) throw Error('Requested mortgage mismatch');
-    await tools.capture.save('parcel', response);
-    await tools.capture.save('purchase', deed.response);
-    await tools.capture.save('instrument', loan.response);
-    return;
-  }
-
-  const number = input.instrument_number ?? input.instrumentNumber ?? input.request_identifier;
-  if (input.parcel_id || input.parcel || typeof number !== 'string' || !/^\d{10}$/.test(number)) {
-    throw Error('Expected a dashed Pasco parcel ID or a ten-digit recording instrument');
+  const number = input.request_identifier ?? input.instrument_number;
+  const direct = Object.keys(input).length === 1;
+  const listed = Object.keys(input).length === 3 && input.request_identifier && input.document === 'MORTGAGE' &&
+    typeof input.recording_date === 'string';
+  if ((!direct && !listed) || typeof number !== 'string' || !/^\d{10}$/.test(number)) {
+    throw Error('Expected only a Clerk mortgage instrument or a Clerk list row');
   }
   const loan = await detail(tools, number);
-  if (loan.fields.Document !== 'MORTGAGE') throw Error('Clerk record is not a mortgage');
+  if (loan.fields.Document !== 'MORTGAGE' || (listed && fullDate(loan.fields.Date) !== input.recording_date)) {
+    throw Error('Clerk mortgage type or date mismatch');
+  }
+  const purchase = await detail(tools, String(Number(number) - 1));
+  const deed = purchase.fields;
+  pair(deed, loan.fields);
+  const root = 'https://search.pascopa.com/';
+  const lookup = await tools.http.get(root + 'default.aspx?pid=orb&key=MSI&orb=' + deed.Book +
+    '&orp=' + deed.Page + '&orsearch=Submit');
+  if (lookup.status !== 200) throw Error('Appraiser deed lookup HTTP ' + lookup.status);
+  const id = lookupParcel(tools.cheerio.load(lookup.text()), deed);
+  const parcel = await tools.http.get(root + 'parcel.aspx?parcel=' + id);
+  if (parcel.status !== 200) throw Error('Appraiser parcel HTTP ' + parcel.status);
+  verifyCard(tools.cheerio.load(parcel.text()), id, deed);
   await tools.capture.save('instrument', loan.response);
+  await tools.capture.save('purchase', purchase.response);
+  await tools.capture.save('lookup', lookup);
+  await tools.capture.save('parcel', parcel);
 }

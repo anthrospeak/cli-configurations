@@ -1,91 +1,119 @@
 import * as cheerio from 'cheerio';
 
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const $ = cheerio.load(await readCapture('parcel-detail'));
-  const text = selector => $(selector).text().trim();
-  const apn = text('#lblParcelNum').replace(/-/g, '').toUpperCase();
-  const request = input.captures.captures.find(c => c.name === 'parcel-detail').request;
-  if (!apn || apn !== request.multiValueQueryString?.parcel_ID?.[0]) {
-    throw Error('Assessor parcel differs from the request');
-  }
-
-  const link = (type, from, to) => writeRelationship({
-    type, from, to, name: 'relationship_' + from + '_' + to,
-  });
-  await writeJson('source_http_request', request);
-  const document = input.capture_documents?.['parcel-detail'];
-  if (document) await link('source_http_request_has_source_document', 'source_http_request', document);
-
-  async function entity(type, data, name = type) {
-    await writeJson(name, data);
-    await link(type + '_has_source_http_request', name, 'source_http_request');
-  }
-
-  const items = [];
-  $('#gvImps tr').each((_, row) => {
-    const cells = $(row).find('td');
-    if (cells.length === 6) items.push({
-      number: cells.eq(0).text().trim(),
-      item: cells.eq(1).text().trim(),
-      year: cells.eq(2).text().trim(),
-      stories: cells.eq(4).text().trim(),
-      area: cells.eq(5).text().trim().replace(/,/g, ''),
-    });
-  });
-  const building = items.find(({ item }) => /single family residential|apartment|duplex|commercial building/i.test(item));
-  const value = selector => /^(N\/A|Not Given|)$/i.test(text(selector)) ? null : text(selector);
-  const property = {
-    parcel_identifier: apn,
-    property_type: building ? 'Building' : 'LandParcel',
-    property_legal_description_text: value('#lblPropDesc'),
-    subdivision: value('#lblSubdivision'),
+// Parse the complete situs. Never publish a ZIP-only address or fold an
+// unrecognized secondary identifier into the street or city.
+function parseSitus(raw) {
+  const directions = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' };
+  const value = raw.trim().toUpperCase().replace(/\s+/g, ' ').replace(/\.(?=[ ,])/g, '')
+    .replace(/^(\d+[A-Z]?) (NORTH|SOUTH|EAST|WEST) /, (_, n, d) => n + ' ' + directions[d] + ' ');
+  const suffixes = {
+    RD: 'Rd', ROAD: 'Rd', DR: 'Dr', DRIVE: 'Dr', LN: 'Ln', LANE: 'Ln',
+    ST: 'St', STREET: 'St', AVE: 'Ave', AVENUE: 'Ave', CT: 'Ct', COURT: 'Ct',
+    PL: 'Pl', PLACE: 'Pl', CIR: 'Cir', CIRCLE: 'Cir', WAY: 'Way',
+    TRL: 'Trl', TRAIL: 'Trl', HWY: 'Hwy', HIGHWAY: 'Hwy', BLVD: 'Blvd',
+    BOULEVARD: 'Blvd', PKWY: 'Pkwy', PARKWAY: 'Pkwy', TER: 'Ter',
+    TERRACE: 'Ter', LOOP: 'Loop', PATH: 'Path', RUN: 'Run', SQ: 'Sq', PASS: 'Pass',
   };
-  if (building && /^\d{4}$/.test(building.year) && Number(building.year) > 0) {
-    property.property_structure_built_year = Number(building.year);
+  const street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9.'-]+(?: [A-Z0-9.'-]+)*?) (RD|ROAD|DR|DRIVE|LN|LANE|ST|STREET|AVE|AVENUE|CT|COURT|PL|PLACE|CIR|CIRCLE|WAY|TRL|TRAIL|HWY|HIGHWAY|BLVD|BOULEVARD|PKWY|PARKWAY|TER|TERRACE|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?:,? (?:# ?|(?:UNIT|APT|STE|SUITE|SPACE|LOT) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*))?,? ([A-Z][A-Z '-]*),? AZ (8[56]\d{3})(?:-(\d{4}))?$/.exec(value);
+  if (!street || /^0+[A-Z]?$/.test(street[1]) || !suffixes[street[4]] ||
+      !/[A-Z0-9]/.test(street[3]) ||
+      /\b(?:UNKNOWN|UNASSIGNED|NONE|TBD|UNIT|APT|STE|SUITE|SPACE|LOT|BLDG|BUILDING|APARTMENT|TRLR|[NS][EW]?|[EW])\b/.test(street[3] + ' ' + street[7]) ||
+      street[7].split(' ').some(word => suffixes[word])) {
+    throw Error('Missing or ambiguous Pinal situs street, unit or city');
   }
-  if (building && /residential|apartment|duplex/i.test(building.item)) property.property_usage_type = 'Residential';
-  // Only count a sole dwelling when the remaining rows are yard work.
-  // The subdivision's UNIT label is not a count of dwelling units.
-  const singleHome = building?.item === 'Single Family Residential' &&
-    items.every(row => row === building || row.item === 'Residential Yard Improvements');
-  if (singleHome) property.number_of_units = 1;
-  const assessmentYear = Number(text('#ddlTaxYear option[selected]'));
-  const establishedHome = singleHome && property.property_structure_built_year < assessmentYear &&
-    /^\d+$/.test(building.area) && Number(building.area) > 1 &&
-    /-(?:Owner Occupied|Rental) Residential$/i.test(text('#lblLandLegalClass'));
-  if (establishedHome) property.build_status = 'Improved';
-  await entity('property', property);
-
-  // The situs and mailing addresses can differ. Only read the situs.
-  const situs = text('#lblPropAddress').toUpperCase().replace(/\s+/g, ' ');
-  const parts = /^(.+?),? AZ (\d{5})(?:-(\d{4}))?$/.exec(situs);
-  if (!parts) throw Error('No Pinal situs address with Arizona ZIP');
-  const address = {
-    city_name: null,
+  return {
     county_name: 'Pinal',
     country_code: 'US',
     state_code: 'AZ',
-    postal_code: parts[2],
-    plus_four_postal_code: parts[3] || null,
-    street_number: null,
-    street_name: null,
-    street_pre_directional_text: null,
-    street_post_directional_text: null,
-    street_suffix_type: null,
-    unit_identifier: null,
+    street_number: street[1],
+    street_pre_directional_text: street[2] || null,
+    street_name: street[3],
+    street_suffix_type: suffixes[street[4]],
+    street_post_directional_text: street[5] || null,
+    unit_identifier: street[6] || null,
+    city_name: street[7],
+    postal_code: street[8],
+    plus_four_postal_code: street[9] || null,
     route_number: null,
   };
-  const street = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?(.+?) (DR|RD|LN|AVE|ST|TRL|CT|CIR|HWY|BLVD|PL|WAY|PKWY|TER|LOOP|PATH|RUN|SQ|PASS)\b(?: ([NS][EW]?|[EW]))?(?: (?:#|UNIT |APT |STE )([\w-]+))?,? ([A-Z '-]+)$/.exec(parts[1]);
-  if (street && !/\b(?:[NS][EW]?|[EW])\b/.test(street[3])) {
-    address.street_number = street[1];
-    address.street_pre_directional_text = street[2] || null;
-    address.street_name = street[3];
-    address.street_suffix_type = street[4][0] + street[4].slice(1).toLowerCase();
-    address.street_post_directional_text = street[5] || null;
-    address.unit_identifier = street[6] || null;
-    address.city_name = street[7].trim();
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures;
+  const { name, request } = captures[0] || {};
+  const endpoint = 'https://app1.pinal.gov/Search/Parcel-Details.aspx';
+  const ids = request?.multiValueQueryString?.parcel_ID;
+  if (captures.length !== 1 || name !== 'parcel-detail' || request.method !== 'GET' ||
+      request.url !== endpoint || !Array.isArray(ids) || ids.length !== 1 ||
+      Object.keys(request.multiValueQueryString).length !== 1) {
+    throw Error('Expected one Pinal Assessor detail capture');
   }
-  await entity('normalized_address', address);
+  const $ = cheerio.load(await readCapture(name));
+  const form = $('form[id="form1"]');
+  function field(id) {
+    const nodes = form.find('[id="' + id + '"]');
+    if (nodes.length > 1) throw Error('Ambiguous assessor field ' + id);
+    return nodes;
+  }
+  const text = id => field(id).text().trim();
+  const value = id => /^(N\/A|Not Given|)$/i.test(text(id)) ? null : text(id);
+  const number = text('lblParcelNum');
+  const apn = number.replace(/-/g, '').toUpperCase();
+  if (form.length !== 1 || !/^(?:\d{8}|\d{3}-\d{2}-\d{3})[A-Z0-9]$/i.test(number) ||
+      apn !== ids[0] || form.attr('action') !== './Parcel-Details.aspx?parcel_ID=' + apn ||
+      (field('hfCopy').length && field('hfCopy').attr('value') !== endpoint + '?parcel_ID=' + apn)) {
+    throw Error('Missing or conflicting assessor parcel');
+  }
+
+  const situs = text('lblPropAddress');
+  const map = field('hlAddressLocation').attr('href');
+  if (map && map.startsWith('https://www.google.com/maps?q=') &&
+      decodeURIComponent(map.split('?q=')[1]).trim().toUpperCase() !== situs.toUpperCase()) {
+    throw Error('Conflicting property location');
+  }
+  const address = parseSitus(situs);
+  const selected = field('ddlTaxYear').find('option[selected]');
+  const year = selected.text().trim();
+  const assessmentYear = selected.length === 1 && /^[1-9]\d{3}$/.test(year) &&
+    selected.attr('value') === year ? Number(year) : null;
+
+  const items = [];
+  const table = field('gvImps');
+  if (table.length) {
+    const headers = [];
+    table.find('th').each((_, cell) => headers.push($(cell).text().trim().toUpperCase()));
+    if (headers.join('|') !== 'IMP|ITEM|CONST YEAR|GRND FLR PERIM|STORIES|TOTAL SQ. FT.') {
+      throw Error('Unexpected improvements table');
+    }
+    table.find('tr').each((_, row) => {
+      const cells = $(row).children('td');
+      if (!cells.length) return;
+      const number = cells.eq(0).text().trim();
+      if (cells.length !== 6 || !/^[1-9]\d*$/.test(number) || items.some(item => item.number === number)) {
+        throw Error('Ambiguous improvement row');
+      }
+      items.push({
+        number,
+        item: cells.eq(1).text().trim(),
+        year: cells.eq(2).text().trim(),
+        stories: cells.eq(4).text().trim(),
+      });
+    });
+  }
+  const buildings = items.filter(({ item }) => /^(Single Family Residential|Apartment|Duplex|Commercial Building)$/i.test(item));
+  // The parcel is independently identified even when the inventory doesn't
+  // identify one particular building. Never treat a yard item as a house.
+  const building = buildings.length === 1 ? buildings[0] : null;
+  const property = {
+    parcel_identifier: apn,
+    property_type: building ? 'Building' : 'LandParcel',
+    property_legal_description_text: value('lblPropDesc'),
+    subdivision: value('lblSubdivision'),
+  };
+  if (building && /^[1-9]\d{3}$/.test(building.year) && Number(building.year) <= assessmentYear) {
+    property.property_structure_built_year = Number(building.year);
+  }
+  if (building && /residential|apartment|duplex/i.test(building.item)) property.property_usage_type = 'Residential';
 
   // These are numbered assessor improvements. Their numbers are not
   // permit IDs, and a construction year is not an exact completion date.
@@ -100,15 +128,25 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   };
   const improvements = items.filter(({ number, item }) => /^\d+$/.test(number) && Object.hasOwn(types, item));
   if (!improvements.length) throw Error('No recognized assessor improvements');
+  const link = (type, from, to) => writeRelationship({
+    type, from, to, name: 'relationship_' + from + '_' + to,
+  });
+  async function entity(type, data, name = type) {
+    await writeJson(name, data);
+    await link(type + '_has_source_http_request', name, 'source_http_request');
+  }
+  const document = input.capture_documents?.[name];
+  if (!document) throw Error('Expected embedded assessor capture');
+  await writeJson('source_http_request', request);
+  await link('source_http_request_has_source_document', 'source_http_request', document);
+  await entity('property', property);
+  await entity('normalized_address', address);
   await entity('parcel', { parcel_identifier: apn });
-  for (const { number, item, year } of improvements) {
+  for (const { number, item } of improvements) {
     const name = 'property_improvement_' + number;
-    // A prior construction year in the assessor's existing improvements
-    // inventory supports completed work, without implying a closed permit.
-    const constructed = establishedHome && /^[1-9]\d{3}$/.test(year) && Number(year) < assessmentYear;
     await entity('property_improvement', {
       improvement_type: types[item],
-      improvement_status: constructed ? 'Completed' : null,
+      improvement_status: null,
       completion_date: null,
       contractor_type: null,
     }, name);
@@ -120,13 +158,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
   }
 
-  // Yard items use placeholder dimensions. Only the house describes a building.
-  if (singleHome && /^\d+$/.test(building.number)) {
+  // The table gives stories for this dwelling, but no finish or unit count.
+  if (building?.item === 'Single Family Residential' && /^[1-9]\d*(?:\.\d+)?$/.test(building.stories)) {
     const parent = 'property_improvement_' + building.number;
     await entity('structure', {
-      number_of_buildings: 1,
-      number_of_stories: /^\d+(?:\.\d+)?$/.test(building.stories) && Number(building.stories) > 0
-        ? Number(building.stories) : null,
+      number_of_stories: Number(building.stories),
       architectural_style_type: null,
       attachment_type: null,
       exterior_wall_material_primary: null,
@@ -172,45 +208,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       structural_damage_indicators: null,
     });
     await link('property_improvement_has_structure', parent, 'structure');
-
-    // A residential assessment and a constructed dwelling support a finished
-    // building. Total building area is not necessarily heated or livable area.
-    if (!establishedHome) return;
-    await entity('layout', {
-      space_type: 'Building',
-      space_type_index: '1',
-      is_finished: true,
-      is_exterior: false,
-      built_year: property.property_structure_built_year,
-      total_area_sq_ft: Number(building.area),
-      flooring_material_type: null,
-      size_square_feet: null,
-      has_windows: null,
-      window_design_type: null,
-      window_material_type: null,
-      window_treatment_type: null,
-      furnished: null,
-      paint_condition: null,
-      flooring_wear: null,
-      clutter_level: null,
-      visible_damage: null,
-      countertop_material: null,
-      cabinet_style: null,
-      fixture_finish_quality: null,
-      design_style: null,
-      natural_light_quality: null,
-      decor_elements: null,
-      pool_type: null,
-      pool_equipment: null,
-      spa_type: null,
-      safety_features: null,
-      view_type: null,
-      lighting_features: null,
-      condition_issues: null,
-      pool_condition: null,
-      pool_surface_type: null,
-      pool_water_quality: null,
-    });
-    await link('property_improvement_has_layout', parent, 'layout');
   }
 }

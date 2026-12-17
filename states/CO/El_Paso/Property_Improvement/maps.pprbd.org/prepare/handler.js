@@ -1,31 +1,9 @@
-function parcelId(input) {
-  const id = input.parcel_id ?? input.request_identifier ?? input.parcel?.parcel_identifier;
-  if (typeof id !== 'string' || !/^\d{10}$/.test(id))
-    throw Error('Expected a ten-digit El Paso schedule number');
-  if (
-    [input.request_identifier, input.parcel?.parcel_identifier].some(
-      (value) => value != null && value !== id,
-    )
-  ) {
-    throw Error('Conflicting parcel identifiers');
-  }
-  if (input.county && input.county !== 'El Paso') throw Error('Unexpected county');
-  return id;
-}
-
-function seeds({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }));
-  if (!Array.isArray(rows) || !rows.length) throw Error('Supply params.rows or params.parcel_ids');
-  return rows.map((row) => ({ ...row, request_identifier: parcelId(row) }));
-}
-
-async function permits(input, tools) {
-  const id = parcelId(input);
+async function permits(where, tools) {
   const query = {
     method: 'GET',
     url: 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query',
     multiValueQueryString: {
-      where: ["parcel='" + id + "'"],
+      where: [where],
       returnGeometry: ['false'],
       f: ['json'],
       outFields: [
@@ -42,20 +20,7 @@ async function permits(input, tools) {
   const data = response.json();
   if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
     throw Error('Incomplete permits response ' + (data.error?.message ?? 'or transfer limit'));
-  if (
-    !data.features.every(
-      (f) =>
-        f.attributes.parcel === id &&
-        f.attributes.PermitDept === 'B' &&
-        f.attributes.EPC_BOCC_DistrictNum > 0,
-    )
-  ) {
-    throw Error('Unexpected permit or parcel');
-  }
-  const rows = data.features
-    .map((f) => f.attributes)
-    .sort((a, b) => b.PermitDate - a.PermitDate || b.OBJECTID - a.OBJECTID);
-  return { rows, response };
+  return { rows: data.features.map(f => f.attributes), response };
 }
 
 // ArcGIS returns epoch milliseconds. Use Denver's local calendar date at issuance.
@@ -72,27 +37,44 @@ function issueDate(ms) {
   return new Date(ms - offset * 3600000).toISOString().slice(0, 10);
 }
 
-// Each Property Improvement group has one permit-to-address link.
-export async function list({ params, tools, from, to }) {
+function eligible(p) {
+  return p.PermitDept === 'B' && p.EPC_BOCC_DistrictNum > 0 && p.StreetState === 'CO' &&
+    typeof p.parcel === 'string' && /^\d{10}$/.test(p.parcel) &&
+    typeof p.PermitNum === 'string' && /^[A-Z0-9]+$/.test(p.PermitNum);
+}
+
+export async function list({ tools, from, to }) {
+  const next = new Date(Date.parse(to + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+  // The ArcGIS layer uses Mountain time for date literals.
+  const { rows } = await permits("PermitDate >= DATE '" + from + "' AND PermitDate < DATE '" + next + "'", tools);
+  const seen = new Set();
   const out = [];
-  for (const seed of seeds({ params })) {
-    const { rows } = await permits(seed, tools);
-    for (const row of rows) {
-      const day = issueDate(row.PermitDate);
-      if (day >= from && day <= to) out.push({ ...seed, permit_number: row.PermitNum });
-    }
+  for (const row of rows) {
+    if (!eligible(row)) continue;
+    const day = issueDate(row.PermitDate);
+    if (day < from || day > to) throw Error('Permit outside requested range');
+    if (seen.has(row.PermitNum)) throw Error('Ambiguous permit number');
+    seen.add(row.PermitNum);
+    out.push({ request_identifier: row.PermitNum });
   }
   return out;
 }
 
 export async function fetch({ input, tools }) {
-  const { rows, response } = await permits(input, tools);
-  const number = input.permit_number ?? rows[0]?.PermitNum;
-  if (!/^[A-Z0-9]+$/.test(number) || rows.filter((r) => r.PermitNum === number).length !== 1) {
+  const number = input.request_identifier;
+  if (Object.keys(input).length !== 1 || typeof number !== 'string' || !/^[A-Z0-9]+$/.test(number))
+    throw Error('Expected only a building permit number');
+  const selected = await permits("PermitNum='" + number + "'", tools);
+  const [permit] = selected.rows;
+  if (selected.rows.length !== 1 || !eligible(permit) || permit.PermitNum !== number)
     throw Error('Missing or ambiguous building permit');
-  }
+  const { rows, response } = await permits("parcel='" + permit.parcel + "'", tools);
+  const matches = rows.filter(p => p.PermitNum === number);
+  if (matches.length !== 1 || matches[0].OBJECTID !== permit.OBJECTID)
+    throw Error('Conflicting permit schedule');
+  await tools.capture.save('selection', selected.response);
   await tools.capture.save('permit-' + number.toLowerCase(), response);
-  await captureSitus(parcelId(input), tools);
+  await captureSitus(permit.parcel, tools);
 }
 
 async function captureSitus(id, tools) {

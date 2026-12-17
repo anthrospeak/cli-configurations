@@ -1,39 +1,60 @@
 import * as cheerio from 'cheerio'
 
-// Bound each search to a single trustee notice. Do not read the trustee's
-// sale location, estimated payoff or sale date as loan terms.
-function findDeed(html, instrument, apn) {
-  const text = cheerio.load(html)('body').text().replace(/\s+/g, ' ')
-  const found = []
-  for (const block of text.split(/(?=A\.P\.N\. \d{4}-\d{3}-\d{2}-0-000 NOTICE OF TRUSTEE)/i)) {
+// Search only within one trustee notice. Require the same APN in the
+// heading and collateral clause, not the location of the auction.
+function deeds(post, cheerio) {
+  if (!/^https:\/\/sbcsentinel\.com\/20\d\d\/\d\d\/[a-z0-9-]*legal[a-z0-9-]*\/$/.test(post.link))
+    return []
+  const $ = cheerio.load(post.content.rendered.replace(/<br\b[^>]*>/gi, ' '))
+  const text = $('body').text().replace(/\s+/g, ' ')
+  const records = []
+  const sections = text.split(/NOTICE OF TRUSTEE['’]S SALE/i)
+  for (let i = 1; i < sections.length; i++) {
+    const section = sections[i].split(/The undersigned Trustee disclaims/i)
+    if (section.length < 2) continue
+    const entry = section[0]
     const head =
-      /^A\.P\.N\. (\d{4}-\d{3}-\d{2}-0-000) NOTICE OF TRUSTEE['’]S SALE\. YOU ARE IN DEFAULT UNDER A DEED OF TRUST DATED /i.exec(
-        block,
+      /^.{0,140}?A\.P\.N\. (\d{4}-\d{3}-\d{2}-0-000) YOU ARE IN DEFAULT UNDER A DEED OF TRUST DATED /i.exec(
+        entry,
       )
-    if (!head || head[1].replace(/-/g, '') !== apn + '0000') continue
-    const entry = block.split(/The undersigned Trustee disclaims/i)[0]
+    const apn =
+      head?.[1] ??
+      (/^\. YOU ARE IN DEFAULT UNDER A DEED OF TRUST DATED /i.test(entry)
+        ? /A\.P\.N\. (\d{4}-\d{3}-\d{2}-0-000) $/i.exec(sections[i - 1])?.[1]
+        : null)
+    if (!apn || (entry.match(/Duly Appointed Trustee:/gi) ?? []).length !== 1) continue
     const stamp =
-      /Duly Appointed Trustee: (National Default Servicing Corporation) Recorded (\d{2})\/(\d{2})\/(\d{4}) as Instrument No\. (\d{4}-\d{7}) \(or Book, Page\) of the Official Records of San Bernardino County, CA\./i.exec(
+      /Duly Appointed Trustee: National Default Servicing Corporation Recorded (\d{2})\/(\d{2})\/(\d{4}) as Instrument No\. (\d{4}-\d{7}) \(or Book, Page\) of the Official Records of San Bernardino County, (?:CA|California)\./i.exec(
         entry,
       )
     const tail =
       /Street Address or other common designation of real property: (.{1,130}?) A\.P\.N\.: (\d{4}-\d{3}-\d{2}-0-000)\s*$/i.exec(
         entry,
       )
-    if (stamp?.[5].replace('-', '') !== instrument || tail?.[2] !== head[1]) continue
-    const date = stamp[4] + '-' + stamp[2] + '-' + stamp[3]
+    if (!stamp || tail?.[2] !== apn || !stamp[4].startsWith(stamp[3])) continue
+    const signed = /DEED OF TRUST DATED (\d{1,2})\/(\d{1,2})\/(\d{4})\b/i.exec(entry)
+    if (!signed) continue
+    const deedDate = signed[3] + '-' + signed[1].padStart(2, '0') + '-' + signed[2].padStart(2, '0')
+    const date = stamp[3] + '-' + stamp[1] + '-' + stamp[2]
     if (
-      !instrument.startsWith(stamp[4]) ||
+      !Number.isFinite(Date.parse(deedDate)) ||
+      !new Date(deedDate).toISOString().startsWith(deedDate) ||
+      deedDate > date ||
       !Number.isFinite(Date.parse(date)) ||
-      !new Date(date).toISOString().startsWith(date)
+      !new Date(date).toISOString().startsWith(date) ||
+      !/^\d{4}-\d\d-\d\dT/.test(post.date) ||
+      date > post.date.slice(0, 10)
     )
-      throw Error('Invalid recording date')
-    found.push({ date, trustee: stamp[1], address: tail[1] })
+      continue
+    records.push({
+      instrument: stamp[4].replace('-', ''),
+      apn: apn.replace(/-/g, '').slice(0, 9),
+      date,
+      address: tail[1],
+    })
   }
-  if (found.length !== 1) throw Error('Missing or ambiguous recorded deed of trust')
-  return found[0]
+  return records
 }
-
 function canonical(value) {
   const abbreviations = {
     NORTH: 'N',
@@ -70,23 +91,88 @@ function address(number, direction, name, suffix, city, zip) {
     'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn'.split(
       ' ',
     )
+  const typeCode = suffixes.find((s) => s.toUpperCase() === type)
+  const dir = text(direction)?.toUpperCase() ?? null
+  const missing =
+    /^(?:UNKNOWN|UNASSIGNED|NONE|NULL|N\/?A|NOT AVAILABLE|VACANT|NO ADDRESS|UNNAMED|TBD|PRIVATE|ADDRESS NOT ASSIGNED)$|PROTECTED|GOV\.? CODE/
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(text(number) ?? '') ||
+    !street ||
+    !/[A-Z0-9]/.test(street) ||
+    missing.test(street) ||
+    /#|\b(?:APT|UNIT|SUITE|STE|E|N|NE|NW|S|SE|SW|W)\b/.test(street) ||
+    (dir && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(dir)) ||
+    (type && !typeCode) ||
+    !town ||
+    !/^[A-Z][A-Z '-]*$/.test(town) ||
+    missing.test(town) ||
+    !postal ||
+    !/^9[0-6]\d{3}$/.test(postal[1])
+  )
+    throw Error('Incomplete or unsupported property situs')
   return {
     street_number: text(number),
-    street_pre_directional_text: /^(N|S|E|W|NE|NW|SE|SW)$/.test(text(direction))
-      ? text(direction)
-      : null,
-    street_name: street && !/\b(E|N|NE|NW|S|SE|SW|W)\b/.test(street) ? street : null,
-    street_suffix_type: suffixes.find((s) => s.toUpperCase() === type) ?? null,
+    street_pre_directional_text: dir,
+    street_name: street,
+    street_suffix_type: typeCode ?? null,
     street_post_directional_text: null,
     unit_identifier: null,
     route_number: null,
-    city_name: town && /^[A-Z '-]+$/.test(town) ? town : null,
+    city_name: town,
     county_name: 'San Bernardino',
     state_code: 'CA',
     country_code: 'US',
-    postal_code: postal?.[1] ?? null,
+    postal_code: postal[1],
     plus_four_postal_code: postal?.[2] ?? null,
   }
+}
+
+const parcels =
+  'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Internal_SB_County_Parcels_ForPublicView/FeatureServer/0/query'
+
+function parcelEvidence(data, request) {
+  const p = data.features?.[0]?.attributes
+  const where = request.multiValueQueryString?.where
+  if (
+    request.method !== 'GET' ||
+    request.url !== parcels ||
+    data.exceededTransferLimit ||
+    data.features?.length !== 1 ||
+    typeof p?.APN !== 'string' ||
+    !/^\d{9}$/.test(p.APN) ||
+    where?.length !== 1 ||
+    where[0] !== "APN='" + p.APN + "'"
+  )
+    throw Error('Parcel mismatch')
+  const situs = address(
+    p.SITUS_NBR,
+    p.SITUS_PREDIR,
+    p.SITUS_NAME,
+    p.SITUS_TYPE,
+    p.SITUS_CITY,
+    p.SITUS_ZIP,
+  )
+  // The component fields have no separate unit. Reject extra text in the full situs.
+  const full = [
+    situs.street_number,
+    situs.street_pre_directional_text,
+    situs.street_name,
+    situs.street_suffix_type,
+    situs.city_name,
+    'CA',
+    text(p.SITUS_ZIP),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toUpperCase()
+  if (
+    text(p.SITUS_ADDRESS)?.toUpperCase().replace(/\s+/g, ' ') !== full ||
+    text(p.SITUS_UNIT) ||
+    text(p.SITUS_APT) ||
+    text(p.SITUS_POSTDIR)
+  )
+    throw Error('Parcel situs has conflicting or unparsed components')
+  return { situs, apn: p.APN, p, centroid: data.features[0].centroid }
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
@@ -100,59 +186,39 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return key
   }
   const [notice, parcel] = input.captures.captures
-  const id = /^deed-(\d{11})-(\d{9})$/.exec(notice.name)
+  const id = /^deed-(\d{11})$/.exec(notice.name)
+  const post = JSON.parse(await readCapture(notice.name))
   if (
     !id ||
-    !notice.request.url.startsWith('https://sbcsentinel.com/') ||
+    notice.request.method !== 'GET' ||
+    !Number.isSafeInteger(post.id) ||
+    notice.request.url !== 'https://sbcsentinel.com/wp-json/wp/v2/posts/' + post.id ||
     parcel.name !== 'parcel' ||
-    !parcel.request.url.startsWith(
-      'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Internal_SB_County_Parcels_ForPublicView/FeatureServer/0/query',
-    )
+    input.captures.captures.length !== 2 ||
+    input.captures.request_identifier !== post.id + ':' + id[1]
   )
-    throw Error('Expected Sentinel and county parcel captures')
-  const [, instrument, apn] = id
-  const deed = findDeed(await readCapture(notice.name), instrument, apn)
-  const data = JSON.parse(await readCapture('parcel'))
-  const p = data.features[0]?.attributes
+    throw Error('Unexpected Sentinel input')
+  const found = deeds(post, cheerio).filter((d) => d.instrument === id[1])
+  if (found.length !== 1) throw Error('Missing or ambiguous recorded deed of trust')
+  const deed = found[0]
+  const { instrument, apn } = deed
+  const countyParcel = parcelEvidence(JSON.parse(await readCapture('parcel')), parcel.request)
   if (
-    data.features.length !== 1 ||
-    p.APN !== apn ||
-    parcel.request.multiValueQueryString.where[0] !== "APN='" + apn + "'"
+    apn !== countyParcel.apn ||
+    canonical(countyParcel.p.SITUS_ADDRESS) !== canonical(deed.address)
   )
-    throw Error('County APN mismatch')
-  const situs = [
-    p.SITUS_NBR,
-    p.SITUS_PREDIR,
-    p.SITUS_NAME,
-    p.SITUS_TYPE,
-    p.SITUS_CITY,
-    'CA',
-    p.SITUS_ZIP,
-  ]
-    .filter(Boolean)
-    .join(' ')
-  if (
-    !p.SITUS_NBR ||
-    !p.SITUS_NAME ||
-    !p.SITUS_CITY ||
-    !/^\d{5}$/.test(p.SITUS_ZIP) ||
-    canonical(situs) !== canonical(deed.address)
-  )
-    throw Error('Collateral address disagrees with county situs')
+    throw Error('Collateral APN or address disagrees with county situs')
   const newspaper = await source(notice.name)
   const county = await source('parcel')
   await writeJson('parcel', { parcel_identifier: apn })
-  await writeJson(
-    'normalized_address',
-    address(p.SITUS_NBR, p.SITUS_PREDIR, p.SITUS_NAME, p.SITUS_TYPE, p.SITUS_CITY, p.SITUS_ZIP),
-  )
+  await writeJson('normalized_address', countyParcel.situs)
   await writeJson('deed', { instrument_number: instrument, deed_type: 'Deed of Trust' })
   await writeJson('loan', {
     loan_identifier: '06071:' + instrument,
     recording_date: deed.date,
     lender_name: null,
-    // Duly appointed trustee in this notice, possibly a successor.
-    trustee_name: deed.trustee,
+    // The sale trustee may be a successor to the original deed trustee.
+    trustee_name: null,
     loan_amount: null,
     borrower_count: null,
     end_date: null,

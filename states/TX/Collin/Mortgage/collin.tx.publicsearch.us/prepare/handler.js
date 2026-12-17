@@ -3,7 +3,9 @@
 // page images, joined into one PDF, as the capture "document". Both need a Chrome tab attached
 // with --cdp-url: the CLI observes WebSocket frames over CDP only (BiDi/Firefox rejects them).
 // Nothing persists between CLI calls, so every call starts again from the Quick Search page.
-/** @typedef {import('./stage.js').Row & {pageCount?:number|null}} IndexedRow */
+const host = 'collin.tx.publicsearch.us'
+const origin = 'https://' + host
+const socket = 'wss://' + host + '/ws'
 
 const needsBrowser =
   'Texas PublicSearch needs a browser: pass --cdp-url (Chrome; WebSocket frames are CDP-only)'
@@ -25,27 +27,6 @@ function formBody(fields) {
     .map(([k, v]) => encode(k) + '=' + encode(v))
     .join('&')
 }
-
-// County-specific codes measured in the team's transaction harvest (§5).
-const profiles = new Map([
-  ['bexar', { mortgages: ['DT', 'MORTG', 'M MORTG'], deeds: ['DEED'] }],
-  ['collin', { mortgages: ['DT'], deeds: ['DEED'] }],
-  [
-    'dallas',
-    {
-      mortgages: ['DT', 'CORR DT', 'D/T & ASGMT', 'MTG', 'MDT', 'MORTGAGE'],
-      deeds: ['WD', 'DE', 'QCD', 'GD', 'SD'],
-    },
-  ],
-  [
-    'denton',
-    {
-      mortgages: ['DT', 'MTG', 'MDT', 'ASSUMED MORTGAG', 'COLLATERAL MTG', 'AMENDED MORTGAG'],
-      deeds: ['WD', 'DE', 'QCD', 'GD', 'CORRTN WAR DEED'],
-    },
-  ],
-  ['tarrant', { mortgages: ['DT', 'MDT'], deeds: ['D', 'MD'] }],
-])
 
 /** @param {BrowserFrame} frame */
 function message(frame) {
@@ -74,7 +55,7 @@ function hold(why) {
  */
 async function openRoute(page, origin, route) {
   const reply = await page.goto(origin + '/', { waitForWebSocket: 'frame', timeoutMs: 15000 })
-  if (reply?.status !== 200) throw Error('Public search unavailable')
+  if (reply?.status !== 200 || (reply.url && !reply.url.startsWith(origin + '/'))) throw Error('Public search unavailable')
   const { lastSeq } = await page.websocketFrames()
   const opened = await page.evaluate(
     `(path) => {
@@ -110,127 +91,43 @@ async function publicFrame(page, since, matches) {
   }
 }
 
-/** @param {string} county @param {string} date @param {TexasRecord} doc @param {string} url */
-function normalize(county, date, doc, url) {
-  const docId = doc.docId ?? doc.id
-  const instrumentNumber = String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim()
+function validDay(date) {
+  return typeof date === 'string' && /^\d{4}-\d\d-\d\d$/.test(date) &&
+    Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date
+}
+
+function indexEntry(doc, date, url) {
+  const id = doc.docId ?? doc.id
+  const number = doc.documentNumber ?? doc.instrumentNumber
   const recorded = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(doc.recordedDate)
   if (
-    !recorded ||
-    date !==
-      recorded[3] + '-' + recorded[1].padStart(2, '0') + '-' + recorded[2].padStart(2, '0') ||
-    !docId ||
-    !/^\d+$/.test(String(docId)) ||
-    !/^[A-Z\d-]+$/.test(instrumentNumber) ||
-    (county === 'denton' && !/^\d{4}-\d+$/.test(instrumentNumber))
-  )
-    throw Error('Unexpected PublicSearch result')
-  /** @param {string} type */
-  const names = (type) =>
-    (doc.parties ?? []).flatMap((p) => (p.type === type && p.name ? [p.name] : []))
+    typeof doc.recordedDate !== 'string' || !recorded ||
+    date !== recorded[3] + '-' + recorded[1].padStart(2, '0') + '-' + recorded[2].padStart(2, '0') ||
+    !(typeof id === 'string' || Number.isSafeInteger(id)) || !/^[1-9]\d*$/.test(id) ||
+    !(typeof number === 'string' || Number.isSafeInteger(number)) || !/^\d+$/.test(number) ||
+    (doc.instrumentNumber != null && String(doc.instrumentNumber) !== String(number)) ||
+    doc.docTypeCode !== 'DT'
+  ) throw Error('Unexpected Collin PublicSearch result')
   return {
-    schemaVersion: 'elephant.mortgage-index.v1',
-    county,
-    state: 'TX',
-    requestIdentifier: county + '-or:' + instrumentNumber,
-    instrumentNumber,
-    recordDate: date,
-    recordTime: doc.recordedTime ?? null,
-    docTypeCode: doc.docTypeCode,
-    docType: doc.docType ?? null,
-    pageCount: doc.pageCount ?? null,
-    grantors: names('grantor'),
-    grantees: names('grantee'),
-    legalDescriptions: (doc.legals ?? []).flatMap((l) => (l.description ? [l.description] : [])),
-    source: {
-      vendor: 'publicsearch',
-      docId,
-      imageId: doc.imageId ?? null,
-      detailUrl: 'https://' + county + '.tx.publicsearch.us/doc/' + docId,
-      // The record from the WebSocket reply behind the results page at this URL.
-      record: { type: 'application/json', text: JSON.stringify(doc), url },
-    },
+    selector: { request_identifier: 'collin-or:' + number, docId: String(id), recordDate: date },
+    doc,
+    url,
   }
 }
 
-/**
- * @typedef {ReturnType<typeof normalize> & {transaction?: {method:string, documents:{instrument:string,docTypeCode:string,offset:number}[]}}} RecordRow
- */
-
-/** @param {string} name */
-function party(name) {
-  const normalized = name
-    .toUpperCase()
-    .replace(/[^\p{L}\p{N}]+/gu, ' ')
-    .trim()
-  return normalized.length < 4 ||
-    !normalized.includes(' ') ||
-    /\b(BANK|MORTGAGE|MERS|LENDER|TRUSTEE|COUNTY|REDACTED|UNKNOWN)\b/.test(normalized)
-    ? ''
-    : normalized
-}
-
-/** @param {RecordRow[]} rows @param {string[]} codes @param {boolean} complete */
-function closings(rows, codes, complete) {
-  const loans = rows.filter((r) => !codes.includes(r.docTypeCode))
-  /** @type {string[]} */
-  const gaps = []
-  if (!complete) return { rows: loans, gaps }
-  // Match only within the same day's recording sequence. No deed on proximity alone.
-  const deeds = new Map(
-    rows.filter((r) => codes.includes(r.docTypeCode)).map((r) => [r.instrumentNumber, r]),
-  )
-  const linked = new Set()
-  for (const loan of loans) {
-    const parts = /^(.*?)(\d+)$/.exec(loan.instrumentNumber)
-    if (!parts) continue
-    const borrowers = new Set(loan.grantors.map(party).filter(Boolean))
-    if (!borrowers.size) continue
-    const matches = []
-    for (let offset = -5; offset <= 5; offset++) {
-      const seq = BigInt(parts[2]) + BigInt(offset)
-      if (seq < 0n) continue
-      const instrument = parts[1] + String(seq).padStart(parts[2].length, '0')
-      const deed = deeds.get(instrument)
-      if (deed?.grantees.some((name) => borrowers.has(party(name))))
-        matches.push({ instrument, docTypeCode: deed.docTypeCode, offset })
-    }
-    if (matches.length > 1 && !gaps.length) gaps.push('ambiguous closing deeds')
-    if (matches.length !== 1) continue
-    loan.transaction = { method: 'adjacent+buyer=borrower', documents: matches }
-    linked.add(matches[0].instrument)
-  }
-  for (const [instrument, deed] of deeds) if (linked.has(instrument)) loans.push(deed)
-  return { rows: loans, gaps }
-}
-
-/**
- * Lists one recording day's configured mortgage (and closing deed) documents.
- * @param {CliListInput & {tools: {page?: CliPage}}} input
- */
+// List only selectors. Never pass an index payload, parties, or a source URL through fetch input.
 export async function list({ from, to, params, tools }) {
-  const docTypes = params?.docTypes
-  const county = params?.county
-  const profile = county && profiles.get(county)
-  if (!county || !profile) throw Error('Missing or unsupported PublicSearch county')
-  const { mortgages, deeds } = profile
-  if (
-    from !== to ||
-    !/^\d{4}-\d\d-\d\d$/.test(from) ||
-    !Number.isFinite(Date.parse(from)) ||
-    new Date(from).toISOString().slice(0, 10) !== from ||
-    !docTypes?.length ||
-    new Set(docTypes).size !== docTypes.length ||
-    !docTypes.some((code) => mortgages.includes(code)) ||
-    docTypes.some((code) => !mortgages.includes(code) && !deeds.includes(code))
-  )
-    throw Error('Expected one recording day and configured document types')
-  const host = county + '.tx.publicsearch.us'
+  if (from !== to || !validDay(from) || params?.county !== 'collin' ||
+      !Array.isArray(params.docTypes) || params.docTypes.length !== 1 || params.docTypes[0] !== 'DT')
+    throw Error('Expected one recording day and Collin DT configuration')
+  const result = await search(from, tools)
+  return { ...result, rows: result.rows.map(({ selector }) => selector) }
+}
+
+async function search(from, tools) {
   const day = from.replaceAll('-', '')
   const recordedDateRange = day + ',' + day
-  const requestedTypes = [...docTypes].sort().join(',')
   const page = browser(tools)
-  /** @type {RecordRow[]} */
   const rows = []
   /** @type {number|undefined} */
   let total
@@ -240,17 +137,17 @@ export async function list({ from, to, params, tools }) {
     const offset = String(rows.length)
     const query = formBody({
       department: 'RP',
-      docTypes: docTypes.join(','),
+      docTypes: 'DT',
       recordedDateRange,
       searchType: 'advancedSearch',
       limit: '250',
       offset,
     })
     const route = '/results?' + query
-    const since = await openRoute(page, 'https://' + host, route)
+    const since = await openRoute(page, origin, route)
     let correlation = ''
     const frame = await publicFrame(page, since, (item) => {
-      if (item.url?.split('?')[0] !== 'wss://' + host + '/ws') return false
+      if (item.url?.split('?')[0] !== socket) return false
       const event = message(item)
       if (typeof event?.type !== 'string') return false
       if (item.direction === 'sent' && event.type.startsWith('@kofile/FETCH_DOCUMENTS/')) {
@@ -259,8 +156,7 @@ export async function list({ from, to, params, tools }) {
           search?.recordedDateRange === recordedDateRange &&
           String(search.offset ?? 0) === offset &&
           (!search.department || search.department === 'RP') &&
-          (!search.docTypes ||
-            String(search.docTypes).split(',').sort().join(',') === requestedTypes)
+          (!search.docTypes || String(search.docTypes) === 'DT')
         )
           correlation = event.correlationId
       }
@@ -293,19 +189,19 @@ export async function list({ from, to, params, tools }) {
       throw Error('Unexpected PublicSearch count')
     for (const id of data.byOrder) {
       const doc = data.byHash?.[id]
-      if (!doc || !docTypes.includes(doc.docTypeCode))
+      if (!doc || doc.docTypeCode !== 'DT')
         throw Error('Unexpected PublicSearch document type')
-      const row = normalize(county, from, doc, 'https://' + host + route)
-      const docId = String(row.source.docId)
-      if (instruments.has(row.instrumentNumber) || seen.has(docId)) break pages
-      instruments.add(row.instrumentNumber)
+      const row = indexEntry(doc, from, origin + route)
+      const { docId, request_identifier } = row.selector
+      if (instruments.has(request_identifier) || seen.has(docId)) break pages
+      instruments.add(request_identifier)
       seen.add(docId)
       rows.push(row)
     }
   } while (rows.length < total && total <= 10_000)
   const truncated = rows.length !== total
   return {
-    ...closings(rows, deeds, !truncated),
+    rows,
     listedCount: rows.length,
     portalTotal: total,
     truncated,
@@ -314,30 +210,27 @@ export async function list({ from, to, params, tools }) {
 
 /** @param {BrowserFrame} frame */
 function viewer(frame) {
-  if (frame.direction !== 'received') return
+  if (frame.direction !== 'received' || frame.url?.split('?')[0] !== socket) return
   const event = message(frame)
   if (event?.type === 'document') return event.payload
 }
 
-/**
- * Joins one listed document's public page images into one PDF, the capture "document". Throws on
- * any failure: "missing: ..." for an invalid row or a record with no public images, a message
- * containing "operator" for an access prompt or secured record, anything else is worth retrying.
- * @param {CliFetchInput<IndexedRow> & {tools: {page?: CliPage}}} input
- */
-export async function fetch({ input: row, tools }) {
-  if (!tools.capture) throw Error('fetch needs the CLI capture tools')
-  const { docId, detailUrl } = row.source ?? {}
-  const origin = 'https://' + row.county + '.tx.publicsearch.us'
+export async function fetch({ input, tools }) {
+  const { docId, request_identifier, recordDate } = input
   if (
-    row.state !== 'TX' ||
-    !profiles.has(row.county) ||
-    row.requestIdentifier !== row.county + '-or:' + row.instrumentNumber ||
-    row.source.vendor !== 'publicsearch' ||
-    !/^\d+$/.test(String(docId)) ||
-    detailUrl !== origin + '/doc/' + docId
-  )
-    throw Error('missing: Unexpected PublicSearch index row')
+    Object.keys(input).length !== 3 || !validDay(recordDate) ||
+    typeof docId !== 'string' || !/^[1-9]\d*$/.test(docId) ||
+    typeof request_identifier !== 'string' || !/^collin-or:\d+$/.test(request_identifier)
+  ) throw Error('missing: Expected a Collin list selector')
+
+  // A list line is untrusted. Repeat the search, requiring a unique result for both identifiers.
+  const result = await search(recordDate, tools)
+  const entry = result.rows.find(({ selector }) =>
+    selector.docId === docId && selector.request_identifier === request_identifier)
+  if (result.truncated || !entry) throw Error('missing: No unambiguous Collin index record')
+  if (entry.doc.isSecured === true) hold('secured index document')
+  const instrument = String(entry.doc.documentNumber ?? entry.doc.instrumentNumber)
+  const detailUrl = origin + '/doc/' + entry.selector.docId
   const page = browser(tools)
   const since = await openRoute(page, origin, '/doc/' + docId)
   const frame = await publicFrame(page, since, (f) => Boolean(viewer(f)))
@@ -345,10 +238,13 @@ export async function fetch({ input: row, tools }) {
   if (doc.isSecured === true) hold('secured viewer document')
   if (
     doc.isSecured !== false ||
-    String(doc.id) !== String(docId) ||
-    String(doc.docNumber) !== row.instrumentNumber ||
+    !(typeof doc.id === 'string' || Number.isSafeInteger(doc.id)) ||
+    !(typeof doc.docNumber === 'string' || Number.isSafeInteger(doc.docNumber)) ||
+    String(doc.id) !== docId ||
+    String(doc.docNumber) !== instrument ||
     !Array.isArray(doc.urls) ||
-    (row.pageCount != null && row.pageCount !== doc.pageCount)
+    !Number.isSafeInteger(doc.pageCount) ||
+    (entry.doc.pageCount != null && entry.doc.pageCount !== doc.pageCount)
   )
     throw Error('Unexpected viewer document')
   if (doc.totalPages === 0 && doc.urls.length === 0 && doc.pageCount > 0)
@@ -371,12 +267,18 @@ export async function fetch({ input: row, tools }) {
   const images = []
   for (const path of doc.urls) {
     const image = await page.fetch(origin + path)
-    if (image.status !== 200 || image.body.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')
+    if (image.status !== 200 || image.url !== origin + path ||
+        image.body.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a')
       throw Error('Page unavailable')
     images.push(image)
   }
-  await savePdf(tools.capture, pdfFromPngs(images.map((image) => image.body)), detailUrl)
-  await saveRecord(tools.capture, row)
+  const pdf = pdfFromPngs(images.map((image) => image.body), doc)
+  await savePdf(tools.capture, pdf, detailUrl)
+  // The one clerk object from the fresh WebSocket result, attributed to its search route.
+  const body = Buffer.from(JSON.stringify(entry.doc))
+  await tools.capture.save('index-record', {
+    status: 200, headers: {}, type: 'application/json', url: entry.url, body, encoded: base64(body),
+  })
 }
 
 /**
@@ -386,7 +288,7 @@ export async function fetch({ input: row, tools }) {
  * engine cannot do, so they fail. The same pages always give the same bytes.
  * @param {Uint8Array[]} pages
  */
-export function pdfFromPngs(pages) {
+function pdfFromPngs(pages, viewerDoc) {
   /** @type {(string | Uint8Array)[][]} */
   const objects = [['<< /Type /Catalog /Pages 2 0 R >>'], []]
   /** @type {string[]} */
@@ -453,7 +355,8 @@ export function pdfFromPngs(pages) {
     parts.push(bytes)
     length += bytes.length
   }
-  add('%PDF-1.4\n')
+  // Bind the assembled file to the viewer response without retaining signed image URLs.
+  add('%PDF-1.4\n%PublicSearch ' + viewerDoc.id + ' ' + viewerDoc.docNumber + ' ' + pages.length + '\n')
   const offsets = objects.map((body, i) => {
     const offset = length
     for (const part of [`${i + 1} 0 obj\n`, ...body, '\nendobj\n']) add(part)
@@ -477,29 +380,6 @@ async function savePdf(capture, body, sourceUrl) {
     url: sourceUrl,
     body,
     encoded: base64(body),
-  })
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
   })
 }
 

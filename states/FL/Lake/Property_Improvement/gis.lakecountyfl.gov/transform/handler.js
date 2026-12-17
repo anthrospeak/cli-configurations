@@ -99,6 +99,9 @@ const emptyUtility = {
 };
 
 function permitType(description, category) {
+  if (/^DEMOLITION/.test(category)) return 'Demolition';
+  if (/^RESIDENTIAL BLDG/.test(category)) return 'ResidentialConstruction';
+  if (/^NEW COMMERCIAL/.test(category)) return 'CommercialConstruction';
   if (/ROOF/.test(description)) return 'Roofing';
   if (/\b(?:POL|POOL|SPA)\b/.test(description)) return 'PoolSpaInstallation';
   if (/WINDOW|DOOR/.test(description)) return 'ExteriorOpeningsAndFinishes';
@@ -107,13 +110,108 @@ function permitType(description, category) {
   if (/SOLAR/.test(description)) return 'Solar';
   if (/FENCE/.test(description)) return 'Fencing';
   if (/DEMOL/.test(description)) return 'Demolition';
-  if (/^RESIDENTIAL BLDG/.test(category)) return 'ResidentialConstruction';
-  if (/^COMMERCIAL BLDG/.test(category)) return 'CommercialConstruction';
-  return 'GeneralBuilding';
+  return null;
 }
 
 function date(value) {
-  return Number.isFinite(value) && value > 0 ? new Date(value).toISOString().slice(0, 10) : null;
+  if (value == null) return null;
+  if (!Number.isSafeInteger(value) || value <= 0 || !Number.isFinite(new Date(value).getTime()))
+    throw Error('Invalid Lake permit date');
+  return new Date(value).toISOString().slice(0, 10);
+}
+
+// The request identifies the capture. Parcel facts must agree in both response bodies.
+function verifyRequest(input, name, id, key) {
+  const matches = input.captures.captures.filter((c) => c.name === name);
+  const request = matches[0]?.request;
+  const urls = {
+    appraiser: 'https://www.lakecopropappr.com/property-details.aspx',
+    parcel: 'https://gis.lakecountyfl.gov/lakegis/rest/services/InteractiveMap/MapServer/20/query',
+    permits:
+      'https://gis.lakecountyfl.gov/lakegis/rest/services/PropertyAppraiser/PermitMap_Working/MapServer/1/query',
+  };
+  const query = request?.multiValueQueryString;
+  const values = name === 'appraiser' ? query?.AltKey : query?.where;
+  if (
+    matches.length !== 1 ||
+    request?.method !== 'GET' ||
+    request.url !== urls[name] ||
+    !Array.isArray(values) ||
+    values.length !== 1 ||
+    values[0] !== (name === 'appraiser' ? key : "ParcelNumber='" + id + "'")
+  )
+    throw Error('Mismatched Lake source request for ' + name);
+}
+
+function readSitus($) {
+  const situs = $('td.property_field')
+    .filter((_, el) => $(el).text().trim() === 'Property Location:')
+    .next();
+  const parts = (situs.html() || '')
+    .split(/<br\s*\/?>/i)
+    .map((line) => load(line).text().trim().toUpperCase().replace(/\s+/g, ' '))
+    .filter(Boolean);
+  const city = parts[1]?.match(/^([A-Z][A-Z .'\-]*?),?\s+FL,?\s*(\d{5})(?:-(\d{4}))?$/);
+  if (situs.length !== 1 || parts.length !== 2 || !city)
+    throw Error('Expected one Florida property location with city and ZIP');
+  const tokens = parts[0].replace(/#(?=[A-Z0-9])/g, '# ').split(' ');
+  const number = tokens.shift();
+  const marker = /^(?:UNIT|APT|APARTMENT|SUITE|STE|#|BLDG|LOT|NO)\.?$/;
+  const unitAt = tokens.findIndex((t, i) => i > 0 && marker.test(t));
+  let unit = unitAt > 0 ? tokens.splice(unitAt).slice(1).join(' ') : null;
+  // Only use a bare trailing identifier when the legal description corroborates it.
+  const legal = $('td.property_field')
+    .filter((_, el) => $(el).text().trim() === 'Property Description:')
+    .next()
+    .text()
+    .toUpperCase();
+  const condo = /\b(?:CONDO|CONDOMINIUM)\b/.test(legal);
+  const units = [...legal.matchAll(/\bUNIT\s+(?:NO\.?\s+|#\s*)?([A-Z0-9-]*\d[A-Z0-9-]*)\b/g)];
+  if (condo && units.length) {
+    if (!unit && tokens.at(-1) === units[0][1]) unit = tokens.pop();
+    if (units.some((m) => m[1] !== unit)) throw Error('Condominium unit and property location disagree');
+  }
+  const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/;
+  const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null;
+  const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null;
+  const suffixes =
+    'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Pt Rd Sq St Ter Trl Way Path Run Cv Aly Bnd Xing Lndg Trce Pass Cres Rdg Gln Walk Vw Grv Holw Plz'.split(
+      ' ',
+    );
+  if (
+    !unit &&
+    tokens.length > 2 &&
+    /^\d+[A-Z]?$/.test(tokens.at(-1)) &&
+    suffixes.some((s) => s.toUpperCase() === tokens.at(-2)) &&
+    !/^(?:STATE|COUNTY|US) (?:ROAD|RD|HIGHWAY|HWY) /.test(tokens.join(' '))
+  )
+    throw Error('Ambiguous trailing Lake unit');
+  const suffix = suffixes.find((s) => tokens.length > 1 && s.toUpperCase() === tokens.at(-1));
+  if (suffix) tokens.pop();
+  const street = tokens.join(' ');
+  if (
+    !/^[1-9]\d*[A-Z]?(?:-\d+)?$/.test(number) ||
+    !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
+    !/[A-Z]/.test(street) ||
+    /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS|VACANT LAND)\b/.test(street) ||
+    (unitAt > 0 && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit))
+  )
+    throw Error('Incomplete or ambiguous Lake property street or unit');
+  return {
+    country_code: 'US',
+    state_code: 'FL',
+    county_name: 'Lake',
+    city_name: city[1],
+    postal_code: city[2],
+    plus_four_postal_code: city[3] || null,
+    street_number: number,
+    street_name: street,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    street_suffix_type: suffix || null,
+    unit_identifier: unit,
+    route_number: null,
+  };
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
@@ -126,22 +224,44 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       .trim();
   const id = field('Parcel Number:').replace(/-/g, '');
   const key = field('Alternate Key:');
-  const rows = JSON.parse(await readCapture('permits')).features.map((f) => f.attributes);
-  const expected = input.captures.request_identifier ?? input.parcel?.parcel_identifier;
+  const selector = input.captures.request_identifier;
   if (
-    !id ||
-    (expected && expected.replace(/-/g, '').toUpperCase() !== id) ||
-    rows.some((p) => p.ParcelNumber !== id || String(p.Altkey) !== key)
-  ) {
+    !/^\d{6}[A-Z0-9]{12}$/.test(id) ||
+    !/^\d+$/.test(key) ||
+    (selector != null && selector.replace(/-/g, '').toUpperCase() !== id)
+  )
+    throw Error('Invalid Lake appraiser identity');
+  verifyRequest(input, 'appraiser', id, key);
+  const address = readSitus($);
+  verifyRequest(input, 'permits', id, key);
+  const result = JSON.parse(await readCapture('permits'));
+  if (result.error || result.exceededTransferLimit || !Array.isArray(result.features))
+    throw Error('Incomplete Lake permit response');
+  const rows = result.features.map((f) => f.attributes);
+  if (rows.some((p) => p?.ParcelNumber !== id || p.Altkey !== key))
     throw Error('Lake permit and property card mismatch');
+  if (!rows.length) {
+    verifyRequest(input, 'parcel', id, key);
+    const lookup = JSON.parse(await readCapture('parcel'));
+    const parcel = lookup.features?.[0]?.attributes;
+    if (
+      lookup.error ||
+      lookup.exceededTransferLimit ||
+      !Array.isArray(lookup.features) ||
+      lookup.features.length !== 1 ||
+      parcel?.ParcelNumber !== id ||
+      parcel.AltKey !== key
+    )
+      throw Error('Lake GIS and appraiser parcel identifiers must match');
   }
   // The appraiser also uses this layer for sales reviews and inspection tasks.
   const permits = rows
     .filter(
       (p) =>
+        typeof p.BpmtNumber === 'string' &&
         /\d/.test(p.BpmtNumber) &&
         date(p.BpmttIssDate) &&
-        /^(?:RESIDENTIAL |COMMERCIAL |MISC IMPROVEMENTS|DEMOLITION|SWIMMING POOL|ROOFING)/i.test(
+        /^(?:RESIDENTIAL (?:ADDS|BLDG)|COMMERCIAL - OTHER|NEW COMMERCIAL|MISC IMPROVEMENTS|DEMOLITION)\b/i.test(
           p.BRDescription,
         ),
     )
@@ -161,9 +281,27 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       .match(/Total Living Area:\s*([\d,]+)/i)?.[1]
       .replace(/,/g, ''),
   );
-  const residence = buildings.length === 1 && summary.length === 1 && built > 0 && area > 0;
+  const residence =
+    $('.property_building').length === 1 &&
+    buildings.length === 1 &&
+    summary.length === 1 &&
+    built > 0 &&
+    area > 0 &&
+    /FINISHED LIVING AREA\s*\(FLA\)/i.test(buildings.text());
   const improvements = permits.map((row) => {
+    const printed = /\b(\d{1,6}[A-Z]?)\s+([A-Z][A-Z .'-]*?)\s+(RD|DR|ST|LN|CT|AVE|WAY|LOOP|BLVD)\s*$/i.exec(
+      row.BpmtDescpt || '',
+    );
+    const compact = (value) => value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (
+      printed &&
+      (printed[1] !== address.street_number ||
+        compact(printed[2]) !== compact((address.street_pre_directional_text || '') + address.street_name) ||
+        printed[3].toUpperCase() !== address.street_suffix_type?.toUpperCase())
+    )
+      throw Error('Printed permit street and Lake situs disagree');
     const completion = date(row.BpmtCmpDate);
+    if (completion && row.BpmtCmpDate < row.BpmttIssDate) throw Error('Permit completion precedes issue');
     return {
       improvement_type: permitType(String(row.BpmtDescpt || '').toUpperCase(), row.BRDescription),
       improvement_status: completion ? 'Completed' : 'Permitted',
@@ -173,22 +311,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       permit_issue_date: date(row.BpmttIssDate),
     };
   });
-  // An enclosure permit and the residence are separate improvements.
-  // Avoid duplicating a residence already represented by a building permit.
-  let house = improvements.findIndex(
-    (row) =>
-      row.improvement_type === 'ResidentialConstruction' &&
-      Number(row.permit_issue_date?.slice(0, 4)) === built,
-  );
-  if (
-    residence &&
-    house < 0 &&
-    !improvements.some((row) => row.improvement_type === 'ResidentialConstruction')
-  ) {
+  // A shared year does not tie a permit to a specific assessed building.
+  let house = -1;
+  if (residence && !improvements.some((row) => row.improvement_type === 'ResidentialConstruction')) {
     house = improvements.length;
     improvements.push({
       improvement_type: 'ResidentialConstruction',
-      improvement_status: 'Completed',
+      improvement_status: null,
       contractor_type: null,
       completion_date: null,
     });
@@ -212,9 +341,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       FSP: 'ScreenEnclosure',
     }[code];
     if (!type || !/^\d{4}$/.test(cells[4]) || !(Number(cells[2].replace(/,/g, '')) > 0)) continue;
+    if (permits.length && improvements.some((item) => item.improvement_type === type)) continue;
     improvements.push({
       improvement_type: type,
-      improvement_status: 'Completed',
+      improvement_status: null,
       contractor_type: null,
       completion_date: null,
     });
@@ -223,15 +353,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const appraiser = await source('appraiser');
   const permitRequest = await source('permits');
-  let parcelSource = permitRequest;
-  if (!rows.length) {
-    const lookup = JSON.parse(await readCapture('parcel'));
-    const parcel = lookup.features?.[0]?.attributes;
-    if (lookup.features?.length !== 1 || parcel?.ParcelNumber !== id || String(parcel.AltKey) !== key) {
-      throw Error('Lake GIS parcel and property card mismatch');
-    }
-    parcelSource = await source('parcel');
-  }
+  const parcelSource = rows.length ? permitRequest : await source('parcel');
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
@@ -246,51 +368,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return stem;
   }
 
-  // Use the situs address. The mailing address may be in another state.
-  const situs = $('td.property_field')
-    .filter((_, el) => $(el).text().trim() === 'Property Location:')
-    .next();
-  const parts = (situs.html() || '')
-    .split(/<br\s*\/?>/i)
-    .map((line) => load(line).text().trim().toUpperCase());
-  const city = parts[1]?.match(/^([A-Z '\-]+?)\s+FL,?\s*(\d{5})?(?:-(\d{4}))?/);
-  const tokens = (parts[0] || '').split(/\s+/);
-  const number = /^\d+[A-Z]?(?:-\d+)?$/.test(tokens[0]) ? tokens.shift() : null;
-  const unitAt = tokens.findIndex((t) => ['UNIT', 'APT', 'STE', '#'].includes(t));
-  const unit = unitAt > 0 ? tokens.splice(unitAt).slice(1).join(' ') : null;
-  const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/;
-  const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null;
-  const post = tokens.length > 1 && dir.test(tokens.at(-1)) ? tokens.pop() : null;
-  const suffixes =
-    'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Pt Rd Sq St Ter Trl Way Path Run Cv Aly Bnd Xing Lndg Trce Pass Cres Rdg Gln Walk Vw Grv Holw Plz'.split(
-      ' ',
-    );
-  const suffix = suffixes.find((s) => tokens.length > 1 && s.toUpperCase() === tokens.at(-1));
-  if (suffix) tokens.pop();
-  const name = tokens.some((t) => dir.test(t)) ? null : tokens.join(' ').trim();
-  await writeJson('normalized_address', {
-    country_code: 'US',
-    state_code: 'FL',
-    county_name: 'Lake',
-    city_name: city?.[1] || null,
-    postal_code: city?.[2] || null,
-    plus_four_postal_code: city?.[3] || null,
-    street_number: number,
-    street_name: name && name !== '--' ? name : null,
-    street_pre_directional_text: pre,
-    street_post_directional_text: post,
-    street_suffix_type: suffix || null,
-    unit_identifier: unit || null,
-    route_number: null,
-  });
+  await writeJson('normalized_address', address);
   await link('normalized_address_has_source_http_request', 'normalized_address', appraiser);
   await writeJson('parcel', { parcel_identifier: id });
   await link('parcel_has_source_http_request', 'parcel', parcelSource);
   await writeJson('property', {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    // The query returns a parcel. A separately described condominium unit is more specific.
+    property_type:
+      address.unit_identifier && /\b(?:CONDO|CONDOMINIUM)\b/i.test(field('Property Description:'))
+        ? 'Unit'
+        : 'LandParcel',
     ...(residence ? { property_structure_built_year: built, build_status: 'Improved' } : {}),
-    property_legal_description_text: field('Property Description:') || null,
+    property_legal_description_text: /^(?:--|N\/A|UNKNOWN)?$/i.test(field('Property Description:'))
+      ? null
+      : field('Property Description:'),
   });
   await link('property_has_source_http_request', 'property', appraiser);
   for (const [index, improvement] of improvements.entries()) {
@@ -303,7 +395,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       index < permits.length ? permitRequest : appraiser,
     );
     if (residence && index === house) {
-      if (index < permits.length) await link('property_improvement_has_source_http_request', name, appraiser);
       const buildingNumber = Number(
         buildings
           .children('div')
@@ -312,18 +403,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           .trim()
           .match(/^Building\s+(\d+)$/i)?.[1],
       );
-      await writeJson('layout', {
-        ...emptyLayout,
-        space_type: 'Building',
-        space_type_index: '1',
-        building_number: buildingNumber || null,
-        built_year: built,
-        livable_area_sq_ft: area,
-        is_finished: true,
-        is_exterior: false,
-      });
-      await link('property_improvement_has_layout', name, 'layout');
-      await link('layout_has_source_http_request', 'layout', appraiser);
       if (/Central A\/C:\s*Yes\b/i.test(summary.text())) {
         await writeJson('utility', { ...emptyUtility, cooling_system_type: 'CentralAir' });
         await link('property_improvement_has_utility', name, 'utility');
@@ -340,14 +419,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         )
         .filter((row) => row.length === 4);
       const levels = sections.map((r) => Number(r[2])).filter((n) => n > 0);
+      // FLA describes the finished interior living space, not all rooms in the building.
+      const finished = sections.filter((r) => /FINISHED LIVING AREA\s*\(FLA\)$/i.test(r[0]));
+      const size = (r) => Number(r[3].replace(/,/g, ''));
+      if (
+        finished.length &&
+        finished.every((r) => Number.isInteger(size(r)) && size(r) > 0) &&
+        finished.reduce((sum, r) => sum + size(r), 0) === area
+      ) {
+        await writeJson('layout', {
+          ...emptyLayout,
+          space_type: 'Living Area',
+          space_type_index: '1',
+          building_number: buildingNumber || null,
+          size_square_feet: area,
+          is_finished: true,
+          is_exterior: false,
+        });
+        await link('property_improvement_has_layout', name, 'layout');
+        await link('layout_has_source_http_request', 'layout', appraiser);
+      }
       if (levels.length) {
-        const base = sections
-          .filter((r) => /\(FLA\)$/.test(r[0]) && Number(r[2]) === 1)
-          .reduce((sum, r) => sum + Number(r[3].replace(/,/g, '')), 0);
         await writeJson('structure', {
           ...emptyStructure,
           number_of_stories: Math.max(...levels),
-          ...(base === area ? { finished_base_area: base } : {}),
         });
         await link('property_improvement_has_structure', name, 'structure');
         await link('structure_has_source_http_request', 'structure', appraiser);

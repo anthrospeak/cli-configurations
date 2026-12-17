@@ -1,8 +1,17 @@
 function address(street, city, zip) {
-  const parts = String(street || '').trim().toUpperCase().replace(/\./g, '').split(/\s+/);
+  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '').split(/\s+/);
+  const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
+    AVENUE: 'AVE', BOULEVARD: 'BLVD', DRIVE: 'DR', ROAD: 'RD', COURT: 'CT', PLACE: 'PL',
+    LANE: 'LN', CIRCLE: 'CIR', TERRACE: 'TER', HIGHWAY: 'HWY', PARKWAY: 'PKWY', TRAIL: 'TRL' };
   const number = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/.test(parts[0]) ? parts.shift() : null;
-  const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE)$|#)/.test(s));
-  const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APT|STE|#)\s*/, '') : null;
+  const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE|SUITE|APARTMENT)$|#)/.test(s));
+  const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APARTMENT|APT|STE|SUITE|#)\s*/, '') : null;
+  if (unitAt >= 0 && !unit) throw Error('Incomplete address unit');
+  if (parts.length > 1) {
+    parts[0] = abbreviations[parts[0]] || parts[0];
+    const last = parts.length - 1;
+    parts[last] = abbreviations[parts[last]] || parts[last];
+  }
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
   const pre = direction.test(parts[0]) ? parts.shift() : null;
   const post = direction.test(parts[parts.length - 1]) ? parts.pop() : null;
@@ -20,27 +29,51 @@ function address(street, city, zip) {
   };
 }
 
+function assessor(input, parcel) {
+  const requests = input.captures.captures.filter(c => c.name === 'detail');
+  const request = requests[0]?.request;
+  const ain = parcel?.AIN;
+  const query = request?.multiValueQueryString?.ain;
+  if (requests.length !== 1 || request?.method !== 'GET' ||
+      request.url !== 'https://portal.assessor.lacounty.gov/api/parceldetail' ||
+      typeof ain !== 'string' || !/^\d{10}$/.test(ain) || !Array.isArray(query) ||
+      query.length !== 1 || query[0] !== ain ||
+      (input.parcel && input.parcel.parcel_identifier.replace(/-/g, '') !== ain))
+    throw Error('Assessor parcel identity mismatch');
+  const situs = address(parcel.SitusStreet, parcel.SitusCity, parcel.SitusZipCode);
+  if (!situs.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
+      !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
+      !situs.city_name || !/\sCA$/i.test(parcel.SitusCity.trim()) ||
+      (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
+    throw Error('Incomplete assessor situs');
+  return situs;
+}
+
 function positiveInteger(value) {
+  if (!/^\d+$/.test(value)) return null;
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 function assessorProperty(parcel) {
   const legal = parcel.LegalDescription?.trim() || null;
+  // The assessor identifies a parcel directly. Only classify a building
+  // when the data includes measured building area.
+  const building = positiveInteger(parcel.SqftMain);
+  if (!building && !positiveInteger(parcel.SqftLot) && !/vacant land/i.test(parcel.UseType))
+    throw Error('Missing building and land evidence');
   const property = {
     parcel_identifier: parcel.AIN,
     property_legal_description_text: legal,
-    property_type: positiveInteger(parcel.SqftMain) ? 'Building' : 'LandParcel',
+    property_type: building ? 'Building' : 'LandParcel',
     property_structure_built_year: positiveInteger(parcel.YearBuilt),
     number_of_units: positiveInteger(parcel.NumOfUnits),
     zoning: parcel.ZoningPDB?.trim() || null,
   };
-  if (/family residence|apartment|residential/i.test(parcel.UseType))
+  if (parcel.UseCode1stDigit === 'Residential' || /family residence|apartment/i.test(parcel.UseType))
     property.property_usage_type = 'Residential';
   if (property.property_structure_built_year && property.property_type === 'Building')
     property.build_status = 'Improved';
-  if (parcel.ParcelType === 'Regular Fee Parcel') property.ownership_estate_type = 'FeeSimple';
-  if (parcel.UseCode2ndDigit === 'Double, Duplex, or Two Units') property.structure_form = 'Duplex';
   const tract = /^(TRACT\s+(?:NO\.?|#)\s*\d+)\b/i.exec(legal) ||
     /^([A-Z][A-Z .'-]+?)\s+LOT\s+\w+\s+BLK\b/i.exec(legal);
   if (tract) property.subdivision = tract[1];
@@ -64,7 +97,7 @@ function category(row) {
 }
 
 function action(row) {
-  if (/new/i.test(row.permit_type)) return 'New';
+  if (/\bnew\b/i.test(row.permit_type)) return 'New';
   if (/addition/i.test(row.permit_type)) return 'Addition';
   if (/demolition/i.test(row.permit_type)) return 'Remove';
   if (/re-?plaster|repair/i.test(row.work_desc)) return 'Repair';
@@ -73,64 +106,96 @@ function action(row) {
   return null;
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const capture = input.captures.captures.find(c => c.name === 'permits');
-  const ain = capture.request.multiValueQueryString.apn[0];
-  const rows = JSON.parse(await readCapture('permits'));
-  if (!/^\d{10}$/.test(ain) || rows.some(row => row.apn !== ain) ||
-      (input.parcel && input.parcel.parcel_identifier.replace(/-/g, '') !== ain))
-    throw Error('LADBS parcel identity mismatch');
+function day(value) {
+  const iso = /^(\d{4}-\d\d-\d\d)(?:T\d\d:\d\d:\d\d(?:\.\d+)?Z?)?$/.exec(value)?.[1];
+  if (!iso || !Number.isFinite(Date.parse(value)) || !new Date(iso).toISOString().startsWith(iso))
+    throw Error('Invalid LADBS date');
+  return iso;
+}
 
-  const permits = rows.filter(r => r.permit_nbr && r.issue_date && r.primary_address);
-  permits.sort((a, b) => b.issue_date.localeCompare(a.issue_date) || b.permit_nbr.localeCompare(a.permit_nbr));
+function sameStreet(raw, normalized, directions) {
+  // A range ending in a half-number includes the first whole endpoint,
+  // not the whole number at the other end.
+  const source = address(raw.replace(/^(\d+)-\d+ 1\/2\s+/, '$1 '));
+  // Missing assessor direction must not hide conflicting permit directions.
+  for (const key of ['street_pre_directional_text', 'street_post_directional_text']) {
+    if (!source[key]) continue;
+    if (directions[key] && source[key] !== directions[key]) return false;
+    directions[key] = source[key];
+  }
+  return source.street_number?.split('-').includes(normalized.street_number) &&
+    source.street_name === normalized.street_name && source.street_suffix_type === normalized.street_suffix_type &&
+    source.unit_identifier === normalized.unit_identifier;
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const parcel = JSON.parse(await readCapture('detail')).Parcel;
+  const normalized = assessor(input, parcel);
+  const ain = parcel.AIN;
+  if (input.captures.request_identifier && input.captures.request_identifier !== ain)
+    throw Error('LADBS selector disagrees with assessor');
+  const detail = input.captures.captures.find(c => c.name === 'detail').request;
+  const captures = input.captures.captures.filter(c => /^permits(?:-|$)/.test(c.name));
+  const directions = { ...normalized };
+  const records = new Map();
+  const sources = new Map();
+  for (const capture of captures) {
+    const req = capture.request;
+    const dataset = /^https:\/\/data\.lacity\.org\/resource\/(pi9x-tg5x|dyxf-7hc4|e67z-kt2n)\.json$/.exec(req.url)?.[1];
+    const query = req.multiValueQueryString?.apn;
+    if (req.method !== 'GET' || !dataset || sources.has(capture.name) ||
+        (capture.name !== 'permits' && capture.name !== 'permits-' + dataset) ||
+        !Array.isArray(query) || query.length !== 1 || query[0] !== ain)
+      throw Error('Invalid LADBS request');
+    const name = 'source_http_request_permits_' + (sources.size + 1);
+    sources.set(capture.name, name);
+    const rows = JSON.parse(await readCapture(capture.name));
+    if (!Array.isArray(rows) || rows.length > 10000) throw Error('Invalid LADBS response');
+    for (const row of rows) {
+      if (row.apn !== ain) throw Error('LADBS parcel mismatch');
+      if (!row.primary_address || !sameStreet(row.primary_address, normalized, directions))
+        throw Error('Missing or conflicting LADBS street or unit');
+      if (!/^\d{5}-\d{5}-\d{5}$/.test(row.permit_nbr)) throw Error('Invalid LADBS permit number');
+      const issued = day(row.issue_date);
+      if ((row.submitted_date && day(row.submitted_date) > issued) ||
+          (row.status_desc === 'Permit Finaled' && row.status_date && day(row.status_date) < issued))
+        throw Error('Inconsistent LADBS dates');
+      const prior = records.get(row.permit_nbr);
+      if (prior && JSON.stringify(prior.row) !== JSON.stringify(row)) throw Error('Conflicting permit rows');
+      records.set(row.permit_nbr, { row, source: name });
+    }
+  }
+  const permits = [...records.values()].sort(({ row: a }, { row: b }) =>
+    b.issue_date.localeCompare(a.issue_date) || b.permit_nbr.localeCompare(a.permit_nbr));
   if (!permits.length) throw Error('No issued permits with an address');
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
+  const property = assessorProperty(parcel);
   if (!input.parcel) await writeJson('parcel', { parcel_identifier: ain });
-  // The source may have a historical ZIP, a street range or a missing directional.
-  // Use the assessor situs only after verifying both records identify this AIN.
-  const detail = input.captures.captures.find(c => c.name === 'detail')?.request;
-  const parcel = JSON.parse(await readCapture('detail')).Parcel;
-  if (detail?.multiValueQueryString?.ain?.[0] !== ain || parcel?.AIN !== ain)
-    throw Error('Assessor address does not match the source APN');
-  const normalized = address(parcel.SitusStreet, parcel.SitusCity, parcel.SitusZipCode);
-  if (!normalized.street_number || !normalized.street_name) throw Error('Incomplete assessor situs');
   await writeJson('normalized_address', normalized);
   await writeJson('source_http_request_detail', detail);
   if (input.capture_documents?.detail)
     await link('source_http_request_has_source_document', 'source_http_request_detail', input.capture_documents.detail);
-  await writeJson('property', assessorProperty(parcel));
+  await writeJson('property', property);
   await link('property_has_source_http_request', 'property', 'source_http_request_detail');
   await link('parcel_has_source_http_request', 'parcel', 'source_http_request_detail');
-  await writeJson('source_http_request', capture.request);
-  if (input.capture_documents?.permits)
-    await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.permits);
+  for (const capture of captures) {
+    const source = sources.get(capture.name);
+    await writeJson(source, capture.request);
+    if (input.capture_documents?.[capture.name])
+      await link('source_http_request_has_source_document', source, input.capture_documents[capture.name]);
+  }
   await link('normalized_address_has_source_http_request', 'normalized_address', 'source_http_request_detail');
 
-  const seen = new Set();
-  for (const row of permits) {
-    // LADBS can give a range such as "520-520 1/2". Only accept a
-    // range when the assessor number is an endpoint on the same street.
-    const source = address(row.primary_address.replace(/^(\d+-\d+) 1\/2\s+/, '$1 '));
-    if (!source.street_number?.split('-').includes(normalized.street_number) ||
-        source.street_name !== normalized.street_name ||
-        source.street_suffix_type !== normalized.street_suffix_type ||
-        source.unit_identifier !== normalized.unit_identifier ||
-        ['street_pre_directional_text', 'street_post_directional_text'].some(
-          key => source[key] && normalized[key] && source[key] !== normalized[key]))
-      throw Error('Source street and assessor situs disagree');
-
-    if (seen.has(row.permit_nbr)) continue;
-    seen.add(row.permit_nbr);
-    const primary = seen.size === 1;
-    const name = primary ? 'property_improvement' : 'property_improvement_' + seen.size;
+  for (const [i, { row, source }] of permits.entries()) {
+    const primary = i === 0;
+    const name = primary ? 'property_improvement' : 'property_improvement_' + (i + 1);
     const finaled = row.status_desc === 'Permit Finaled';
-    const completed = finaled || /^CofO (Issued|Corrected)$/.test(row.status_desc);
-    const status = completed ? 'Completed' : /cancel|revok/i.test(row.status_desc) ? 'Cancelled' :
+    const status = finaled ? 'Completed' : /cancel|revok/i.test(row.status_desc) ? 'Cancelled' :
       row.status_desc === 'Issued' ? 'Permitted' : null;
     const permit = {
-      permit_number: row.permit_nbr, permit_required: true, permit_issue_date: row.issue_date.slice(0, 10),
+      permit_number: row.permit_nbr, permit_issue_date: row.issue_date.slice(0, 10),
       application_received_date: row.submitted_date?.slice(0, 10) || null,
       improvement_type: category(row), improvement_action: action(row), improvement_status: status,
       permit_close_date: finaled ? row.status_date?.slice(0, 10) || null : null,
@@ -138,7 +203,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     };
     await writeJson(name, permit);
     await link('property_has_property_improvement', 'property', name);
-    await link('property_improvement_has_source_http_request', name, 'source_http_request');
+    await link('property_improvement_has_source_http_request', name, source);
     if (primary) {
       await link('parcel_has_property_improvement', 'parcel', name);
       await link('property_improvement_has_address', name, 'normalized_address');
@@ -195,10 +260,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       };
       if (stories) structure.number_of_stories = Number(stories);
       if (composition) structure.roof_material_type = 'Composition';
-      const building = 'structure_' + seen.size;
+      const building = 'structure_' + (i + 1);
       await writeJson(building, structure);
       await link('property_improvement_has_structure', name, building);
-      await link('structure_has_source_http_request', building, 'source_http_request');
+      await link('structure_has_source_http_request', building, source);
     }
   }
 }

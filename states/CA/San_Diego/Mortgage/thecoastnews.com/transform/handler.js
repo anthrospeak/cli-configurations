@@ -62,11 +62,10 @@ function trustors(text) {
   return results
 }
 
-// Match a single published notice, never an instrument or address elsewhere
-// in the same issue. Reject assignments, loan modifications, multiple APNs
-// and ambiguous recordings rather than choosing the closest number.
-function recordedTrust(html, row, id) {
-  const matches = []
+// One paragraph must identify one deed, one parcel and one collateral site.
+// A repeated auction venue or an assignment elsewhere in the issue is insufficient.
+function notices(html) {
+  const rows = []
   for (const section of html.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)) {
     const text = section[1]
       .replace(/<[^>]+>/g, '')
@@ -75,114 +74,219 @@ function recordedTrust(html, row, id) {
       .replace(/\s+/g, ' ')
       .trim()
     if (
-      !text.includes(id) ||
-      !/NOTICE OF TRUSTEE['’]S SALE/i.test(text) ||
-      !/YOU ARE IN DEFAULT UNDER A DEED OF TRUST,? DATED \d{1,2}\/\d{1,2}\/\d{4}/i.test(text)
+      text.match(/NOTICE OF TRUSTEE['’]S SALE/gi)?.length !== 1 ||
+      /loan modification|assignment of deed of trust/i.test(text)
     )
       continue
-    const parcels = new Set(
-      (text.match(/\b\d{3}-\d{3}-\d{2}-\d{2}\b/g) || []).map((a) => a.replace(/-/g, '')),
-    )
-    if (
-      parcels.size !== 1 ||
-      !parcels.has(row.apn) ||
-      !/(?:A\.?P\.?N\.?|Assessor['’]s Parcel No\.?)\s*:\s*\d{3}-\d{3}-\d{2}-\d{2}/i.test(text)
-    )
-      continue
-    const ids = text.match(/\b\d{4}-\d{7}\b/g)
-    if (ids?.length !== 1 || ids[0] !== id) continue
-    const record =
-      /\bRecorded:? (\d{1,2})\/(\d{1,2})\/(\d{4}),? as Instrument No\.? (\d{4}-\d{7})(?: in book , page)? of Official Records in the office of the (?:County )?Recorder of San Diego County\b/i.exec(
-        text,
-      )
-    if (!record || record[4] !== id || record[3] !== id.slice(0, 4)) continue
-    if (
-      !/Deed of Trust $/i.test(text.slice(0, record.index)) &&
-      !/Trustor(?:\(s\))?\s*:.{1,260} $/i.test(text.slice(0, record.index))
-    )
-      continue
-    const date = [record[3], record[1].padStart(2, '0'), record[2].padStart(2, '0')].join('-')
-    if (new Date(date).toISOString().slice(0, 10) !== date) throw Error('Invalid recording date')
-    // Only unambiguous, single-site addresses with a city and ZIP are supported.
-    const site =
-      /(?:purported to be|purported property address is|other common designation of real property): (\d+ [A-Z0-9 .,'-]{3,110}?, (?:CA|CALIFORNIA) \d{5})\b/i.exec(
+    const trust =
+      /YOU ARE IN DEFAULT UNDER A DEED OF TRUST,? DATED (\d{1,2}\/\d{1,2}\/\d{4})/i.exec(text)
+    const parcels = new Set(text.match(/\b\d{3}-\d{3}-\d{2}-\d{2}\b/g) || [])
+    const apn =
+      /(?:A\.?P\.?N\.?|Assessor['’]s Parcel No\.?)\s*#?\s*:?\s*(\d{3}-\d{3}-\d{2}-\d{2})\b/i.exec(
         text,
       )?.[1]
     if (
-      !site ||
-      !row.situs_address ||
-      !row.situs_street ||
-      !row.situs_suffix ||
-      !row.situs_community ||
-      row.situs_suite?.trim() ||
-      row.situs_fraction?.trim()
+      !trust ||
+      parcels.size !== 1 ||
+      !parcels.has(apn) ||
+      text.match(/\b\d{4}-\d{7}\b/g)?.length !== 1
     )
       continue
-    const normalize = (s) =>
-      s
-        .toUpperCase()
-        .replace(/[,\.]/g, '')
-        .replace(/\bDRIVE\b/g, 'DR')
-        .replace(/\bSTREET\b/g, 'ST')
-        .replace(/\bCOURT\b/g, 'CT')
-        .replace(/\bAREA (?=CA \d{5}$)/, '')
-    const expected = [
-      row.situs_address,
-      row.situs_pre_dir,
-      row.situs_street,
-      row.situs_suffix,
-      row.situs_post_dir,
-      row.situs_community,
-      'CA',
-      row.situs_zip?.slice(0, 5),
-    ]
-      .filter(Boolean)
-      .join(' ')
-    if (normalize(site) === normalize(expected)) matches.push({ date, site, text })
+    const record =
+      /\bRecorded:?(?: on)? (\d{1,2}\/\d{1,2}\/\d{4}),? as Instrument No\.? (\d{4}-\d{7})(?: in book , page| \(or Book, Page\))? of (?:the )?Official Records (?:in the office of the (?:County )?Recorder )?of San Diego County\b/i.exec(
+        text,
+      )
+    if (
+      !record ||
+      !/(?:Deed of Trust|Trustor(?:\(s\))?\s*:[^;]{1,260}) $/i.test(text.slice(0, record.index))
+    )
+      continue
+    const sites = Array.from(
+      text.matchAll(
+        /(?:purported to be|purported property address is|other common designation of real property): (\d+ [A-Z0-9 #.,'-]{3,110}?, (?:CA|CALIFORNIA) \d{5}(?:-\d{4})?)\b/gi,
+      ),
+    )
+    if (sites.length !== 1) continue
+    const iso = (value) => {
+      const [m, d, y] = value.split('/')
+      const s = y + '-' + m.padStart(2, '0') + '-' + d.padStart(2, '0')
+      return Number.isFinite(Date.parse(s)) && new Date(s).toISOString().slice(0, 10) === s
+        ? s
+        : null
+    }
+    const date = iso(record[1]),
+      signed = iso(trust[1]),
+      id = record[2]
+    if (
+      !date ||
+      !signed ||
+      signed > date ||
+      date.slice(0, 4) !== id.slice(0, 4) ||
+      Date.parse(date) > Date.now()
+    )
+      continue
+    rows.push({ id, apn: apn.replace(/-/g, ''), date, site: sites[0][1], text })
   }
-  if (matches.length !== 1)
-    throw Error('Expected one recorded trust deed with matching APN and situs')
-  return matches[0]
+  return rows
+}
+
+// Compare the complete site, retaining all directional and unit tokens.
+function sameSite(site, row) {
+  const normalize = (s) =>
+    s
+      .toUpperCase()
+      .replace(/[,.]/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/\bCALIFORNIA (?=\d{5}(?:-\d{4})?$)/, 'CA ')
+      .replace(/\bAREA (?=CA \d{5}(?:-\d{4})?$)/, '')
+      .replace(/\b(?:UNIT|SUITE|APT)\b\s*|#\s*/g, '#')
+
+      .replace(
+        /\b(DRIVE|STREET|COURT|PLACE|AVENUE|ROAD|LANE|BOULEVARD|CIRCLE|PARKWAY|TERRACE|TRAIL|HIGHWAY)\b/g,
+        (s) =>
+          ({
+            DRIVE: 'DR',
+            STREET: 'ST',
+            COURT: 'CT',
+            PLACE: 'PL',
+            AVENUE: 'AVE',
+            ROAD: 'RD',
+            LANE: 'LN',
+            BOULEVARD: 'BLVD',
+            CIRCLE: 'CIR',
+            PARKWAY: 'PKWY',
+            TERRACE: 'TER',
+            TRAIL: 'TRL',
+            HIGHWAY: 'HWY',
+          })[s],
+      )
+  const expected = [
+    row.situs_address,
+    row.situs_pre_dir,
+    row.situs_street,
+    row.situs_suffix,
+    row.situs_post_dir,
+    row.situs_suite?.trim() ? '#' + row.situs_suite.trim() : null,
+    row.situs_community,
+    'CA',
+    /\d{5}-\d{4}$/.test(site) ? row.situs_zip?.trim() : row.situs_zip?.slice(0, 5),
+  ]
+    .filter(Boolean)
+    .join(' ')
+  return normalize(site) === normalize(expected)
 }
 
 function address(row) {
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(row.situs_zip?.trim())
-  const direction = (value) => (/^(N|NE|E|SE|S|SW|W|NW)$/.test(value) ? value : null)
-  const street = row.situs_street?.trim()
-  const city = row.situs_community?.trim() || ''
-  const suffix = row.situs_suffix?.trim()
-  const known =
-    /^(AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PKWY|PL|RD|SQ|ST|TER|TRL|WAY|PLZ|PT|VW|WALK|PATH|ROW|CV|RUN|VIS|GLN)$/
+  const clean = (v) => v?.trim() || ''
+  const street = clean(row.situs_street),
+    city = clean(row.situs_community),
+    unit = clean(row.situs_suite)
+  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(clean(row.situs_zip))
+  const dir = (v) => {
+    if (!clean(v)) return null
+    if (!/^(N|NE|E|SE|S|SW|W|NW)$/.test(clean(v))) throw Error('Unsupported situs direction')
+    return clean(v)
+  }
+  const suffix = clean(row.situs_suffix)
+  const placeholder =
+    /^(?:UNKNOWN|NONE|NULL|N\/?A|VACANT|NO (?:SITUS|ADDRESS)|UNASSIGNED|UNNAMED|TBD|0+)$/i
+  if (
+    !Number.isInteger(row.situs_address) ||
+    row.situs_address <= 0 ||
+    !street ||
+    !/[A-Z]/i.test(street) ||
+    placeholder.test(street) ||
+    /\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ||
+    !/^[A-Z][A-Z '-]*$/.test(city) ||
+    placeholder.test(city) ||
+    !zip ||
+    !/^9[12]/.test(zip[1]) ||
+    clean(row.situs_fraction) ||
+    clean(row.situs_building) ||
+    clean(row.nucleus_situs_thru_fractn) ||
+    (row.nucleus_situs_from_nbr && row.nucleus_situs_from_nbr !== row.situs_address) ||
+    (row.nucleus_situs_thru_nbr && row.nucleus_situs_thru_nbr !== row.situs_address) ||
+    (unit && placeholder.test(unit))
+  )
+    throw Error('Missing or ambiguous parcel situs')
   return {
     state_code: 'CA',
     county_name: 'San Diego',
     country_code: 'US',
-    city_name: /^[A-Z '\-]+$/.test(city) ? city : null,
-    street_number: row.situs_address > 0 ? String(row.situs_address) : null,
-    street_name: street && !/\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ? street : null,
-    street_pre_directional_text: direction(row.situs_pre_dir),
-    street_post_directional_text: direction(row.situs_post_dir),
-    street_suffix_type: known.test(suffix) ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: row.situs_suite?.trim() || null,
+    city_name: city,
+    street_number: String(row.situs_address),
+    street_name: street,
+    street_pre_directional_text: dir(row.situs_pre_dir),
+    street_post_directional_text: dir(row.situs_post_dir),
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    unit_identifier: unit || null,
     route_number: null,
-    postal_code: zip?.[1] || null,
-    plus_four_postal_code: zip?.[2] || null,
+    postal_code: zip[1],
+    plus_four_postal_code: zip[2] || null,
   }
+}
+
+function requestFor(input, name) {
+  const hits = input.captures.captures.filter((c) => c.name === name)
+  if (hits.length !== 1 || hits[0].request.method !== 'GET' || !input.capture_documents[name])
+    throw Error('Missing or ambiguous source ' + name)
+  return hits[0].request
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const data = JSON.parse(await readCapture('parcel'))
   const row = data.features?.[0]?.attributes
-  const request = (name) => input.captures.captures.find((c) => c.name === name).request
-  const where = request('parcel').multiValueQueryString.where[0]
+  const request = (name) => requestFor(input, name)
+  const query = request('parcel')
+  if (
+    query.url !==
+      'https://geo.sandag.org/server/rest/services/Hosted/Parcels/FeatureServer/0/query' ||
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    typeof row?.apn !== 'string' ||
+    row.apn_8 !== row.apn.slice(0, 8)
+  )
+    throw Error('Invalid parcel source')
+  const where = query.multiValueQueryString.where.join()
   if (
     !/^\d{10}$/.test(row?.apn) ||
     data.features.length !== 1 ||
-    data.exceededTransferLimit ||
     where !== `apn='${row.apn}'` ||
     (input.parcel && input.parcel.parcel_identifier !== row.apn)
   )
     throw Error('Ambiguous or mismatched APN')
+
+  const siteAddress = address(row)
+  const notice = input.captures.captures.filter((c) => /^notice-\d{4}-\d{7}$/.test(c.name))
+  if (notice.length !== 1) throw Error('Expected one notice issue')
+  const name = notice[0].name
+  const posts = JSON.parse(await readCapture(name))
+  const publication = request(name)
+  const issue = publication.multiValueQueryString.slug.join()
+  if (
+    publication.url !== 'https://thecoastnews.com/wp-json/wp/v2/posts' ||
+    !/^legal-notices-[a-z]+-\d{1,2}-\d{4}$/.test(issue) ||
+    posts.length !== 1 ||
+    posts[0].link !== 'https://thecoastnews.com/' + issue + '/'
+  )
+    throw Error('Publication mismatch')
+  const records = notices(posts[0].content.rendered).filter((r) => 'notice-' + r.id === name)
+  if (
+    records.length !== 1 ||
+    records[0].apn !== row.apn ||
+    !sameSite(records[0].site, row) ||
+    !/^\d{4}-\d{2}-\d{2}T/.test(posts[0].date) ||
+    !Number.isFinite(Date.parse(posts[0].date.slice(0, 10))) ||
+    new Date(posts[0].date.slice(0, 10)).toISOString().slice(0, 10) !==
+      posts[0].date.slice(0, 10) ||
+    records[0].date > posts[0].date.slice(0, 10)
+  )
+    throw Error('Deed, recording date, APN or site mismatch')
+  const { id, date, site, text } = records[0]
+  if (/\b(?:assignment|modification)\b.{0,75}\brecorded\b/i.test(text))
+    throw Error('Ambiguous instrument reference')
 
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
@@ -193,17 +297,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return stem
   }
   const parcelSource = await source('parcel')
-  await writeJson('normalized_address', address(row))
+  await writeJson('normalized_address', siteAddress)
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
 
-  const notice = input.captures.captures.find((c) => /^notice-\d{4}-\d{7}$/.test(c.name))
-  if (!notice) throw Error('Missing notice')
-  const id = notice.name.slice('notice-'.length)
-  const posts = JSON.parse(await readCapture(notice.name))
-  const issue = request(notice.name).multiValueQueryString.slug[0]
-  if (posts.length !== 1 || posts[0].link !== 'https://thecoastnews.com/' + issue + '/')
-    throw Error('Publication mismatch')
-  const { date, site, text } = recordedTrust(posts[0].content.rendered, row, id)
   // Unpaid debt in a public notice is not the original principal. The
   // trust deed date does not establish the promissory note date either.
   await writeJson('loan', {
@@ -232,7 +328,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await writeJson('parcel', { parcel_identifier: row.apn })
   await writeJson('deed', { deed_type: 'Deed of Trust', instrument_number: id })
-  const noticeSource = await source(notice.name)
+  const noticeSource = await source(name)
   await link('loan_has_deed', 'loan', 'deed')
   await link('loan_has_address', 'loan', 'normalized_address')
   await link('parcel_has_loan', 'parcel', 'loan')
