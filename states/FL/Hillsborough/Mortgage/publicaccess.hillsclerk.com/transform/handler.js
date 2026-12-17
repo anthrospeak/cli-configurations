@@ -184,7 +184,7 @@ const VESTING = [
   String.raw`JOINT TENANTS\b.*`,
   String.raw`(AS )?TENANTS BY (THE|ENTIRET)\b.*`,
   String.raw`\bALSO KNOWN AS\b.*?(?=\bAND\b|$)`,
-  String.raw`\bA ?K ?A\b.*?(?=\bAND\b|$)`,
+  String.raw`\bA\s?K\s?A\b.*?(?=\bAND\b|$)`,
   String.raw`\bAS TRUSTEES? OF\b.*`,
   String.raw`\b(BOTH|ALL) (UN)?MARRIED\b`,
   String.raw`\bAN? (UN)?MARRIED (MAN|WOMAN|PERSON|COUPLE)\b`,
@@ -608,11 +608,12 @@ export function extract(input) {
 
 // The riders list ('"Riders" means ... [X] Adjustable Rate Rider [ ] Condominium Rider ...').
 // A rider is ticked when a tick mark directly precedes its name and not ticked when an empty
-// box does. OCR reads an empty box as "[ ]", "]", "I", "L", "J", "_", "•" and the like, and
+// box does. OCR reads an empty box as "[ ]", "]", "L", "J", "_", "•" and the like, and
 // a ticked one as "X", "×", "[X]" or, LiveText above all, "*". A rider printed with no box at
 // all is unknown: the lost box may have been the ticked one.
 const CHECKED = /^[[(|]?[xX×☒☑✓✔Ⓧ*][\])|IlJ1]?$/
-const EMPTY = /^(?:\[\s*[\]J|]?|\[\]|\(\s*\)|[\]|IlJLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
+// A ticked box can read as "I" or "()" too, so those two say nothing.
+const EMPTY = /^(?:\[\s*[\]J|]?|\[\]|[\]|JLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
 
 function riderMark(window, name) {
   const words = name
@@ -733,6 +734,24 @@ export function instrumentFacts(input) {
     if (known) property_address = tidyPhrase(known[1], 200)
   }
   if (!property_address) {
+    // Words that make an address the property's: "commonly known as: 1 Main St, Tampa, FL 33601
+    // (hereinafter, the "Property Address")", "whose address is ... (this address is the Property
+    // Address", and a cover page's one "Premises: ..." line.
+    const zip = String.raw`(\d[^()]{5,180}?\b\d{5}(?:-\d{4})?)`
+    const stated =
+      new RegExp(
+        String.raw`\bcommonly known as:?\s+${zip}\s*\((?:herein\w*,?\s*)?(?:the\s*)?["“”']{1,2}Property Address`,
+        'i',
+      ).exec(flat) ??
+      new RegExp(
+        String.raw`\baddress is\s+${zip}\s*\(this address is the Property Address`,
+        'i',
+      ).exec(flat)
+    const premises = [...text.matchAll(/^\W*Premises:\s*(\d[^\n]{8,150}?\b\d{5}(?:-\d{4})?)\s*$/gm)]
+    if (stated) property_address = tidyPhrase(stated[1], 200)
+    else if (premises.length === 1) property_address = tidyPhrase(premises[0][1], 200)
+  }
+  if (!property_address) {
     // "the Premises located at: 1 Main St, City, AZ 85001 (the "Premises")"
     const premises = /\bPremises located at:?\s+(\d.{5,180}?\b\d{5}(?:-\d{4})?)\b/i.exec(flat)
     if (premises) property_address = tidyPhrase(premises[1], 200)
@@ -752,6 +771,10 @@ export function instrumentFacts(input) {
     if (same.size === 1) property_address = tidyPhrase(found[0][1], 200)
   }
   property_address_line ??= property_address
+  // The watermark turns "FL" into "EL". No state has that code, and Florida's ZIP codes start 32-34.
+  const florida = (line) => line?.replace(/\bEL(?=[\s,]+3[234]\d{3}\b)/, 'FL') ?? null
+  property_address = florida(property_address)
+  property_address_line = florida(property_address_line)
   // Legal description as written (often "See Exhibit A") before the address clause.
   let legal_description = null
   const l =

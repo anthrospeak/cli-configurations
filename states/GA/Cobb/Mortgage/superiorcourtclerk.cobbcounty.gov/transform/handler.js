@@ -180,7 +180,7 @@ const VESTING = [
   String.raw`JOINT TENANTS\b.*`,
   String.raw`(AS )?TENANTS BY (THE|ENTIRET)\b.*`,
   String.raw`\bALSO KNOWN AS\b.*?(?=\bAND\b|$)`,
-  String.raw`\bA ?K ?A\b.*?(?=\bAND\b|$)`,
+  String.raw`\bA\s?K\s?A\b.*?(?=\bAND\b|$)`,
   String.raw`\bAS TRUSTEES? OF\b.*`,
   String.raw`\b(BOTH|ALL) (UN)?MARRIED\b`,
   String.raw`\bAN? (UN)?MARRIED (MAN|WOMAN|PERSON|COUPLE)\b`,
@@ -604,11 +604,12 @@ export function extract(input) {
 
 // The riders list ('"Riders" means ... [X] Adjustable Rate Rider [ ] Condominium Rider ...').
 // A rider is ticked when a tick mark directly precedes its name and not ticked when an empty
-// box does. OCR reads an empty box as "[ ]", "]", "I", "L", "J", "_", "•" and the like, and
+// box does. OCR reads an empty box as "[ ]", "]", "L", "J", "_", "•" and the like, and
 // a ticked one as "X", "×", "[X]" or, LiveText above all, "*". A rider printed with no box at
 // all is unknown: the lost box may have been the ticked one.
 const CHECKED = /^[[(|]?[xX×☒☑✓✔Ⓧ*][\])|IlJ1]?$/
-const EMPTY = /^(?:\[\s*[\]J|]?|\[\]|\(\s*\)|[\]|IlJLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
+// A ticked box can read as "I" or "()" too, so those two say nothing.
+const EMPTY = /^(?:\[\s*[\]J|]?|\[\]|[\]|JLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
 
 function riderMark(window, name) {
   const words = name
