@@ -13,12 +13,6 @@ function cardId($) {
   if (!parts) throw Error('Missing OCPA property record heading');
   return parts[3] + parts[2] + parts[1] + parts.slice(4).join('');
 }
-export function list({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }));
-  if (!Array.isArray(rows)) throw Error('Provide params.rows or params.parcel_ids');
-  return rows.map((row) => ({ request_identifier: parcel(row) }));
-}
-
 export async function fetch({ input, tools }) {
   const id = parcel(input);
   const url = 'https://prc.ocpafl.org/Searches/vabparcel.aspx/PDF/false/PID/' + id;
