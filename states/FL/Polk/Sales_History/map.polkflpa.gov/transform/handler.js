@@ -12,15 +12,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.parcel)
-  await writeJson('property', {
+  const use = /^(\d{4})\b/.exec(row.DOR_USECD?.trim())?.[1]
+  const property = {
     property_type: 'LandParcel',
     parcel_identifier: id,
     property_legal_description_text: legal,
-  })
+    subdivision: /^(.+?)\s+PB\s+\d+\b/i.exec(legal)?.[1],
+  }
+  if (/^01/.test(use)) {
+    property.property_usage_type = 'Residential'
+    property.build_status = 'Improved'
+  }
+  await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
   await writeJson('address', address(site[1], site[2] + ' FL ' + site[3]))
   await writeJson('location', {
     range: id.slice(0, 2), township: id.slice(2, 4), section: id.slice(4, 6),
+    lot: /\bLOT\s+([A-Z0-9-]+)\b/i.exec(legal)?.[1] || null,
     block: /\bBLK\s+([A-Z0-9]+)\b/i.exec(legal)?.[1] || null,
   })
   await link('property_has_address', 'property', 'address')
@@ -30,19 +38,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('file_has_source_http_request', 'file', 'source_http_request')
   const sales = JSON.parse(await readCapture('sales')).features.map(f => f.attributes)
   if (sales.some(s => s.PARCEL_ID !== id)) throw Error('Sale belongs to a different parcel')
-  // The schema accepts one transfer. Use the appraiser's sale day, which can precede recording.
+  // Only one property link is allowed. Keep the latest priced deed primary
+  // even when a life estate or miscellaneous document was recorded later.
   const deeds = sales.filter(s => /DEED|QUIT CLAIM/i.test(s.TRNS_DSCR) && s.PRICE > 0 && Number.isFinite(s.SALEDT))
     .sort((a, b) => b.SALEDT - a.SALEDT)
   if (!deeds.length || deeds[0].SALEDT === deeds[1]?.SALEDT) throw Error('No unique latest priced deed')
   const salesRequest = input.captures.captures.find(c => c.name === 'sales').request
   await writeJson('source_http_request_sales', salesRequest)
   await link('source_http_request_has_source_document', 'source_http_request_sales', input.capture_documents.sales)
-  await writeJson('sales_history', {
-    ownership_transfer_date: new Date(deeds[0].SALEDT).toISOString().slice(0, 10),
-    purchase_price_amount: deeds[0].PRICE,
-  })
+  const seen = new Set()
+  for (const transfer of [deeds[0], ...sales]) {
+    if (!Number.isFinite(transfer.SALEDT) || !Number.isFinite(transfer.PRICE) || transfer.PRICE < 0) continue
+    const date = new Date(transfer.SALEDT).toISOString().slice(0, 10)
+    // The group has no deed relationship. Different instruments with the
+    // same date and consideration hash to one identical sales history.
+    const key = date + ':' + transfer.PRICE
+    if (seen.has(key)) continue
+    const sale = seen.size ? 'sales_history_' + (seen.size + 1) : 'sales_history'
+    seen.add(key)
+    await writeJson(sale, { ownership_transfer_date: date, purchase_price_amount: transfer.PRICE })
+    await link('sales_history_has_source_http_request', sale, 'source_http_request_sales')
+  }
   await link('property_has_sales_history', 'property', 'sales_history')
-  await link('sales_history_has_source_http_request', 'sales_history', 'source_http_request_sales')
   await link('sales_history_has_file', 'sales_history', 'file')
 }
 
