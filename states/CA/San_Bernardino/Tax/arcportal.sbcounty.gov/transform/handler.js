@@ -29,7 +29,8 @@ function address(number, direction, name, suffix, city, zip) {
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
+  const link = (type, from, to) =>
+    writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   async function source(name) {
     const key = 'source_http_request_' + name
     const request = input.captures.captures.find((c) => c.name === name).request
@@ -41,19 +42,47 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const { url, json } = input.source_http_request
   const apn = json.apn
   const p = report.parcelMainData[0]
-  if (!/^\d{9}0000$/.test(apn) || !p || report.parcelMainData.some((row) => row.f_PARCEL_NBR !== apn)) {
+  if (
+    !/^\d{9}0000$/.test(apn) ||
+    !p ||
+    report.parcelMainData.some((row) => row.f_PARCEL_NBR !== apn)
+  ) {
     throw Error('Report parcel mismatch')
   }
   const req = await source('report')
   const publicText = (value) => (/protected|gov\.? code/i.test(value) ? null : text(value))
+  const homes = (report.sfrCharacteristicsList ?? []).filter(
+    (row) => row.sfr_SFRS_PARCEL_NBR === apn && !text(row.sfr_SFRS_THRU),
+  )
+  const home = homes.length === 1 ? homes[0] : null
+  const year = text(home?.sfr_SFRS_CONST_YEAR)
+  const parcel_identifier = apn.slice(0, 9)
+  const lands = (report.landCharacteristicsList ?? []).filter(
+    (row) => row.lc_LAND_PARCEL_NBR === apn && !text(row.lc_LAND_THRU),
+  )
+  const land = lands.length === 1 ? lands[0] : null
+  const tract = p.p_LEGL_TRC_MAP_IND === 'T' && publicText(p.p_LEGL_TRACT)
+  const residential = /^0510\s*\|\s*SFR$/i.test(text(p.p_USE_CODE))
   await writeJson('property', {
-    parcel_identifier: apn.slice(0, 9),
+    parcel_identifier,
     property_type: 'LandParcel',
     property_legal_description_text: publicText(p.p_LEGL_LEGAL_DESC),
+    ...(residential && { property_usage_type: 'Residential', number_of_units: 1 }),
+    ...(home && Number(home.sfr_SFRS_SIZE) > 0 && { build_status: 'Improved' }),
+    ...(/^[12]\d{3}$/.test(year) && { property_structure_built_year: Number(year) }),
+    ...(tract && { subdivision: 'Tract ' + tract }),
+    zoning: publicText(land?.lc_LAND_ZONING),
   })
   await writeJson(
     'normalized_address',
-    address(p.f_STREET_NBR, p.f_STREET_DIR, p.f_STREET_NAME, p.f_STREET_SUFF, p.f_CITY, p.f_ZIP_CODE),
+    address(
+      p.f_STREET_NBR,
+      p.f_STREET_DIR,
+      p.f_STREET_NAME,
+      p.f_STREET_SUFF,
+      p.f_CITY,
+      p.f_ZIP_CODE,
+    ),
   )
   const location = {
     township: null,
@@ -81,15 +110,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const n = text(value)?.replace(/,/g, '')
     return /^-?\d+(\.\d+)?$/.test(n) ? Number(n) : null
   }
+  // YES marks a roll year with a separate supplement. These are still
+  // full annual values. Do not add the prorated supplementHistoryList deltas.
   const years = new Set()
+  let latestYear
+  let latestExemption
   for (const row of report.rollValueHistoryList) {
-    if (row.rvh_ParcelNumber !== apn || row.rvh_Supplement !== 'NO') continue
+    if (row.rvh_ParcelNumber !== apn || !['NO', 'YES'].includes(row.rvh_Supplement)) continue
     const year = text(row.rvh_RollYear)
     if (!/^[1-9]\d{3}$/.test(year) || years.has(year)) continue
     const total = amount(row.rvh_TotalValue)
     const net = amount(row.rvh_NetValue)
     if (net == null || total == null) continue
-    const home = amount(row.rvh_HOXValue),
+    const homeowner = amount(row.rvh_HOXValue),
       special = amount(row.rvh_SpecialExemptionsValue)
     const name = 'tax_' + year
     await writeJson(name, {
@@ -101,12 +134,39 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       property_land_amount: amount(row.rvh_LandValue),
       property_assessed_value_amount: total,
       property_taxable_value_amount: net,
-      property_exemption_amount: home == null || special == null ? null : home + special,
+      property_exemption_amount: homeowner == null || special == null ? null : homeowner + special,
     })
+    if (homeowner > 0) {
+      const exemption = 'tax_exemption_' + year
+      await writeJson(exemption, {
+        tax_year: Number(year),
+        exemption_value: homeowner,
+        exemption_type: 'Homestead',
+        taxable_value_amount: net,
+      })
+      if (!latestExemption || year > latestExemption.year)
+        latestExemption = { year, name, exemption }
+      await link('tax_exemption_has_source_http_request', exemption, req)
+    }
+    if (!latestYear || year > latestYear) latestYear = year
     years.add(year)
     await link('property_has_tax', 'property', name)
     await link('tax_has_file', name, 'file')
     await link('tax_has_source_http_request', name, req)
   }
+  // The Tax group permits just one direct exemption link. Each annual
+  // exemption also carries its own year, taxable value and report link.
+  if (latestExemption)
+    await link('tax_has_exemptions', latestExemption.name, latestExemption.exemption)
   if (!years.size) throw Error('No matching annual assessment')
+  if (/\|\s*ASSESSED BY COUNTY$/i.test(p.p_TAX_STATUS)) {
+    await writeJson('tax_authority', {
+      authority_name: 'San Bernardino County',
+      authority_category: 'County',
+      authority_account_identifier: null,
+    })
+    await link('property_has_tax_authority', 'property', 'tax_authority')
+    await link('tax_has_authority', 'tax_' + latestYear, 'tax_authority')
+    await link('tax_authority_has_source_http_request', 'tax_authority', req)
+  }
 }

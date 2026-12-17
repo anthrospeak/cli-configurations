@@ -13,22 +13,22 @@ function findDeed(html, instrument, apn) {
     if (!head || head[1].replace(/-/g, '') !== apn + '0000') continue
     const entry = block.split(/The undersigned Trustee disclaims/i)[0]
     const stamp =
-      /Duly Appointed Trustee: National Default Servicing Corporation Recorded (\d{2})\/(\d{2})\/(\d{4}) as Instrument No\. (\d{4}-\d{7}) \(or Book, Page\) of the Official Records of San Bernardino County, CA\./i.exec(
+      /Duly Appointed Trustee: (National Default Servicing Corporation) Recorded (\d{2})\/(\d{2})\/(\d{4}) as Instrument No\. (\d{4}-\d{7}) \(or Book, Page\) of the Official Records of San Bernardino County, CA\./i.exec(
         entry,
       )
     const tail =
       /Street Address or other common designation of real property: (.{1,130}?) A\.P\.N\.: (\d{4}-\d{3}-\d{2}-0-000)\s*$/i.exec(
         entry,
       )
-    if (stamp?.[4].replace('-', '') !== instrument || tail?.[2] !== head[1]) continue
-    const date = stamp[3] + '-' + stamp[1] + '-' + stamp[2]
+    if (stamp?.[5].replace('-', '') !== instrument || tail?.[2] !== head[1]) continue
+    const date = stamp[4] + '-' + stamp[2] + '-' + stamp[3]
     if (
-      !instrument.startsWith(stamp[3]) ||
+      !instrument.startsWith(stamp[4]) ||
       !Number.isFinite(Date.parse(date)) ||
       !new Date(date).toISOString().startsWith(date)
     )
       throw Error('Invalid recording date')
-    found.push({ date, address: tail[1] })
+    found.push({ date, trustee: stamp[1], address: tail[1] })
   }
   if (found.length !== 1) throw Error('Missing or ambiguous recorded deed of trust')
   return found[0]
@@ -151,7 +151,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     loan_identifier: '06071:' + instrument,
     recording_date: deed.date,
     lender_name: null,
-    trustee_name: null,
+    // Duly appointed trustee in this notice, possibly a successor.
+    trustee_name: deed.trustee,
     loan_amount: null,
     borrower_count: null,
     end_date: null,
