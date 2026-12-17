@@ -2575,35 +2575,40 @@ export function countyHandler(county, counties, readRecord) {
   }
 }
 
-// ---- counties/wake ----
-// Wake: one result of the register's Tyler search page, in HTML. The heading holds the number, or
-// the book and page, and the date.
+// ---- the register's record ----
+// The register's page for this one document: each value follows its bold label.
 
 export const counties = { wake: { state: 'NC', fips: '37183' } }
 
 export function readRecord(text) {
   const $ = load(text)
-  const heading = $('h1').text()
-  const fields = heading.split(/[•\u0095]/).map((s) => s.trim())
-  const book = /B:\s*(\S+)\s+P:\s*(\S+)/i.exec(heading)
-  const column = (label) =>
-    $('ul.selfServiceSearchResultColumn')
-      .filter((_, ul) => label.test($(ul).children('li').first().text()))
-      .children('li')
-      .slice(1)
-      .toArray()
-      .map((li) => $(li).text().trim())
+  const values = (label) => {
+    const cell = $('strong')
+      .filter((_, el) => $(el).text().trim() === label)
+      .first()
+      .parent()
+      .next('div')
+    const listed = cell.find('li').toArray()
+    return (listed.length ? listed : cell.toArray())
+      .map((el) => $(el).text().replace(/\s+/g, ' ').trim())
       .filter(Boolean)
+  }
+  // The first book and page: a document takes one page of the book after another.
+  const first = $('table')
+    .filter((_, table) => $(table).find('th').first().text().trim() === 'Book')
+    .find('tr')
+    .filter((_, tr) => $(tr).children('td').length === 2)
+    .first()
+    .children('td')
+  const type = $('#documentIndexingInformation > ul li.ui-li-static').first().text().trim()
   return {
-    instrumentNumber:
-      fields.find((s) => /^\d[\d-]{3,}$/.test(s)) ??
-      (book ? `${book[1]}-${book[2]}` : ($('li.ss-search-row').attr('data-documentid') ?? '')),
-    recordDate: usToIso(/\d{1,2}\/\d{1,2}\/\d{4}/.exec(heading)?.[0] ?? ''),
-    grantors: column(/grantor/i),
-    grantees: column(/grantee/i),
-    deedType: /^MORTGAGE$/i.test(column(/document type/i)[0] ?? '') ? 'Mortgage' : 'Deed of Trust',
-    book: book?.[1],
-    page: book?.[2],
+    instrumentNumber: values('Document Number:')[0] ?? '',
+    recordDate: usToIso(values('Recording Date:')[0] ?? ''),
+    grantors: values('Grantor:'),
+    grantees: values('Grantee:'),
+    deedType: /^MORTGAGE$/i.test(type) ? 'Mortgage' : 'Deed of Trust',
+    book: first.eq(0).text().trim() || undefined,
+    page: first.eq(1).text().trim() || undefined,
   }
 }
 
