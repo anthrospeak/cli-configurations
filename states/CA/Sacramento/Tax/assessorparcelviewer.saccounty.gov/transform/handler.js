@@ -86,5 +86,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_file', 'property', 'file')
   await link('tax_has_file', 'tax', 'file')
   await source('parcel', propertyEntities)
-  await source('assessment', ['tax', 'file'])
+  const entities = ['tax', 'file']
+  if (Number.isFinite(roll.HomeOwnerExemption) && roll.HomeOwnerExemption > 0) {
+    await writeJson('tax_exemption', {
+      exemption_type: 'Homestead', exemption_value: roll.HomeOwnerExemption, tax_year: tax.tax_year,
+    })
+    await link('tax_has_exemptions', 'tax', 'tax_exemption')
+    entities.push('tax_exemption')
+  }
+  await source('assessment', entities)
 }

@@ -27,7 +27,7 @@ function address(line, city, postal, unit) {
 
 // The assessor's grant deed is not the mortgage. Require the notice to
 // independently name this instrument, APN and situs in one unambiguous block.
-function verifyNotice(page, id, parcel, recorded) {
+function verifyNotice(page, id, parcel, recorded, names) {
   const text = page.toUpperCase().replace(/\s+/g, ' ').replace(/- /g, '-')
   // The newspaper separates legal notices with a publication ID. Also
   // stop at a new trustee heading in case OCR missed the publication ID.
@@ -55,6 +55,23 @@ function verifyNotice(page, id, parcel, recorded) {
     months[month - 1] + ' ' + day + ', ' + year]
   const before = block.slice(Math.max(0, offset - 100), offset).replace(/RECORDED ON /g, 'RECORDED ')
   if (!dates.some(date => before.includes('RECORDED ' + date))) throw Error('Notice recording date mismatch')
+
+  // Use only appointments tied to this recording, not a sale contact or a
+  // party listed without a role. The trustee can change after origination.
+  const prefix = block.slice(0, offset)
+  const appointment = prefix.slice(0, prefix.lastIndexOf('RECORDED')).trim()
+  const labeled = /\bDULY APPOINTED TRUSTEE:\s*([A-Z0-9][A-Z0-9 &.,'-]{1,100}?)(?: DEED OF TRUST)?$/
+  const inline = /(?:\. |\b[AP]\.?M\.?, )([A-Z][A-Z0-9 &,'-]{1,90} (?:LLC|INC\.?|CORPORATION)),? AS (?:THE )?DULY APPOINTED TRUSTEE,? UNDER AND PURSUANT .{1,180}$/
+  const trustee = (appointment.match(labeled) ?? appointment.match(inline))?.[1] ?? null
+
+  // A grantee can be a nominee. Require the notice to identify the same
+  // company directly as beneficiary of the secured obligations.
+  const beneficiary = rest.slice(0, 1000).match(/\bTO SECURE OBLIGATIONS IN FAVOR OF ([A-Z][A-Z0-9 &.,'-]{1,90}? (?:LP|LLC|INC\.?|CORPORATION)), A [A-Z ]{1,60},? AS BENEFICIARY\b/)?.[1]
+  const canonical = name => name.toUpperCase().replace(/[.,]/g, '').replace(/\s+/g, ' ').trim()
+  const grantees = String(names ?? '').split(/<br\s*\/?>/i)
+    .map(name => name.trim().match(/^\(E\)\s*(.+)$/i)?.[1]).filter(Boolean)
+  const lender = beneficiary && grantees.some(name => canonical(name) === canonical(beneficiary)) ? beneficiary : null
+  return { trustee, lender }
 }
 
 export async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
@@ -87,17 +104,17 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   const page = Number(notice.name.slice(7))
   const text = ocr(readCaptureBytes(notice.name), { pages: page })[page - 1]
   if (!text) throw Error('Missing trustee notice page')
-  verifyNotice(text, id, parcel, recorded)
+  const { trustee, lender } = verifyNotice(text, id, parcel, recorded, row.Names)
 
-  // The index does not establish a loan amount or the roles of named parties.
+  // The sale estimate includes unpaid debt and charges. It is not original principal.
   await writeJson('loan', {
     loan_identifier: '06067:' + id,
     recording_date: recorded,
     borrower_count: null, end_date: null, lien_priority_type: null, loan_amount: null,
-    loan_closing_date: null, loan_purpose_type: null, lender_name: null, mortgage_type: null,
+    loan_closing_date: null, loan_purpose_type: null, lender_name: lender, mortgage_type: null,
     note_amount: null, note_date: null, note_rate_percent: null, occupancy: null,
     prepayment_penalty_indicator: null, mers_mortgage_identification_number: null,
-    loan_term_months: null, interest_rate_type: null, trustee_name: null,
+    loan_term_months: null, interest_rate_type: null, trustee_name: trustee,
     property_address_as_written: null, condominium_rider_indicator: null,
     planned_unit_development_rider_indicator: null,
   })
