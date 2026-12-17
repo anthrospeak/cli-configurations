@@ -1,0 +1,26 @@
+function identifier(row) {
+  const ain = String(row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier ?? '').replace(/-/g, '');
+  if (!/^\d{10}$/.test(ain)) throw Error('Expected a ten-digit Los Angeles County AIN');
+  return ain;
+}
+
+// A parcel lookup uses the supplied seed set, independent of the date window.
+export function list({ params }) {
+  const rows = params.rows ?? params.parcel_ids?.map(parcel_id => ({ parcel_id }));
+  if (!Array.isArray(rows)) throw Error('Supply params.rows or params.parcel_ids');
+  return rows.map(row => ({ request_identifier: identifier(row) }));
+}
+
+// LADBS issued permits cover the City of Los Angeles only.
+export async function fetch({ input, tools }) {
+  const ain = identifier(input);
+  const url = 'https://data.lacity.org/resource/pi9x-tg5x.json?apn=' + ain +
+    '&$order=permit_nbr&$limit=10001';
+  const response = await tools.http.get(url);
+  if (response.status !== 200) throw Error('LADBS HTTP ' + response.status);
+  const rows = response.json();
+  if (!Array.isArray(rows) || !rows.length || rows.some(row => row.apn !== ain))
+    throw Error('No matching LADBS permits or APN mismatch');
+  if (rows.length > 10000) throw Error('Permit response exceeds supported parcel size');
+  await tools.capture.save('permits', response);
+}
