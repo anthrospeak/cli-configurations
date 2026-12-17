@@ -28,9 +28,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Party 2 can be a nominee rather than the originating lender. Do not count
   // indexed names as borrowers or treat recording fees as principal.
   const [mortgagee] = parties;
-  const lender = parties.size === 1 && /\b(?:BANK|CREDIT UNION|MORTGAGE|LENDING)\b/i.test(mortgagee) &&
+  const lender = parties.size === 1 && /\b(?:BANK|CREDIT UNION|MORTGAGE|LENDING|HOME LOANS)\b/i.test(mortgagee) &&
     !/MORTGAGE ELECTRONIC REGISTRATION|\bMERS\b|NOMINEE|TRUSTEE/i.test(mortgagee) ? mortgagee : null;
-  await writeJson('loan', {
+  const loan = {
     loan_identifier: '12101:' + number,
     recording_date: date[3] + '-' + date[1].padStart(2, '0') + '-' + date[2].padStart(2, '0'),
     lender_name: lender, borrower_count: null, end_date: null, lien_priority_type: null, loan_amount: null,
@@ -39,7 +39,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     mers_mortgage_identification_number: null, loan_term_months: null, interest_rate_type: null,
     trustee_name: null, property_address_as_written: null, condominium_rider_indicator: null,
     planned_unit_development_rider_indicator: null,
-  });
+  };
   await writeJson('deed', {
     deed_type: 'Mortgage', instrument_number: number, book: fields.Book || undefined, page: fields.Page || undefined,
   });
@@ -51,14 +51,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!id || capture.request.multiValueQueryString.parcel[0] !== id ||
         (input.parcel && input.parcel.parcel_identifier !== id)) throw Error('Mortgage parcel mismatch');
     verifyPurchase(card, recording(cheerio.load(await readCapture('purchase'))), fields);
+    // Only the verified paid deed and co-recorded instrument establish the purchase purpose.
+    loan.loan_purpose_type = 'Purchase';
     addressSource = await source('parcel');
     const line = card('#lblPhysicalAddress').html()?.split(/<br\s*\/?\s*>/i)[0] || '';
     const [street, ...place] = cheerio.load(line).text().replace(/\s+/g, ' ').trim().toUpperCase().split(/,\s*/);
     await writeJson('normalized_address', address(street, place.join(' ')));
     await writeJson('parcel', { parcel_identifier: id });
     await link('parcel_has_source_http_request', 'parcel', addressSource);
-    await link('parcel_has_loan', 'parcel', 'loan');
-    await link('loan_has_source_http_request', 'loan', await source('purchase'));
   } else {
     if (input.parcel) throw Error('Missing mortgage parcel evidence');
     // Standalone recordings establish jurisdiction only.
@@ -67,6 +67,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       city_name: null, postal_code: null, plus_four_postal_code: null, route_number: null, unit_identifier: null,
       street_suffix_type: null, street_pre_directional_text: null, street_post_directional_text: null,
     });
+  }
+  await writeJson('loan', loan);
+  if (loan.loan_purpose_type === 'Purchase') {
+    await link('parcel_has_loan', 'parcel', 'loan');
+    await link('loan_has_source_http_request', 'loan', await source('purchase'));
+  }
+  // Preserve indexed organizations even when multiple parties or a nominee
+  // prevent identifying a unique lender. Never treat an individual as a company.
+  let index = 0;
+  for (const party of parties) {
+    if (!/\b(?:BANK|CREDIT UNION|LLC|INC|CORP|CORPORATION|LTD)\b/i.test(party)) continue;
+    const stem = 'company_' + (++index);
+    await writeJson(stem, { name: party, sunbiz_document_number: null });
+    await link('company_has_loan', stem, 'loan');
+    await link('company_has_source_http_request', stem, request);
   }
   await link('loan_has_deed', 'loan', 'deed');
   await link('loan_has_address', 'loan', 'normalized_address');

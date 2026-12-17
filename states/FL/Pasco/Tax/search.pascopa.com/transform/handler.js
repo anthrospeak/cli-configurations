@@ -21,12 +21,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       (input.parcel && input.parcel.parcel_identifier !== id)) throw Error('Assessment parcel mismatch');
   const history = await source('history');
   const request = await source('parcel');
-  await writeJson('property', { parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: null });
-  await link('property_has_source_http_request', 'property', request);
 
   // The appraiser lists situs addresses first, separate from the mailing address.
   const card = cheerio.load(await readCapture('parcel'));
   if (card('#lblParcelID').text().trim() !== id) throw Error('Assessment card mismatch');
+  const description = card('#lblLegalDescription').text().trim();
+  const legal = description && !description.endsWith('[...]') ? description : null;
+  const plat = parsePlat(legal);
+  await writeJson('property', {
+    parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: legal, subdivision: plat.subdivision,
+  });
+  await link('property_has_source_http_request', 'property', request);
   const line = card('#lblPhysicalAddress').html()?.split(/<br\s*\/?\s*>/i)[0] || '';
   const physical = cheerio.load(line).text().replace(/\s+/g, ' ').trim().toUpperCase();
   const [street, ...place] = physical.split(/,\s*/);
@@ -35,7 +40,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('normalized_address_has_source_http_request', 'normalized_address', request);
 
   const [section, township, range] = id.split('-');
-  await writeJson('location', { section, township: township + 'S', range: range + 'E', block: null });
+  await writeJson('location', { section, township: township + 'S', range: range + 'E', block: plat.block ?? null, lot: plat.lot });
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', request);
 
@@ -51,6 +56,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return /^\d+(?:\.\d+)?$/.test(n) ? Number(n) : undefined;
   }
 
+  const authorities = new Map();
+  let latestCounty;
   let count = 0;
   for (const row of $('#tblHistory tr.table-secondary').toArray()) {
     const cells = $(row).children('td');
@@ -64,9 +71,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       property_land_amount: money(cells.eq(5).text()) ?? null,
       monthly_tax_amount: null, period_start_date: null, period_end_date: null,
     };
+    const districts = new Set();
     $('#details-' + year + ' tbody tr').each((_, tr) => {
       const tds = $(tr).children('td');
       const authority = tds.eq(0).text().trim();
+      if (!authority || tds.length !== 4) return;
+      if (!authorities.has(authority)) authorities.set(authority, 'tax_authority_' + (authorities.size + 1));
+      if (/WATER MANAGEMENT DIST|FIRE DIST|MOSQUITO CONTROL| MSTU$/.test(authority)) {
+        districts.add(money(tds.eq(3).text()));
+      }
       if (authority === 'COUNTY COMMISSION - OPERATING') {
         tax.property_assessed_value_amount = money(tds.eq(1).text());
         tax.property_exemption_amount = money(tds.eq(2).text()) ?? null;
@@ -76,6 +89,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         tax.school_taxable_value_amount = money(tds.eq(3).text());
       }
     });
+    if (districts.size === 1) tax.special_district_taxable_value_amount = [...districts][0];
+    if (tax.county_taxable_value_amount !== undefined) {
+      tax.property_taxable_value_amount = tax.county_taxable_value_amount;
+      if (!latestCounty || tax.tax_year > latestCounty) latestCounty = tax.tax_year;
+    }
     const stem = 'tax_' + year;
     await writeJson(stem, tax);
     await link('property_has_tax', 'property', stem);
@@ -84,6 +102,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     count++;
   }
   if (!count) throw Error('No certified Pasco assessments');
+
+  // Tax has a single property/authority and a single tax/authority edge.
+  // Keep every printed authority label sourced, and use the county operating
+  // row underlying the latest certified general assessment for those edges.
+  for (const [name, stem] of authorities) {
+    const category = /SCHOOL/.test(name) ? 'School District' :
+      /WATER MANAGEMENT DIST/.test(name) ? 'Water District' :
+      /FIRE DIST/.test(name) ? 'Fire District' :
+      /MOSQUITO CONTROL| MSTU$/.test(name) ? 'Special District' : /^COUNTY /.test(name) ? 'County' : null;
+    await writeJson(stem, { authority_name: name, authority_account_identifier: null, authority_category: category });
+    await link('tax_authority_has_source_http_request', stem, history);
+    if (name === 'COUNTY COMMISSION - OPERATING' && latestCounty) {
+      await link('property_has_tax_authority', 'property', stem);
+      await link('tax_has_authority', 'tax_' + latestCounty, stem);
+    }
+  }
 }
 
 function address(street, locality) {
@@ -108,4 +142,11 @@ function address(street, locality) {
     city_name: place[1], state_code: 'FL', county_name: 'Pasco', country_code: 'US',
     postal_code: place[2], plus_four_postal_code: place[3] || null, route_number: null, unit_identifier: null,
   };
+}
+
+function parsePlat(legal) {
+  const match = /^(.+?) PB \d+ PG \d+ BLOCK (\w+) LOT (\w+)(?: OR \d+ PG \d+)?$/i.exec(
+    (legal || '').replace(/\s+/g, ' ').trim()
+  );
+  return match ? { subdivision: match[1], block: match[2], lot: match[3] } : {};
 }

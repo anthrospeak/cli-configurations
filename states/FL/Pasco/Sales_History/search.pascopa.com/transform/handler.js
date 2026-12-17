@@ -21,7 +21,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       (input.parcel && input.parcel.parcel_identifier !== id)) throw Error('Parcel identity mismatch');
   const request = await source('parcel');
 
-  await writeJson('property', { parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: null });
+  const description = $('#lblLegalDescription').text().trim();
+  const legal = description && !description.endsWith('[...]') ? description : null;
+  const plat = parsePlat(legal);
+  await writeJson('property', {
+    parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: legal, subdivision: plat.subdivision,
+  });
   await link('property_has_source_http_request', 'property', request);
 
   // The appraiser lists situs addresses first, separate from the mailing address.
@@ -33,7 +38,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('normalized_address_has_source_http_request', 'normalized_address', request);
 
   const [section, township, range] = id.split('-');
-  await writeJson('location', { section, township: township + 'S', range: range + 'E', block: null });
+  await writeJson('location', { section, township: township + 'S', range: range + 'E', block: plat.block ?? null, lot: plat.lot });
   await link('property_has_location', 'property', 'location');
   await link('location_has_source_http_request', 'location', request);
 
@@ -44,17 +49,44 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   });
   const recording = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(fields.Date);
   const number = input.captures.captures.find(item => item.name === 'deed').request.multiValueQueryString.tbqs[0];
-  if (!recording || fields.Document !== 'DEED / PROPERTY TRANSFER' || fields.Instrument !== number) {
+  if (!recording || !fullDate(fields.Date) || fields.Document !== 'DEED / PROPERTY TRANSFER' || fields.Instrument !== number) {
     throw Error('Invalid Clerk transfer record');
   }
-  for (const row of $('#tblSaleLines tbody tr').toArray()) {
+  const rows = $('#tblSaleLines tbody tr').toArray();
+  const seen = new Set([number]);
+  for (const row of rows) {
+    const cells = $(row).children('td');
+    const href = cells.first().find('a').attr('href') || '';
+    const other = /^https:\/\/app\.pascoclerk\.com\/public-pa-results-or-image-view\.asp\?instrument=(\d+)$/i.exec(href)?.[1];
+    if (!other || seen.has(other)) continue;
+    seen.add(other);
+    const date = $(row).children('th').text().trim();
+    const stem = 'file_' + seen.size;
+    await writeJson(stem, {
+      name: 'Pasco ' + cells.eq(1).text().trim() + ' ' + other + ' (' + date + ')', original_url: href,
+    });
+    await link('property_has_file', 'property', stem);
+    await link('file_has_source_http_request', stem, request);
+
+    // Additional records can be dated only when the source supplies the full day.
+    const iso = fullDate(date);
+    const price = cells.last().text().trim().replace(/[$,]/g, '');
+    if (!iso || !/^\d+(?:\.\d+)?$/.test(price) || Number(price) <= 0) continue;
+    const sale = 'sales_history_' + seen.size;
+    await writeJson(sale, { ownership_transfer_date: iso, purchase_price_amount: Number(price) });
+    await link('sales_history_has_source_http_request', sale, request);
+  }
+  for (const row of rows) {
     const cells = $(row).children('td');
     const href = cells.first().find('a').attr('href') || '';
     if (/[?&]instrument=(\d+)/.exec(href)?.[1] !== number) continue;
     const amount = cells.last().text().trim().replace(/[$,]/g, '');
-    const date = /^(\d{1,2})\/(\d{4})$/.exec($(row).children('th').text().trim());
+    const period = $(row).children('th').text().trim();
+    const date = /^(\d{1,2})\/(\d{4})$/.exec(period);
+    const sameDate = date ? Number(date[1]) === Number(recording[1]) && date[2] === recording[3] :
+      fullDate(period) === fullDate(fields.Date);
     const bookPage = cells.first().text().match(/\d+/g);
-    if (!date || Number(date[1]) !== Number(recording[1]) || date[2] !== recording[3] ||
+    if (!sameDate ||
         Number(bookPage?.[0]) !== Number(fields.Book) || Number(bookPage?.[1]) !== Number(fields.Page) ||
         !/^\d+(?:\.\d+)?$/.test(amount) || Number(amount) <= 0) {
       throw Error('Appraiser and recorded transfer do not agree');
@@ -63,7 +95,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // Use the jurisdiction's recording of the transfer, not an inferred closing day.
     const clerk = await source('deed');
     await writeJson('sales_history', {
-      ownership_transfer_date: recording[3] + '-' + recording[1].padStart(2, '0') + '-' + recording[2].padStart(2, '0'),
+      ownership_transfer_date: fullDate(fields.Date),
       purchase_price_amount: Number(amount),
     });
     await writeJson('file', {
@@ -103,4 +135,19 @@ function address(street, locality) {
     city_name: place[1], state_code: 'FL', county_name: 'Pasco', country_code: 'US',
     postal_code: place[2], plus_four_postal_code: place[3] || null, route_number: null, unit_identifier: null,
   };
+}
+
+function parsePlat(legal) {
+  const match = /^(.+?) PB \d+ PG \d+ BLOCK (\w+) LOT (\w+)(?: OR \d+ PG \d+)?$/i.exec(
+    (legal || '').replace(/\s+/g, ' ').trim()
+  );
+  return match ? { subdivision: match[1], block: match[2], lot: match[3] } : {};
+}
+
+function fullDate(text) {
+  const match = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(text);
+  if (!match) return null;
+  const iso = match[3] + '-' + match[1].padStart(2, '0') + '-' + match[2].padStart(2, '0');
+  const date = new Date(iso + 'T00:00:00Z');
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === iso ? iso : null;
 }
