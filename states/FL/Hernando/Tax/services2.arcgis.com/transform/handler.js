@@ -1,0 +1,158 @@
+const layer =
+  'https://services2.arcgis.com/x5zvhhxfUuRDntRe/arcgis/rest/services/Parcels/FeatureServer/0/query'
+const clean = (value) =>
+  String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+function where(id) {
+  if (
+    typeof id !== 'string' ||
+    !/^[A-Z0-9]{3} [A-Z0-9]{3} [A-Z0-9]{2} [A-Z0-9]{4} [A-Z0-9]{4} [A-Z0-9]{4}$/.test(id)
+  )
+    throw Error('Expected formatted Hernando parcel number as text')
+  return "PARCEL_NUMBER='" + id + "' AND CONFIDENTIAL='N'"
+}
+function parcel(data, id) {
+  if (data.error || data.exceededTransferLimit || data.features?.length !== 1)
+    throw Error('Expected one public parcel')
+  const a = data.features[0].attributes
+  if (a.PARCEL_NUMBER !== id || a.STCOFIPS !== '12053' || a.CONFIDENTIAL !== 'N')
+    throw Error('Parcel or county mismatch')
+  const line = ['HOUSENO', 'PREDIR', 'STREET', 'STRTYPE', 'SUFFDIR']
+    .map((k) => clean(a['SITUS_' + k]))
+    .filter(Boolean)
+    .join(' ')
+  if (
+    !(a.SITUS_HOUSENO > 0) ||
+    !clean(a.SITUS_STREET) ||
+    !clean(a.SITUS_CITY) ||
+    !/^\d{5}$/.test(clean(a.SITUS_ZIP5)) ||
+    clean(a.SITUS_SECTYPE) ||
+    clean(a.SITUS_SECLOC) ||
+    clean(a.SITUS_ADDRESS) !== line
+  )
+    throw Error('Incomplete, conflicting or multi-unit situs')
+  return a
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const request = (name) => input.captures.captures.find((c) => c.name === name)?.request
+  const data = JSON.parse(await readCapture('source'))
+  const id = data.features?.[0]?.attributes?.PARCEL_NUMBER
+  const query = request('source')
+  if (query?.method !== 'GET' || query.url !== layer || query.multiValueQueryString?.where?.[0] !== where(id))
+    throw Error('Unmatched parcel request')
+  const a = parcel(data, id)
+  const suffix = clean(a.SITUS_STRTYPE)
+  const address = {
+    street_number: String(a.SITUS_HOUSENO),
+    street_name: clean(a.SITUS_STREET),
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    street_pre_directional_text: clean(a.SITUS_PREDIR) || null,
+    street_post_directional_text: clean(a.SITUS_SUFFDIR) || null,
+    city_name: clean(a.SITUS_CITY),
+    postal_code: clean(a.SITUS_ZIP5),
+    plus_four_postal_code: clean(a.SITUS_ZIP4) || null,
+    county_name: 'Hernando',
+    state_code: 'FL',
+    country_code: 'US',
+    unit_identifier: null,
+    route_number: null,
+  }
+  const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
+  async function evidence(capture, name) {
+    await writeJson(name, request(capture))
+    await link('source_http_request_has_source_document', name, input.capture_documents[capture])
+  }
+  async function emit(type, value, name = type, source = 'source_http_request') {
+    await writeJson(name, value)
+    await link(type + '_has_source_http_request', name, source)
+  }
+  await evidence('source', 'source_http_request')
+  await emit('normalized_address', address)
+  const built =
+    a.STRUCT1_ACT_YEAR > 1700 && a.STRUCT1_ACT_YEAR <= a.CER_ROLL_YEAR ? a.STRUCT1_ACT_YEAR : undefined
+  const home = a.CER_DOR_CODE === 1
+  const legal = [a.LEGAL1, a.LEGAL2, a.LEGAL3, a.LEGAL4].map(clean).filter(Boolean).join(' ')
+  await emit('property', {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: legal || null,
+    subdivision: /\bUNIT \d+$/.test(clean(a.LEGAL1)) ? clean(a.LEGAL1) : undefined,
+    property_usage_type: home ? 'Residential' : undefined,
+    property_structure_built_year: built,
+    number_of_units: a.CER_RESID_UNITS || undefined,
+    build_status: built ? 'Improved' : undefined,
+  })
+  await link('property_has_address', 'property', 'normalized_address')
+  await emit('location', {
+    township: clean(a.TOWNSHIP) || null,
+    range: clean(a.RANGE) || null,
+    section: clean(a.SECTION) || null,
+    block: clean(a.BLOCK) || null,
+    lot: clean(a.LOT) || null,
+  })
+  await link('property_has_location', 'property', 'location')
+  await emit('file', {
+    name:
+      a.LSALE_ORBOOK > 0 && a.LSALE_ORPAGE > 0
+        ? 'Hernando County parcel record with sale in OR ' + a.LSALE_ORBOOK + '/' + a.LSALE_ORPAGE
+        : 'Hernando County public parcel record',
+    original_url: input.captures.sourceUrl,
+  })
+  await link('property_has_file', 'property', 'file')
+  const years = new Map()
+  for (let i = 1; i <= 4; i++) {
+    const year = a['TAX_YEAR' + i],
+      amount = a['TAXES_YEAR' + i]
+    if (!year || !Number.isFinite(amount)) continue
+    if (years.has(year) && years.get(year) !== amount) throw Error('Conflicting annual tax totals')
+    years.set(year, amount)
+  }
+  const roll = a.CER_ROLL_YEAR
+  if (roll && !years.has(roll)) years.set(roll, undefined)
+  if (!years.size) throw Error('No tax years')
+  for (const [year, amount] of years) {
+    const name = 'tax_' + year
+    const tax = {
+      tax_year: year,
+      yearly_tax_amount: amount,
+      monthly_tax_amount: null,
+      period_start_date: null,
+      period_end_date: null,
+      property_building_amount: null,
+    }
+    // Certified values belong only to the certified roll. Historical amounts are annual totals.
+    if (year === roll)
+      Object.assign(tax, {
+        property_building_amount: a.CER_BLDG_VALUE,
+        property_land_amount: a.CER_LAND_VALUE,
+        property_assessed_value_amount: a.CER_ASSESSED_CNTY,
+        property_market_value_amount: a.CER_JUST_VALUE,
+        property_exemption_amount: a.CER_EXEMPT_CNTY,
+        property_taxable_value_amount: a.CER_TAXABLE_CNTY,
+        county_taxable_value_amount: a.CER_TAXABLE_CNTY,
+        school_taxable_value_amount: a.CER_TAXABLE_SCHL,
+        special_district_taxable_value_amount: a.CER_TAXABLE_SWFW,
+        city_taxable_value_amount: a.CER_ASSESSED_MUNI > 0 ? a.CER_TAXABLE_MUNI : undefined,
+      })
+    await emit('tax', tax, name)
+    await link('property_has_tax', 'property', name)
+    await link('tax_has_file', name, 'file')
+    if (year !== roll) continue
+    if (a.CER_EXEMPT_CNTY > 0) {
+      await emit('tax_exemption', {
+        tax_year: year,
+        exemption_value: a.CER_EXEMPT_CNTY,
+        taxable_value_amount: a.CER_TAXABLE_CNTY,
+      })
+      await link('tax_has_exemptions', name, 'tax_exemption')
+    }
+    await emit('tax_authority', {
+      authority_name: 'Hernando County',
+      authority_account_identifier: null,
+      authority_category: 'County',
+    })
+    await link('property_has_tax_authority', 'property', 'tax_authority')
+    await link('tax_has_authority', name, 'tax_authority')
+  }
+}

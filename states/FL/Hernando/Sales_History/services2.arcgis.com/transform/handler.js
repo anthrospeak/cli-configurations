@@ -1,0 +1,117 @@
+const layer =
+  'https://services2.arcgis.com/x5zvhhxfUuRDntRe/arcgis/rest/services/Parcels/FeatureServer/0/query'
+const clean = (value) =>
+  String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+function where(id) {
+  if (
+    typeof id !== 'string' ||
+    !/^[A-Z0-9]{3} [A-Z0-9]{3} [A-Z0-9]{2} [A-Z0-9]{4} [A-Z0-9]{4} [A-Z0-9]{4}$/.test(id)
+  )
+    throw Error('Expected formatted Hernando parcel number as text')
+  return "PARCEL_NUMBER='" + id + "' AND CONFIDENTIAL='N'"
+}
+function parcel(data, id) {
+  if (data.error || data.exceededTransferLimit || data.features?.length !== 1)
+    throw Error('Expected one public parcel')
+  const a = data.features[0].attributes
+  if (a.PARCEL_NUMBER !== id || a.STCOFIPS !== '12053' || a.CONFIDENTIAL !== 'N')
+    throw Error('Parcel or county mismatch')
+  const line = ['HOUSENO', 'PREDIR', 'STREET', 'STRTYPE', 'SUFFDIR']
+    .map((k) => clean(a['SITUS_' + k]))
+    .filter(Boolean)
+    .join(' ')
+  if (
+    !(a.SITUS_HOUSENO > 0) ||
+    !clean(a.SITUS_STREET) ||
+    !clean(a.SITUS_CITY) ||
+    !/^\d{5}$/.test(clean(a.SITUS_ZIP5)) ||
+    clean(a.SITUS_SECTYPE) ||
+    clean(a.SITUS_SECLOC) ||
+    clean(a.SITUS_ADDRESS) !== line
+  )
+    throw Error('Incomplete, conflicting or multi-unit situs')
+  return a
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const request = (name) => input.captures.captures.find((c) => c.name === name)?.request
+  const data = JSON.parse(await readCapture('source'))
+  const id = data.features?.[0]?.attributes?.PARCEL_NUMBER
+  const query = request('source')
+  if (query?.method !== 'GET' || query.url !== layer || query.multiValueQueryString?.where?.[0] !== where(id))
+    throw Error('Unmatched parcel request')
+  const a = parcel(data, id)
+  const suffix = clean(a.SITUS_STRTYPE)
+  const address = {
+    street_number: String(a.SITUS_HOUSENO),
+    street_name: clean(a.SITUS_STREET),
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    street_pre_directional_text: clean(a.SITUS_PREDIR) || null,
+    street_post_directional_text: clean(a.SITUS_SUFFDIR) || null,
+    city_name: clean(a.SITUS_CITY),
+    postal_code: clean(a.SITUS_ZIP5),
+    plus_four_postal_code: clean(a.SITUS_ZIP4) || null,
+    county_name: 'Hernando',
+    state_code: 'FL',
+    country_code: 'US',
+    unit_identifier: null,
+    route_number: null,
+  }
+  const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
+  async function evidence(capture, name) {
+    await writeJson(name, request(capture))
+    await link('source_http_request_has_source_document', name, input.capture_documents[capture])
+  }
+  async function emit(type, value, name = type, source = 'source_http_request') {
+    await writeJson(name, value)
+    await link(type + '_has_source_http_request', name, source)
+  }
+  await evidence('source', 'source_http_request')
+  await emit('normalized_address', address)
+  const built =
+    a.STRUCT1_ACT_YEAR > 1700 && a.STRUCT1_ACT_YEAR <= a.CER_ROLL_YEAR ? a.STRUCT1_ACT_YEAR : undefined
+  const home = a.CER_DOR_CODE === 1
+  const legal = [a.LEGAL1, a.LEGAL2, a.LEGAL3, a.LEGAL4].map(clean).filter(Boolean).join(' ')
+  await emit('property', {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: legal || null,
+    subdivision: /\bUNIT \d+$/.test(clean(a.LEGAL1)) ? clean(a.LEGAL1) : undefined,
+    property_usage_type: home ? 'Residential' : undefined,
+    property_structure_built_year: built,
+    number_of_units: a.CER_RESID_UNITS || undefined,
+    build_status: built ? 'Improved' : undefined,
+  })
+  await link('property_has_address', 'property', 'normalized_address')
+  await emit('location', {
+    township: clean(a.TOWNSHIP) || null,
+    range: clean(a.RANGE) || null,
+    section: clean(a.SECTION) || null,
+    block: clean(a.BLOCK) || null,
+    lot: clean(a.LOT) || null,
+  })
+  await link('property_has_location', 'property', 'location')
+  await emit('file', {
+    name:
+      a.LSALE_ORBOOK > 0 && a.LSALE_ORPAGE > 0
+        ? 'Hernando County parcel record with sale in OR ' + a.LSALE_ORBOOK + '/' + a.LSALE_ORPAGE
+        : 'Hernando County public parcel record',
+    original_url: input.captures.sourceUrl,
+  })
+  await link('property_has_file', 'property', 'file')
+  if (
+    Number.isInteger(a.LSALE_DATE) &&
+    a.LSALE_DATE !== 0 &&
+    a.LSALE_DATE > Date.UTC(1900, 0, 1) &&
+    a.LSALE_DATE % 86400000 === 0 &&
+    a.LSALE_DATE <= Date.now()
+  ) {
+    await emit('sales_history', {
+      ownership_transfer_date: new Date(a.LSALE_DATE).toISOString().slice(0, 10),
+      purchase_price_amount: a.LSALE_PRICE > 0 ? a.LSALE_PRICE : undefined,
+    })
+    await link('property_has_sales_history', 'property', 'sales_history')
+    await link('sales_history_has_file', 'sales_history', 'file')
+  } else throw Error('No sale in public parcel view')
+}
