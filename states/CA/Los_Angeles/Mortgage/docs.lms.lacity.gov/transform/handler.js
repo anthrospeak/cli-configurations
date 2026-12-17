@@ -62,7 +62,7 @@ function debts(text) {
   return loans;
 }
 
-export async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelationship }) {
+export async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
   const capture = input.captures.captures.find(c => /^report-\d{10}$/.test(c.name));
   if (!capture) throw Error('Missing LADBS title report');
   const ain = capture.name.slice(7);
@@ -83,8 +83,29 @@ export async function handler({ input, readCaptureBytes, ocr, writeJson, writeRe
   if (input.capture_documents?.[capture.name])
     await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents[capture.name]);
   if (!input.parcel) await writeJson('parcel', { parcel_identifier: ain });
-  await writeJson('normalized_address', address(situs[1], situs[2]));
-  await link('normalized_address_has_source_http_request', 'normalized_address', 'source_http_request');
+  // The source may have a historical ZIP, a street range or a missing directional.
+  // Use the assessor situs only after verifying both records identify this AIN.
+  const detail = input.captures.captures.find(c => c.name === 'detail')?.request;
+  const parcel = JSON.parse(await readCapture('detail')).Parcel;
+  if (detail?.multiValueQueryString?.ain?.[0] !== ain || parcel?.AIN !== ain)
+    throw Error('Assessor address does not match the source APN');
+  const normalized = address(parcel.SitusStreet, parcel.SitusCity, parcel.SitusZipCode);
+  if (!normalized.street_number || !normalized.street_name) throw Error('Incomplete assessor situs');
+  // LADBS can give a range such as "520-520 1/2". Only accept a
+  // range when the assessor number is an endpoint on the same street.
+  const source = address(situs[1].replace(/^(\d+-\d+) 1\/2\s+/, '$1 '));
+  if (!source.street_number?.split('-').includes(normalized.street_number) ||
+      source.street_name !== normalized.street_name ||
+      source.street_suffix_type !== normalized.street_suffix_type ||
+      source.unit_identifier !== normalized.unit_identifier ||
+      ['street_pre_directional_text', 'street_post_directional_text'].some(
+        key => source[key] && normalized[key] && source[key] !== normalized[key]))
+    throw Error('Source street and assessor situs disagree');
+  await writeJson('normalized_address', normalized);
+  await writeJson('source_http_request_detail', detail);
+  if (input.capture_documents?.detail)
+    await link('source_http_request_has_source_document', 'source_http_request_detail', input.capture_documents.detail);
+  await link('normalized_address_has_source_http_request', 'normalized_address', 'source_http_request_detail');
   for (const loan of loans) {
     const name = 'loan_' + loan.loan_identifier.split(':')[1];
     loan.property_address_as_written = situs[1] + ', ' + situs[2];

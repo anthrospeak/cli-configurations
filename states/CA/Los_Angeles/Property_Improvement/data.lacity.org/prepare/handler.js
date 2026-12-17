@@ -12,6 +12,14 @@ export function list({ params }) {
 }
 
 // LADBS issued permits cover the City of Los Angeles only.
+// The assessor supplies the same parcel situs as the County data group.
+async function captureSitus(ain, tools) {
+  const detail = await tools.http.get('https://portal.assessor.lacounty.gov/api/parceldetail?ain=' + ain);
+  if (detail.status !== 200 || detail.json().Parcel?.AIN !== ain)
+    throw Error('Missing or mismatched assessor parcel');
+  await tools.capture.save('detail', detail);
+}
+
 export async function fetch({ input, tools }) {
   const ain = identifier(input);
   // LADBS partitions issued permits by issue date. The latest usable permit
@@ -26,6 +34,7 @@ export async function fetch({ input, tools }) {
       throw Error('Invalid LADBS response or APN mismatch');
     if (rows.length > 10000) throw Error('Permit response exceeds supported parcel size');
     if (rows.some(row => row.permit_nbr && row.issue_date && row.primary_address)) {
+      await captureSitus(ain, tools);
       await tools.capture.save('permits', response);
       return;
     }
