@@ -224,7 +224,8 @@ export function splitNames(raw, onePerLine = false) {
               p,
             ))),
     )
-  return parts.length ? parts : null
+  // "X AND Y, WHO ACQUIRED TITLE AS X, A SINGLE MAN, AND Y" names two people, not three.
+  return parts.length ? [...new Set(parts)] : null
 }
 
 // The party named just before a defined term: 'and ACME BANK, a Florida corporation, whose
@@ -306,7 +307,7 @@ function tidyLender(value) {
     /(?:^|[\s.]+)Lender\s*is\s*an?\b|\s+Lender'?s address|\.\s+Lender\b|,\s+an?\s+(?=[A-Za-z])|\s+as\s+(?:beneficiary|lender|mortgagee)\b|\s*\((?:herein\w*|the)?\s*["“”]|\.?\s+(?:ICE Mortgage Technology|Wolters Kluwer|DocMagic|Ellie Mae)\b|\s+whose address\b/i,
   )[0]
   v = v
-    .replace(/^[ .,;:]+|[ .,;:]+$/g, '')
+    .replace(/^[ .,;:(|]+|[ .,;:]+$/g, '') // a watermark line reads as "(" or "|"
     .replace(/,\s*In$/, ', Inc') // OCR dropped the c of "Inc."
     .replace(
       /,?\s+(?:L\.?\s?L\.?\s?C|I\.\s?I\.\s?C|L[IU1]C|I[LI1]C|LL[CO(]?)\.?$/i, // OCR reads L as I
@@ -399,8 +400,8 @@ export function extract(input) {
       '$2 $1, $3',
     )
   const noteMatch =
-    new RegExp(String.raw`promissory note dated\s+` + DATE, 'i').exec(dated) ??
-    new RegExp(String.raw`\bnote,?\s+dated\s+` + DATE, 'i').exec(dated) ??
+    new RegExp(String.raw`promissory note dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
+    new RegExp(String.raw`\bnote,?\s+dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
     new RegExp(String.raw`\bis dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
     new RegExp(String.raw`(?:Note|Agreement)\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated) ??
     // The instrument's own date: "THIS MORTGAGE is made on May 9, 2025", "THIS HOMESTEAD
@@ -518,6 +519,12 @@ export function extract(input) {
         flat,
       )
     if (m) lender = tidyLender(m[1])
+  }
+  if (lender === null) {
+    // 'Example Bank, whose address is ... (referred to below sometimes as "Beneficiary")', with no
+    // "Lender" of its own. MERS is a beneficiary but never the lender.
+    const named = namedBefore(flat, 'Beneficiary')
+    if (named && !/\bMERS\b|Electronic Registration/i.test(named)) lender = tidyLender(named)
   }
   if (lender === null) {
     // Label lost: the company line printed just above the lender's own street address.
@@ -678,7 +685,9 @@ export function instrumentFacts(input) {
     const to = /\bto\s+([A-Z][A-Za-z0-9 .,&'-]{3,80}?),\s+(?:as\s+)?trustee\b/.exec(flat)
     if (to) trustee_name = tidyPhrase(to[1], 120)
   }
-  if (trustee_name) trustee_name = fixLlc(trustee_name)
+  // OCR reads the L of "L.L.P." as I, as in "I. I.P".
+  if (trustee_name)
+    trustee_name = fixLlc(trustee_name).replace(/,?\s+[LI1l]\.\s?[LI1l]\.\s?P\.?$/, ', L.L.P')
   // "which currently has the address of 1 Main St [Street] City [City], Texas 75001 [Zip Code]
   // ("Property Address")", "which has the address of ... (herein "Property Address")".
   let property_address = null
@@ -768,6 +777,20 @@ export function instrumentFacts(input) {
       )[0],
       600,
     )
+  // A watermark across the city can change one letter ("Prisco"). The legal description names the
+  // same city ("an Addition to the City of Frisco"): where they differ by one letter, it wins.
+  const city = /\b(?:City|Town) of ([A-Za-z]{5,})\b/i.exec(legal_description ?? '')?.[1]
+  if (city) {
+    const fix = (line) =>
+      line?.replace(/(,\s*)([A-Za-z]+)(?=[\s,]+(?:[A-Za-z]+[\s,]+)?\d{5}\b)/g, (all, comma, word) =>
+        word.length === city.length &&
+        [...word.toUpperCase()].filter((c, i) => c !== city.toUpperCase()[i]).length === 1
+          ? comma + city
+          : all,
+      ) ?? null
+    property_address = fix(property_address)
+    property_address_line = fix(property_address_line)
+  }
   const condominium_rider = riderTicked(flat, 'Condominium Rider')
   const pud_rider = riderTicked(flat, 'Planned Unit Development Rider')
   const arm = riderTicked(flat, 'Adjustable Rate Rider')
@@ -2285,6 +2308,28 @@ export function personName(name) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
+// OCR can misread a lone initial ("T." as "I"). The clerk typed the same name: when all its other
+// words agree, the clerk's initial wins. Any other difference keeps the document's name.
+export function clerkInitial(name, grantors) {
+  const words = name.split(' ')
+  const at = words.findIndex((w) => w.length === 1)
+  if (at < 0 || words.filter((w) => w.length === 1).length > 1) return name
+  const rest = words.filter((_, i) => i !== at)
+  const initials = new Set(
+    grantors.flatMap((grantor) => {
+      const typed = grantor
+        .toUpperCase()
+        .split(/[^A-Z0-9'-]+/)
+        .filter(Boolean)
+      const one = typed.filter((w) => w.length === 1)
+      const others = typed.filter((w) => w.length > 1)
+      return one.length === 1 && others.sort().join(' ') === [...rest].sort().join(' ') ? one : []
+    }),
+  )
+  if (initials.size === 1) words[at] = [...initials][0]
+  return words.join(' ')
+}
+
 // One loan to write: what the county index says about it, and where its pages are.
 
 // OCR runs inside the handler: about 1.5 s a page with Vision and LiveText, documents up to 100 pages.
@@ -2352,8 +2397,9 @@ export async function writeLoans(helpers, fips, loans) {
       to: `normalized_address_${k}`,
     })
     let b = 0
-    for (const raw of rec.borrower_names ?? []) {
+    for (const printed of rec.borrower_names ?? []) {
       b++
+      const raw = clerkInitial(printed, loan.grantors ?? [])
       if (ORG.test(raw)) {
         const name = `company_${k}_${b}`
         await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
@@ -2434,13 +2480,15 @@ export function acclaimDate(value, zone) {
 export function countyHandler(county, counties, readRecord) {
   const { state, fips } = counties[county]
   return async (helpers) => {
-    const { instrumentNumber, recordDate } = readRecord(await helpers.readCapture('index-record'))
+    const { instrumentNumber, recordDate, grantors } = readRecord(
+      await helpers.readCapture('index-record'),
+    )
     // These two identify the loan: a changed clerk format must fail, never publish a wrong one.
     if (!/^[A-Z\d][\w.-]*$/i.test(instrumentNumber))
       throw new Error(`No instrument number in the ${county} index record`)
     if (!recordDate || !/^\d{4}-\d{2}-\d{2}$/.test(recordDate) || isNaN(Date.parse(recordDate)))
       throw new Error(`No recording date in the ${county} index record`)
-    const loan = { instrumentNumber, recordDate, state, county, document: 'document' }
+    const loan = { instrumentNumber, recordDate, state, county, grantors, document: 'document' }
     await writeLoans(helpers, fips, [loan])
   }
 }
