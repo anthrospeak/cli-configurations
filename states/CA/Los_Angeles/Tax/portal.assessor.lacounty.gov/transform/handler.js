@@ -1,7 +1,7 @@
 function address(street, city, zip) {
   const parts = String(street || '').trim().toUpperCase().replace(/\./g, '').split(/\s+/);
-  const number = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null;
-  const unitAt = parts.findIndex(s => /^(?:UNIT|APT|STE|#)/.test(s));
+  const number = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/.test(parts[0]) ? parts.shift() : null;
+  const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE)$|#)/.test(s));
   const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APT|STE|#)\s*/, '') : null;
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
   const pre = direction.test(parts[0]) ? parts.shift() : null;
