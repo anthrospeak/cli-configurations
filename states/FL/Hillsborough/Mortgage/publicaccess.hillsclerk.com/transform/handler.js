@@ -219,6 +219,7 @@ export function splitNames(raw, onePerLine = false) {
         p.length > 2 &&
         p.includes(' ') && // one word is a city or a stray word, not a person or company
         !['A', 'AN', 'THE'].includes(p) &&
+        !/\bLIABILITY\b|^AN? [A-Z]+ (?:LIMIT|CORP|COMP|PARTN)/.test(p) && // a company's form, not a name
         !/RESID|ADDRESS|AGREEMENT|INSTRUMENT|SUBMITTER/.test(p) && // boilerplate, not a name
         // A number belongs to an address, except in a company's name ("SAMPLE 22D LLC",
         // "4 OAKS HOLDINGS INC"): one ending in its company form, with no ZIP or street word.
@@ -2263,37 +2264,12 @@ export function normalizeAddress(text, state, county) {
 }
 
 // ---- transform ----
-// The Mortgage group of the Elephant lexicon, written by the Elephant CLI
-// (`elephant-cli transform --data-group Mortgage`). `writeLoans` below OCRs each loan's PDF with the
-// CLI's ocr() (Apple Vision and LiveText on macOS, Tesseract on Linux), reads it with `record`, and
-// writes each loan with the address it secures and its borrowers.
-//   loan -loan_has_address-> normalized_address (required since lexicon #238)
-//   parcel -parcel_has_loan-> loan            only with a Seed (parcel.json)
-//   person|company -person_has_loan|company_has_loan-> loan
-// The address is split into parts by the address rules above. A loan whose address is
-// missing or cannot be split fails with the reason: the lexicon has no place for free text, and no
-// loan without an address. With a Seed, the parcel is the Seed's own record (same content, same
-// CID), so the loan joins the county's property. Without one the group is a Seedless Mortgage
-// group, keyed by its own root CID. The CLI embeds the PDF as a source_document
-// (`transform --embed-captures`); the group has no file.
-
-// The property's seed for a record, or why the loan is held back. `parcelIdentifier` is the
-// county's own rule; without one every loan is held.
-export function seed(rec, parcelIdentifier) {
-  if (!rec.parcel_id) return { held: 'no parcel number on the document' }
-  if (!parcelIdentifier)
-    return {
-      held: 'no parcel rule for this county',
-    }
-  const parcel = parcelIdentifier(rec.parcel_id)
-  if (!parcel)
-    return { held: `parcel ${rec.parcel_id} is not in ${rec.county}'s parcel number form` }
-  if (typeof rec.property_address !== 'string')
-    return {
-      held: "no property address on the document (the property's Seed is its address and parcel)",
-    }
-  return { parcel, address: rec.property_address }
-}
+// The Mortgage group of the Elephant lexicon, from the recorded PDF ("document") and the clerk's own
+// record of it ("index-record"). The CLI's ocr() reads the PDF: Apple Vision and LiveText on macOS,
+// Tesseract on Linux.
+//   loan -> normalized_address, deed          person, company, parcel -> loan
+//   loan, deed, normalized_address, person, company, parcel -> the request of their source
+// A loan whose address is missing or cannot be split fails with the reason.
 
 const ORG =
   /\b(?:LLC|L\.L\.C|INC|TRUST|CORP|CORPORATION|COMPANY|LP|LLP|LTD|BANK|ASSOCIATION|HOLDINGS|PROPERTIES|INVESTMENTS?|PARTNERS|FUND|CHURCH|MINISTRIES)\b/i
@@ -2306,7 +2282,7 @@ const capitalize = (w) =>
 const PERSON_NAME = /^[A-Z][a-z]*(?:[ \-',.][A-Za-z][a-z]*)*$/
 
 // A borrower name as printed -> a person's name parts, or null when it is not clearly one.
-export function personName(name) {
+export function personName(name, grantors = []) {
   const words = name
     .replace(ROLE, ' ')
     .replace(/[^A-Za-z\-' ]/g, ' ')
@@ -2319,9 +2295,23 @@ export function personName(name) {
   const suffix = last && SUFFIXES[last] ? SUFFIXES[last] : null
   if (suffix) words.pop()
   if (words.length < 2) return null
+  // The clerk writes the last name first: "SAMPLE TEST JOHN ALAN" tells that John Alan Sample Test
+  // has two last names. Without the same name in the clerk's record, the last word is the last name.
+  const upper = words.map((w) => w.toUpperCase())
+  const listed = grantors.map((g) =>
+    g
+      .toUpperCase()
+      .replace(/[^A-Z' -]/g, ' ')
+      .trim()
+      .replace(/\s+/g, ' '),
+  )
+  const split = upper.findIndex(
+    (_, k) => k > 0 && listed.includes([...upper.slice(k), ...upper.slice(0, k)].join(' ')),
+  )
+  const from = split > 0 ? split : words.length - 1
   const first = capitalize(words[0])
-  const lastName = capitalize(words.at(-1))
-  const middle = words.length > 2 ? capitalize(words.slice(1, -1).join(' ')) : null
+  const lastName = capitalize(words.slice(from).join(' '))
+  const middle = from > 1 ? capitalize(words.slice(1, from).join(' ')) : null
   if (!PERSON_NAME.test(first) || !PERSON_NAME.test(lastName)) return null
   if (middle && !/^[A-Z][a-zA-Z\s\-',.]*$/.test(middle)) return null
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
@@ -2354,99 +2344,208 @@ export function clerkInitial(name, grantors) {
 // OCR runs inside the handler: about 1.5 s a page with Vision and LiveText, documents up to 100 pages.
 export const config = { timeoutMs: 300000 }
 
-// Write a Seed record. `elephant-cli transform` leaves the seed's records to the handler; `package`
-// writes them itself (reserved names). Either way it is the seed's record, so the same CID.
-async function seedRecord(writeJson, name, value) {
-  try {
-    await writeJson(name, value)
-  } catch (error) {
-    if (!/Reserved output name/.test(String(error))) throw error
+// Write one loan and everything its two sources state about it: the address it secures, its borrowers,
+// its lender and trustee, the recorded instrument and, when printed, the parcel. Every record is
+// linked to the request of the source it was read from.
+export async function writeLoan(helpers, fips, loan) {
+  const { input, readCaptureBytes, ocr, writeJson, writeRelationship } = helpers
+  const all = ocr(readCaptureBytes('document'), { engines: true })
+  // The terms, parties and address are on the first pages. Later riders can print other addresses.
+  const { fields, addresses } = record(all.slice(0, pagesToRead), loan.recordDate)
+  const rec = { ...loan, ...fields }
+  if (!addresses.length)
+    throw new Error(`Loan ${loan.instrumentNumber}: no property address on its first pages`)
+  const results = addresses.map(({ line }) => normalizeAddress(line, loan.state, loan.county))
+  const best = results.findIndex((r) => 'address' in r)
+  const result = results[Math.max(best, 0)]
+  if ('reason' in result)
+    throw new Error(
+      `Loan ${loan.instrumentNumber}: address cannot be normalized (${result.reason}): ${addresses[0].line}`,
+    )
+  rec.property_address = addresses[best].written
+  rec.trustee_name ??= printedTrustee(all)
+  await writeJson(
+    'loan',
+    laterPages(
+      toLoan(rec, fips),
+      all,
+      (rec.borrower_names ?? []).some((name) => ORG.test(name)),
+    ),
+  )
+  await writeJson('normalized_address', result.address)
+  await writeJson('deed', {
+    deed_type: loan.deedType,
+    instrument_number: loan.instrumentNumber,
+    ...(loan.book && loan.page ? { book: loan.book, page: loan.page } : {}),
+  })
+
+  const link = (type, from, to) =>
+    writeRelationship({ type, name: `rel_${from}_to_${to}`, from, to })
+  const source = async (name) => {
+    const request = input.captures?.captures.find((c) => c.name === name)?.request
+    if (!request) throw new Error(`No source request for ${name}`)
+    const stem = 'source_http_request_' + name.replace(/-/g, '_')
+    await writeJson(stem, request)
+    const document = input.capture_documents?.[name]
+    if (document) await link('source_http_request_has_source_document', stem, document)
+    return stem
+  }
+  const pdf = await source('document')
+  const index = await source('index-record')
+  await link('loan_has_address', 'loan', 'normalized_address')
+  await link('loan_has_deed', 'loan', 'deed')
+  await link('loan_has_source_http_request', 'loan', pdf)
+  await link('loan_has_source_http_request', 'loan', index)
+  await link('deed_has_source_http_request', 'deed', index)
+  await link('normalized_address_has_source_http_request', 'normalized_address', pdf)
+
+  // One record per company, however the document and the clerk spell it. The loan itself says which
+  // one is the lender and which the trustee.
+  const companies = new Map()
+  const company = async (name, from) => {
+    const key = companyKey(name)
+    if (!companies.has(key)) {
+      const entity = 'company_' + (companies.size + 1)
+      companies.set(key, { entity, from: new Set() })
+      await writeJson(entity, { name, sunbiz_document_number: null })
+      await link('company_has_loan', entity, 'loan')
+    }
+    const known = companies.get(key)
+    if (known.from.has(from)) return
+    known.from.add(from)
+    await link('company_has_source_http_request', known.entity, from)
+  }
+  let people = 0
+  const grantors = loan.grantors ?? []
+  for (const printed of rec.borrower_names ?? []) {
+    const raw = clerkInitial(printed, grantors)
+    if (ORG.test(raw)) {
+      await company(raw.trim(), pdf)
+      continue
+    }
+    const person = personName(raw, grantors)
+    if (!person) continue
+    const entity = 'person_' + ++people
+    await writeJson(entity, {
+      ...person,
+      prefix_name: null,
+      birth_date: null,
+      us_citizenship_status: null,
+      veteran_status: null,
+    })
+    await link('person_has_loan', entity, 'loan')
+    await link('person_has_source_http_request', entity, pdf)
+    if (grantors.some((grantor) => sameWords(grantor, raw)))
+      await link('person_has_source_http_request', entity, index)
+  }
+  for (const name of [rec.lender_name, rec.trustee_name])
+    if (name && COMPANY.test(name)) await company(name, pdf)
+  // The clerk's parties confirm a company of the document, or add one that it lists.
+  for (const name of [...grantors, ...(loan.grantees ?? [])])
+    if (companies.has(companyKey(name)) || COMPANY.test(name) || MERS.test(name))
+      await company(
+        MERS.test(name) ? 'Mortgage Electronic Registration Systems, Inc.' : name,
+        index,
+      )
+
+  const parcel = loan.parcel ?? printedParcel(all)
+  if (parcel) {
+    await writeJson('parcel', { parcel_identifier: parcel })
+    await link('parcel_has_loan', 'parcel', 'loan')
+    await link('parcel_has_source_http_request', 'parcel', loan.parcel ? index : pdf)
   }
 }
 
-// Write each loan with its address and its borrowers.
-export async function writeLoans(helpers, fips, loans) {
-  const { input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship } = helpers
-  if (input.parcel) await seedRecord(writeJson, 'parcel', input.parcel)
-  let k = 0
-  for (const loan of loans) {
-    k++
-    const pages = []
-    // Only the first pages: the fields are there (record reads no further), and a long document
-    // costs no more than a short one. An elephant-cli before `pages` reads every page.
-    if ('document' in loan)
-      pages.push(...ocr(readCaptureBytes(loan.document), { engines: true, pages: pagesToRead }))
-    for (const page of 'pages' in loan ? loan.pages : []) {
-      const text = {}
-      for (const engine of ['vision', 'livetext'])
-        if (page[engine]) text[engine] = await readCapture(page[engine])
-      pages.push(text)
-    }
-    const { fields, addresses } = record(pages, loan.recordDate)
-    const rec = { ...loan, ...fields }
-    // The address the loan secures: the one its document prints, or else the Seed's.
-    const seeded = input.address?.unnormalized_address
-    if (!addresses.length && seeded) addresses.push({ written: seeded, line: seeded })
-    if (!addresses.length)
-      throw new Error(`Loan ${loan.instrumentNumber}: no property address on its first pages`)
-    const results = addresses.map(({ line }) => normalizeAddress(line, loan.state, loan.county))
-    const best = results.findIndex((r) => 'address' in r)
-    const result = results[Math.max(best, 0)]
-    if ('reason' in result)
-      throw new Error(
-        `Loan ${loan.instrumentNumber}: address cannot be normalized (${result.reason}): ${addresses[0].line}`,
+// A lender or trustee that is a company, not a person.
+const COMPANY =
+  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
+const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
+
+// "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
+function companyKey(name) {
+  if (MERS.test(name)) return 'MERS'
+  return name
+    .toUpperCase()
+    .replace(/&/g, ' AND ')
+    .replace(/\b([A-Z])\.(?=[A-Z]\b|\s|$)/g, '$1')
+    .replace(/[^A-Z0-9 ]/g, ' ')
+    .replace(/\b(?:THE|LLC|INC|CORP|CORPORATION|CO|COMPANY|LTD|LP|LLP|PLLC|NA|FSB)\b/g, ' ')
+    .replace(/\s+/g, '')
+}
+
+const words = (name) =>
+  name
+    .toUpperCase()
+    .split(/[^A-Z0-9'-]+/)
+    .filter((w) => w.length > 1)
+    .sort()
+    .join(' ')
+const sameWords = (a, b) => words(a) === words(b)
+
+const engineTexts = (pages) =>
+  ['vision', 'livetext', 'tesseract']
+    .filter((engine) => pages.every((page) => typeof page[engine] === 'string'))
+    .map((engine) => pages.map((page) => page[engine]).join('\n'))
+
+// The parcel the document prints, in this county's format. A wrong digit would name another
+// property, so every OCR engine has to read the same number.
+function printedParcel(pages) {
+  const read = engineTexts(pages).map((text) => countyParcel(parcelId(text) ?? ''))
+  return read.length && read.every((id) => id && id === read[0]) ? read[0] : null
+}
+
+// 'Example Trustee Services, LLC, 1 Test St, City, VA 20000 (herein "Trustee")': the address stands
+// between the name and its role.
+function printedTrustee(pages) {
+  for (const text of engineTexts(pages.slice(0, 2))) {
+    const m =
+      /\(herein\s*["“]Borrower["”]\),\s*([A-Z][^()\d]{4,80}?),\s+\d[^()]{8,120}\(\s*herein\s*["“]Trustee/.exec(
+        text.replace(/\s+/g, ' '),
       )
-    if (rec.property_address) rec.property_address = addresses[best].written
-    const { address } = result
-    const loanName = `loan_${k}`
-    await writeJson(loanName, toLoan(rec, fips))
-    if (input.parcel)
-      await writeRelationship({
-        type: 'parcel_has_loan',
-        name: `parcel_has_loan_${k}`,
-        from: 'parcel',
-        to: loanName,
-      })
-    await writeJson(`normalized_address_${k}`, address)
-    await writeRelationship({
-      type: 'loan_has_address',
-      name: `loan_has_address_${k}`,
-      from: loanName,
-      to: `normalized_address_${k}`,
-    })
-    let b = 0
-    for (const printed of rec.borrower_names ?? []) {
-      b++
-      const raw = clerkInitial(printed, loan.grantors ?? [])
-      if (ORG.test(raw)) {
-        const name = `company_${k}_${b}`
-        await writeJson(name, { name: raw.trim(), sunbiz_document_number: null })
-        await writeRelationship({
-          type: 'company_has_loan',
-          name: `company_has_loan_${k}_${b}`,
-          from: name,
-          to: loanName,
-        })
-        continue
-      }
-      const person = personName(raw)
-      if (!person) continue
-      const name = `person_${k}_${b}`
-      await writeJson(name, {
-        ...person,
-        prefix_name: null,
-        birth_date: null,
-        us_citizenship_status: null,
-        veteran_status: null,
-      })
-      await writeRelationship({
-        type: 'person_has_loan',
-        name: `person_has_loan_${k}_${b}`,
-        from: name,
-        to: loanName,
-      })
-    }
+    if (m) return m[1].trim()
   }
+  return null
+}
+
+// What only the later pages state: the riders attached, how the home is used, a credit line.
+function laterPages(loan, pages, companyBorrower) {
+  const join = (list) =>
+    list
+      .map((page) => page.vision || page.tesseract || page.livetext || '')
+      .join(' ')
+      .replace(/\s+/g, ' ')
+  const full = join(pages)
+  const riders = join(pages.slice(3))
+  if (/\bthis (?:fixed\s*\/\s*)?adjustable rate rider is made\b/i.test(riders))
+    loan.interest_rate_type = 'Adjustable'
+  if (/\bthis (?:planned unit development|PUD) rider is made\b/i.test(riders))
+    loan.planned_unit_development_rider_indicator = true
+  if (/\bthis condominium rider is made\b/i.test(riders)) loan.condominium_rider_indicator = true
+  const released = /occupancy.{0,80}deleted/i.test(riders)
+  if (/\bthis second home rider is made\b/i.test(riders)) loan.occupancy = 'SecondHome'
+  else if (/\bthis (?:1-4 family|investment property) rider is made\b/i.test(riders) && released)
+    loan.occupancy = 'Investment'
+  else if (
+    !loan.occupancy &&
+    !companyBorrower && // the form's standard wording, also when a company borrows
+    !released &&
+    /\b(?:must|shall) occupy.{0,80}property as borrower['’]?s principal residence/i.test(full)
+  )
+    loan.occupancy = 'PrimaryResidence'
+  // The most a credit line can reach is not the balance of a note.
+  if (
+    /\bequity line of credit\b|\bcredit line deed of trust\b/i.test(full) &&
+    /maximum principal/i.test(full)
+  )
+    loan.note_amount = null
+  return loan
+}
+
+// This county's parcel number, as the folio, 034344-0000. Anything else is not one.
+function countyParcel(printed) {
+  const id = printed.toUpperCase().replace(/[^0-9A-Z]/g, '')
+  const m = /^\d{10}$/.exec(id)
+  return m ? (m[1] ?? m[0]) : null
 }
 
 // ---- dates ----
@@ -2496,16 +2595,15 @@ export function acclaimDate(value, zone) {
 export function countyHandler(county, counties, readRecord) {
   const { state, fips } = counties[county]
   return async (helpers) => {
-    const { instrumentNumber, recordDate, grantors } = readRecord(
-      await helpers.readCapture('index-record'),
-    )
+    const entry = readRecord(await helpers.readCapture('index-record'))
+    const { instrumentNumber, recordDate } = entry
     // These two identify the loan: a changed clerk format must fail, never publish a wrong one.
     if (!/^[A-Z\d][\w.-]*$/i.test(instrumentNumber))
       throw new Error(`No instrument number in the ${county} index record`)
     if (!recordDate || !/^\d{4}-\d{2}-\d{2}$/.test(recordDate) || isNaN(Date.parse(recordDate)))
       throw new Error(`No recording date in the ${county} index record`)
-    const loan = { instrumentNumber, recordDate, state, county, grantors, document: 'document' }
-    await writeLoans(helpers, fips, [loan])
+    const deedType = entry.deedType ?? 'Mortgage'
+    await writeLoan(helpers, fips, { ...entry, state, county, deedType })
   }
 }
 
@@ -2519,6 +2617,10 @@ export function readRecord(text) {
   return {
     instrumentNumber: String(item.Instrument ?? '').trim(),
     recordDate: easternDate(item.RecordDate * 1000),
+    grantors: item.PartiesOne ?? [],
+    grantees: item.PartiesTwo ?? [],
+    book: item.BookNum ? String(item.BookNum) : null,
+    page: item.PageNum ? String(item.PageNum) : null,
   }
 }
 
