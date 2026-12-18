@@ -1,0 +1,260 @@
+// County of Ventura RMA, Ventura_County_Parcels (2018 snapshot).
+// Select the property columns at the service. Owner and mailing data are excluded.
+const endpoint =
+  'https://services5.arcgis.com/umIjvohPcWJU5ij6/arcgis/rest/services/Ventura_County_Parcels/FeatureServer/0/query'
+const fields =
+  'APN,APN_SUFFIX,APN10,APN_STATUS,MULTI,VOID_YR,SITUS,SITUS_NR,SITUS_DIR,SITUS_STRE,SITUS_TYP,SITUS_UNIT,CONDO_UNIT,CONDO_BLDG,MH_SPACE,TRACT,BLK,LOT,LOT_SUB,MAP_NR,SITE_USE,ZONE,YR_BLT,DT_SALE,DOC_NR,DOC_DT,DOC_TYPE,EFF_DOC_DT'
+const text = (value) =>
+  String(value ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+function query(id) {
+  if (typeof id !== 'string' || !/^(?!0{9}|9{9})\d{9,10}$/.test(id))
+    throw Error('Expected Ventura APN or APN10')
+  return {
+    where: [(id.length === 10 ? 'APN10' : 'APN') + "='" + id + "'"],
+    outFields: [fields],
+    outSR: ['4326'],
+    returnGeometry: ['false'],
+    returnCentroid: ['true'],
+    f: ['json'],
+  }
+}
+const invalid =
+  /\b(?:UNKNOWN|NONE|NULL|NA|N A|TBD|TBA|UNK|UNNAMED|UNASSIGNED|UNAVAILABLE|VARIOUS|MULTIPLE|UNDETERMINED|NOT ASSIGNED|NOT AVAILABLE|NO ADDRESS|NO STREET|NO SITUS|VACANT|PO BOX|INVALID|REDACTED|PRIVATE|TEST|X+)\b/
+function site(a) {
+  const number = text(a.SITUS_NR),
+    pre = text(a.SITUS_DIR),
+    name = text(a.SITUS_STRE)
+  const type = text(a.SITUS_TYP),
+    rawUnit = text(a.SITUS_UNIT)
+  const unit = rawUnit.replace(/^(?:UNIT |APT |STE |SUITE |#)\s*/, '')
+  const full = [number, pre, name, type, rawUnit].filter(Boolean).join(' ')
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    (pre && !/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(pre)) ||
+    !/[A-Z]/.test(name) ||
+    /^\d+ /.test(name) ||
+    /[^A-Z0-9 '.-]/.test(name) ||
+    invalid.test(full) ||
+    /^(?:UNIT|APT|STE|BLDG|SUITE|SPACE|LOT)$/.test(unit) ||
+    /\b(?:UNIT|STE|APT|SUITE|LOT|SPACE|BLDG|TRAILER|N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
+    text(a.SITUS) !== full
+  )
+    throw Error('Missing, ambiguous or conflicting property situs')
+  if (
+    (rawUnit && (!/^[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(unit) || /^(?:0+|\d+-\d+)$/.test(unit))) ||
+    [a.CONDO_UNIT, a.MH_SPACE].some((v) => text(v) && text(v).replace(/^#/, '') !== unit) ||
+    text(a.CONDO_BLDG)
+  )
+    throw Error('Ambiguous unit or building')
+  const expanded = {
+    AV: 'AVE',
+    BL: 'BLVD',
+    CI: 'CIR',
+    HY: 'HWY',
+    PK: 'PKWY',
+    PLZ: 'PLZ',
+    WY: 'WAY',
+    TR: 'TRL',
+    TE: 'TER',
+  }
+  const end = expanded[type] || type
+  const known =
+    'ALY AVE BLVD CIR CT DR EXPY FWY HWY LN LOOP PKWY PL PLZ RD SQ ST TER TRL WAY CV PT ROW PATH RTE RUN WALK XING'.split(
+      ' ',
+    )
+  if ((type && !known.includes(end)) || (!type && known.includes(name.split(' ').at(-1))))
+    throw Error('Ambiguous situs suffix')
+  return {
+    street_number: number,
+    street_pre_directional_text: pre || null,
+    street_name: name,
+    street_suffix_type: end ? end[0] + end.slice(1).toLowerCase() : null,
+    street_post_directional_text: null,
+    route_number: null,
+    unit_identifier: unit || null,
+    city_name: null,
+    county_name: 'Ventura',
+    state_code: 'CA',
+    country_code: 'US',
+    postal_code: null,
+    plus_four_postal_code: null,
+  }
+}
+function date(value) {
+  const d = text(value)
+  if (!d || /^0+$/.test(d)) return null
+  const iso = d.slice(0, 4) + '-' + d.slice(4, 6) + '-' + d.slice(6)
+  if (
+    !/^\d{8}$/.test(d) ||
+    d <= '19000101' ||
+    d > '20181129' ||
+    !Number.isFinite(Date.parse(iso)) ||
+    new Date(iso).toISOString().slice(0, 10) !== iso
+  )
+    throw Error('Invalid transfer date in 2018 extract')
+  return iso
+}
+function history(a) {
+  const sale = date(a.DT_SALE)
+  const kind = { GD: 'Grant Deed', QD: 'Quitclaim Deed' }[text(a.DOC_TYPE)]
+  // Other document codes alone do not establish a transfer. Never attach a
+  // subsequent recorded document to a different sale date.
+  const recorded = kind ? date(a.DOC_DT) : null
+  if (recorded && text(a.EFF_DOC_DT) && date(a.EFF_DOC_DT) !== recorded)
+    throw Error('Ambiguous effective and document dates')
+  if (recorded && typeof a.DOC_NR !== 'string' && a.DOC_NR != null)
+    throw Error('Expected instrument number as text')
+  const instrument = text(a.DOC_NR)
+  if (recorded && instrument && !/^(?!0+$)\d+$/.test(instrument)) throw Error('Invalid deed number')
+  const days = [...new Set([sale, recorded].filter(Boolean))].sort().reverse()
+  return days.map((day) => ({
+    day,
+    deed:
+      day === recorded
+        ? { deed_type: kind, ...(instrument ? { instrument_number: instrument } : {}) }
+        : null,
+  }))
+}
+function record(data, id) {
+  query(id)
+  if (
+    data.error ||
+    data.exceededTransferLimit ||
+    data.spatialReference?.wkid !== 4326 ||
+    !Array.isArray(data.features) ||
+    data.features.length !== 1
+  )
+    throw Error('Incomplete, missing or duplicate parcel')
+  const feature = data.features[0],
+    a = feature.attributes
+  if (
+    typeof a.APN !== 'string' ||
+    !/^\d{9}$/.test(a.APN) ||
+    typeof a.APN_SUFFIX !== 'string' ||
+    !/^\d$/.test(a.APN_SUFFIX) ||
+    a.APN + a.APN_SUFFIX !== a.APN10 ||
+    (id !== a.APN10 && id !== a.APN) ||
+    a.MULTI !== 1 ||
+    text(a.VOID_YR) ||
+    text(a.APN_STATUS) ||
+    fields.split(',').some((k) => !Object.hasOwn(a, k))
+  )
+    throw Error('Mismatched, multi-part or inactive parcel')
+  const address = site(a),
+    transfers = history(a)
+  if (!transfers.length) throw Error('No dated sale or supported deed')
+  return { feature, a, address, transfers }
+}
+function point(longitude, latitude) {
+  if (
+    !Number.isFinite(longitude) ||
+    !Number.isFinite(latitude) ||
+    longitude < -121 ||
+    longitude > -118 ||
+    latitude < 33 ||
+    latitude > 35
+  )
+    throw Error('Invalid Ventura coordinates')
+  return { longitude, latitude }
+}
+function propertyData(a) {
+  const p = {
+    parcel_identifier: a.APN10,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
+  }
+  const tract = text(a.TRACT)
+  if (tract && !/^0+$/.test(tract)) p.subdivision = 'TRACT ' + tract
+  const zone = text(a.ZONE)
+  if (zone && !invalid.test(zone) && zone !== 'N/A') p.zoning = zone
+  const year = text(a.YR_BLT)
+  if (/^(?:18|19|20)\d{2}$/.test(year) && +year <= 2018) p.property_structure_built_year = +year
+  // Ventura Public Works, Assessment Formula and Impervious Factors, Appendix A.
+  const use = text(a.SITE_USE)
+  if (['1110', '1111', '1112', '1128', '1129', '1160'].includes(use))
+    p.property_usage_type = 'Residential'
+  if (use === '2020') p.property_usage_type = 'Manufacturing'
+  if (use === '4100') p.property_usage_type = 'GolfCourse'
+  if (use === '6900') p.property_usage_type = 'Church'
+  return p
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const list = input.captures.captures,
+    cap = list[0],
+    req = cap?.request
+  const q = req?.multiValueQueryString
+  const id = /^APN(?:10)?='(\d{9,10})'$/.exec(q?.where?.[0])?.[1]
+  if (
+    list.length !== 1 ||
+    cap.name !== 'parcel' ||
+    req.method !== 'GET' ||
+    req.url !== endpoint ||
+    !id ||
+    (input.parcel_id != null && input.parcel_id !== id) ||
+    (input.parcel != null && input.parcel.parcel_identifier !== id)
+  )
+    throw Error('Invalid Ventura capture')
+  const expected = query(id)
+  if (
+    Object.keys(expected).length !== Object.keys(q).length ||
+    Object.keys(expected).some(
+      (k) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== expected[k][0],
+    )
+  )
+    throw Error('Conflicting parcel query')
+  const { a, feature, address, transfers } = record(JSON.parse(await readCapture('parcel')), id)
+  const center = feature.centroid ? point(feature.centroid.x, feature.centroid.y) : {}
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
+  async function emit(name, value, type = name) {
+    await writeJson(name, value)
+    await link(type + '_has_source_http_request', name, 'source_http_request')
+  }
+  await writeJson('source_http_request', req)
+  await link(
+    'source_http_request_has_source_document',
+    'source_http_request',
+    input.capture_documents.parcel,
+  )
+  await emit('property', propertyData(a))
+  await emit('normalized_address', address)
+  await link('property_has_address', 'property', 'normalized_address')
+  await emit('location', {
+    township: null,
+    range: null,
+    section: null,
+    block: text(a.BLK) || null,
+    lot: text(a.LOT) ? [text(a.LOT), text(a.LOT_SUB)].filter(Boolean).join(' ') : null,
+    ...center,
+  })
+  await link('property_has_location', 'property', 'location')
+  const description = transfers
+    .map(
+      (t) =>
+        t.day + (t.deed ? ' ' + t.deed.deed_type + ' ' + (t.deed.instrument_number || '') : ''),
+    )
+    .join(', ')
+  await emit('file', {
+    name: 'Ventura County parcel ' + a.APN10 + ' (2018 GIS extract) ' + description,
+    original_url:
+      endpoint +
+      '?' +
+      Object.keys(expected)
+        .map((key) => key + '=' + encodeURIComponent(expected[key][0]).replaceAll("'", '%27'))
+        .join('&'),
+  })
+  await link('property_has_file', 'property', 'file')
+  // Only the most recent event can take the singular primary and file links.
+  for (const [i, t] of transfers.entries()) {
+    const key = 'sales_history_' + (i + 1)
+    await emit(key, { ownership_transfer_date: t.day }, 'sales_history')
+    if (!i) {
+      await link('property_has_sales_history', 'property', key)
+      await link('sales_history_has_file', key, 'file')
+    }
+  }
+}
