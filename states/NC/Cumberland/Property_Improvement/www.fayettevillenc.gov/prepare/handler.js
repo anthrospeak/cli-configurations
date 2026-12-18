@@ -1,0 +1,207 @@
+const directory =
+  'https://www.fayettevillenc.gov/files/sharedassets/main/v/1/development-services/documents/building-reports/'
+const clean = (s) =>
+  String(s ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+function stamp(date) {
+  if (
+    typeof date !== 'string' ||
+    !/^20\d\d-\d\d-\d\d$/.test(date) ||
+    !Number.isFinite(Date.parse(date)) ||
+    new Date(date).toISOString().slice(0, 10) !== date
+  )
+    throw Error('Invalid report date')
+  return date.slice(5) + '-' + date.slice(2, 4)
+}
+// Only a complete published weekly interval is identifiable. No per-permit
+// issue day is supplied in these files.
+function report(from, to) {
+  const path = 'weekly-building-report-' + stamp(from) + '-thru-' + stamp(to) + '.csv'
+  const days = (Date.parse(to) - Date.parse(from)) / 86400000
+  if (days !== 4 && days !== 6)
+    throw Error('Supply the exact start and end of a published five- or seven-day report')
+  return directory + path
+}
+function rows(csv) {
+  const data = []
+  let field = '',
+    row = [],
+    quoted = false,
+    closed = false
+  const text = csv.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n') + '\n'
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted) {
+      if (c !== '"') field += c
+      else if (text[i + 1] === '"') {
+        field += '"'
+        i++
+      } else {
+        quoted = false
+        closed = true
+      }
+    } else if (c === ',' || c === '\n') {
+      row.push(field.trim())
+      field = ''
+      closed = false
+      if (c === '\n') {
+        if (row.some(Boolean)) data.push(row)
+        row = []
+      }
+    } else if (closed) throw Error('Invalid CSV after quoted value')
+    else if (c === '"') {
+      if (field) throw Error('Invalid CSV quote')
+      quoted = true
+    } else field += c
+  }
+  if (
+    quoted ||
+    data.shift()?.join(',') !==
+      'Type,SubType,ProjectName,PemitNumber,Property,LotNumber,PropertyOwner,Contractor,Units,SquareFeet,EstimatedTotal'
+  )
+    throw Error('Invalid building report')
+  const permits = new Map()
+  for (const fields of data) {
+    const id = fields[3]
+    if (fields.length !== 11) throw Error('Incomplete permit row')
+    if (!id && !fields.slice(0, 8).some(Boolean)) continue
+    if (!/^(?:BLDG |DEM)20\d\d-\d{5}$/.test(id) || permits.has(id))
+      throw Error('Missing or repeated permit number')
+    permits.set(id, fields)
+  }
+  return permits
+}
+function situs(line) {
+  const m =
+    /^([1-9]\d{0,6}[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9' -]*) (ST|DR|RD|AVE|LN|CT|CIR|BLVD|PL|WAY|TRL|HWY|PKWY|MALL|TER|LOOP|RUN|PT|PATH)(?: (N|S|E|W|NE|NW|SE|SW))?(?: (?:APT |UNIT |STE |#)([A-Z0-9-]+))?$/.exec(
+      line,
+    )
+  if (
+    !m ||
+    !/[A-Z]/.test(m[3]) ||
+    /\b(UNKNOWN|UNK|UNASSIGNED|UNNAMED|VACANT|NONE|NULL|N A|NA|NO ADDRESS|NO SITUS|NO SITE|NO NAME|NO STREET|NOT ASSIGNED|NOT AVAILABLE|NOT PROVIDED|NOT APPLICABLE|UNAVAILABLE|UNDETERMINED|UNDEVELOPED|TAX PARCEL|UNADDRESSED|TEMPORARY|UNDESIGNATED|TO BE DETERMINED|VARIOUS|UNDEFINED|TBD|TBA|PENDING|MULTIPLE|ADDRESS|UNIT|APT|STE|SUITE|LOT|BLOCK)\b/.test(
+      m[3],
+    ) ||
+    /^(?:[A-Z]|\d+) /.test(m[3]) ||
+    /\b\d+\b/.test(m[3]) ||
+    (m[6] && /^(?:0+|NA|UNKNOWN|NONE|NULL|TBD|UNASSIGNED|-+)$/.test(m[6]))
+  )
+    throw Error('Missing or ambiguous Cumberland location')
+  return {
+    street_number: m[1],
+    street_pre_directional_text: m[2] || null,
+    street_name: m[3],
+    street_suffix_type: m[4][0] + m[4].slice(1).toLowerCase(),
+    street_post_directional_text: m[5] || null,
+    unit_identifier: m[6] || null,
+    route_number: null,
+    city_name: null,
+    county_name: 'Cumberland',
+    state_code: 'NC',
+    country_code: 'US',
+    postal_code: null,
+    plus_four_postal_code: null,
+  }
+}
+function permit(fields) {
+  if (!fields) throw Error('Permit not present')
+  const [type, subtype, project, id, street, , , contractor] = fields
+  if (/\bTEST\b/i.test(subtype + ' ' + project)) throw Error('Test permit')
+  const address = situs(clean(street))
+  const description = clean(project)
+    .replace(/^CITY OF FAYETTEVILLE - /, '')
+    .replace(/\./g, '')
+    .replace(
+      /\b(STREET|DRIVE|AVENUE|ROAD|LANE|COURT)\b/g,
+      (s) => ({ STREET: 'ST', DRIVE: 'DR', AVENUE: 'AVE', ROAD: 'RD', LANE: 'LN', COURT: 'CT' })[s],
+    )
+  if (!description.startsWith(clean(street))) throw Error('Project street does not corroborate Property')
+  let tail = description.slice(clean(street).length)
+  // The project can specify an individual unit after repeating the parcel street.
+  // Only take one terminal unit with no other unit or building designation.
+  const unit = /^(?: *- *([A-Z][A-Z '-]+))? (?:UNIT|APT|STE|SUITE) ([A-Z0-9-]+)$/.exec(tail)
+  if (unit) {
+    if (
+      address.unit_identifier ||
+      /\b(?:UNIT|SUITE|STE|APT|BLDG|BUILDING|LOT|TEST)\b/.test(unit[1] || '')
+    )
+      throw Error('Conflicting project unit')
+    address.unit_identifier = situs(clean(street) + ' UNIT ' + unit[2]).unit_identifier
+    tail = ''
+  }
+  const locality = /^(?: *- *[A-Z][A-Z '-]+)?[, ]+FAYETTEVILLE,? NC(?: (\d{5}))?$/.exec(tail)
+  if (locality && !/\b(?:UNIT|SUITE|STE|APT|BLDG|BUILDING|LOT|TEST)\b/.test(tail))
+    tail = ' FAYETTEVILLE NC' + (locality[1] ? ' ' + locality[1] : '')
+  if (
+    (tail &&
+      !/^(?:,? FAYETTEVILLE,? NC(?: \d{5})?| NEW BUILD| *- *[A-Z][A-Z '-]+|, JOB \d+)$/.test(tail)) ||
+    /\b(?:UNIT|SUITE|STE|APT|BLDG|BUILDING|LOT|TEST)\b|#/.test(tail)
+  )
+    throw Error('Unresolved project location or unit')
+  const city = /^,? (FAYETTEVILLE),? NC(?: (\d{5}))?$/.exec(tail)
+  if (city) {
+    address.city_name = city[1]
+    if (city[2] && !/^28\d{3}$/.test(city[2])) throw Error('Invalid postal code')
+    address.postal_code = city[2] || null
+  }
+  let kind, action
+  if (
+    type === 'Single-Family Dwelling' &&
+    /New Detached Single Family Home Construction$/.test(subtype)
+  ) {
+    kind = 'ResidentialConstruction'
+    action = 'New'
+  } else if (type === 'Fire Damage') {
+    kind = 'GeneralBuilding'
+    action = null
+  } else if (type === 'Complete Demolition') {
+    kind = 'Demolition'
+    action = 'Remove'
+  } else if (type === 'Renovation' || (!type && /\/(Interior|Exterior) Renovation$/.test(subtype))) {
+    kind = 'GeneralBuilding'
+    action = 'Alteration'
+  } else throw Error('Unsupported building permit category')
+  if ((kind === 'Demolition') !== id.startsWith('DEM')) throw Error('Inconsistent permit category')
+  const improvement = {
+    permit_number: id,
+    improvement_type: kind,
+    improvement_action: action,
+    improvement_status: null,
+    completion_date: null,
+    contractor_type: null,
+  }
+  // The names after the slash may identify a different contact. Only
+  // use a legal business and its explicitly paired representative.
+  const company = /^([^/]+?\b(?:LLC|INC|CORP)\.?)-([A-Z'-]+) ([A-Z'-]+)(?:\/|$)/.exec(clean(contractor))
+  return { address, improvement, company, subtype }
+}
+async function get(tools, from, to) {
+  const response = await tools.http.request({ url: report(from, to), method: 'GET' })
+  if (response.status !== 200) throw Error('No weekly CSV for this interval, HTTP ' + response.status)
+  return { response, permits: rows(response.text()) }
+}
+export async function list({ from, to, params, tools }) {
+  if (Object.keys(params || {}).length) throw Error('Dates only')
+  const { permits } = await get(tools, from, to)
+  const result = []
+  for (const [request_identifier, fields] of permits) {
+    if (/\bTEST\b/i.test(fields[1] + ' ' + fields[2])) continue
+    result.push({ request_identifier, report_from: from, report_to: to })
+  }
+  return result
+}
+export async function fetch({ input, params, tools }) {
+  if (
+    Object.keys(params || {}).length ||
+    Object.keys(input || {})
+      .sort()
+      .join(',') !== 'report_from,report_to,request_identifier' ||
+    typeof input.request_identifier !== 'string'
+  )
+    throw Error('Expected only the listed permit and reporting interval')
+  const { response, permits } = await get(tools, input.report_from, input.report_to)
+  permit(permits.get(input.request_identifier))
+  await tools.capture.save('report', response)
+}
