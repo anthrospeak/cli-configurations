@@ -21,9 +21,27 @@ function situs(card) {
     unit_identifier: null,
     route_number: null,
   };
-  if (addresses.length !== 1) return address;
-  const parts = addresses[0].trim().toUpperCase().split(/\s+/);
-  if (!/^\d+[A-Z]?$/.test(parts[0])) return address;
+  const details = card.parcel.sections[0][0];
+  if (details.length !== 1 || details[0].id !== card.id || card.active !== true)
+    throw Error('Ambiguous assessor schedule');
+  const clean = (v) => v.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (addresses.length !== 1 || typeof addresses[0] !== 'string')
+    throw Error('Expected one assessor situs');
+  let street = clean(addresses[0]);
+  const listed = details[0].address_list;
+  if (listed != null) {
+    const sites = Array.isArray(listed) ? listed : JSON.parse(listed);
+    if (sites.length !== 1 || clean(sites[0]) !== street) throw Error('Conflicting assessor situs');
+  }
+  const unit = street.match(/ (?:#\s*|(?:UNIT|APT|STE|SUITE)\s+#?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/);
+  if (unit) {
+    address.unit_identifier = unit[1];
+    street = street.slice(0, unit.index);
+  }
+  if (/[#,;/]|\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|UNASSIGNED|TBD)\b/.test(street))
+    throw Error('Ambiguous street or unit');
+  const parts = street.split(' ');
+  if (!/^[1-9]\d*[A-Z]?$/.test(parts[0])) throw Error('Missing situs number');
   address.street_number = parts.shift();
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
   if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
@@ -36,7 +54,9 @@ function situs(card) {
     address.street_suffix_type = suffix;
     parts.pop();
   }
-  if (parts.length && !parts.some((s) => direction.test(s))) address.street_name = parts.join(' ');
+  if (!parts.length || parts.some((s) => direction.test(s)) || !/[A-Z]/.test(parts.join(' ')))
+    throw Error('Missing or ambiguous situs street');
+  address.street_name = parts.join(' ');
   return address;
 }
 
@@ -49,7 +69,7 @@ function location(card, legal) {
     section: null,
   };
   // Use the assessor center only when both coordinates agree with the parcel
-  // extent. Retain the extent midpoint fallback for cards without a center.
+  // extent. An extent midpoint need not lie within a parcel.
   const points = Array.from((card.parcel.bounds || '').matchAll(/(-\d+\.\d+)\s+(\d+\.\d+)/g));
   if (points.length) {
     const extent = (i) => {
@@ -61,8 +81,10 @@ function location(card, legal) {
     const x = Number(card.ctx);
     const y = Number(card.cty);
     const inside = x >= west && x <= east && y >= south && y <= north;
-    location.longitude = inside ? x : (west + east) / 2;
-    location.latitude = inside ? y : (south + north) / 2;
+    if (inside) {
+      location.longitude = x;
+      location.latitude = y;
+    }
   }
   return location;
 }
@@ -89,6 +111,7 @@ function parcelProperty(card) {
   if (plat) property.subdivision = plat[1];
   if (details.zone?.trim()) property.zoning = details.zone.trim();
   const buildings = sections[2]?.[0] ?? [];
+  if (buildings.some((b) => b.id != null && b.id !== id)) throw Error('Building schedule mismatch');
   if (buildings.length === 1) {
     const { YearBlt, UnitCount, ResStyle } = buildings[0];
     if (Number.isInteger(YearBlt) && YearBlt >= 1000) {
@@ -215,13 +238,7 @@ function structureFor(b) {
     structure.finished_basement_area = finished;
     if (total !== null) structure.unfinished_basement_area = total - finished;
   }
-  // Above-grade residential space excludes the separately itemized garage and basement.
-  const first = area(b.FirstFlrArea);
-  const upper = area(b.AboveFirstFlrArea);
-  if (first > 0 && upper !== null && first + upper === area(b.AboveGradeArea)) {
-    structure.finished_base_area = first;
-    structure.finished_upper_story_area = upper;
-  }
+  // Above-grade floor area does not establish the finished area.
   // A bi-level's lower story may be below grade.
   const stories = b.ResStyle?.match(/^(\d+(?:\.5)?) STORY$/i);
   if (stories) structure.number_of_stories = Number(stories[1]);
@@ -230,7 +247,7 @@ function structureFor(b) {
 
 function spaces(b, structure) {
   const layouts = [];
-  function add(type, index, size = null, finished = true) {
+  function add(type, index, size, finished) {
     layouts.push({
       flooring_material_type: null,
       has_windows: null,
@@ -265,29 +282,12 @@ function spaces(b, structure) {
       is_finished: finished,
     });
   }
-  const above = area(b.AboveGradeArea);
-  if (above > 0) add('Living Area', 1, above);
-  const beds = area(b.Beds);
-  if (beds > 0 && beds <= 100) {
-    for (let i = 1; i <= beds; i++) add('Bedroom', i);
-  }
-  const baths = String(b.Baths ?? '')
-    .trim()
-    .match(/^(\d{1,2})(?:\.(0|5)0*)?$/);
-  if (baths) {
-    for (let i = 1; i <= Number(baths[1]); i++) add('Full Bathroom', i);
-    if (baths[2] === '5') add('Half Bathroom / Powder Room', 1);
-  }
+  // Room counts cannot supply the finish flag required by layout.
+  // Only a wholly finished or wholly unfinished basement has a known flag.
   const basement = area(b.TotalBSMT);
-  if (basement > 0 && structure.finished_basement_area != null)
+  if (basement > 0 && [0, basement].includes(structure.finished_basement_area))
     add('Basement', 1, basement, basement === structure.finished_basement_area);
-  const garage = area(b.GarageArea_Sum);
-  const kind = {
-    'Built In': 'Attached Garage',
-    Attached: 'Attached Garage',
-    Detached: 'Detached Garage',
-  };
-  if (garage > 0 && kind[b.GarType]) add(kind[b.GarType], 1, garage, false);
+  // The card does not report garage finish, which layout requires.
   return layouts;
 }
 
@@ -296,6 +296,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const request = input.captures.captures.find((c) => c.name === 'card').request;
   const id = card.id;
   if (
+    input.captures.captures.filter((c) => c.name === 'card').length !== 1 ||
     !card.active ||
     !/^\d{10}$/.test(id) ||
     card.parcel.header.par !== id ||
@@ -305,6 +306,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Parcel mismatch');
   const sections = card.parcel.sections;
+  const site = situs(card);
   const property = parcelProperty(card);
   await writeJson('source_http_request', request);
   await writeJson('property', property);
@@ -358,7 +360,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       });
     }
   }
-  await writeJson('normalized_address', situs(card));
+  await writeJson('normalized_address', site);
   await writeJson('location', location(card, property.property_legal_description_text));
   for (const [key, to] of [
     ['address', 'normalized_address'],
