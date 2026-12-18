@@ -1,21 +1,59 @@
 // Restrict the split to a full platted description with a single lot.
 function plat(legal) {
   return /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
-    legal?.trim(),
+    legal?.trim().replace(/\s+SQ\d{11}$/, ''),
   )
 }
 
 function property(row) {
-  const legal = [row.LEGAL1, row.LEGAL2, row.LEGAL3, row.LEGAL4, row.LEGAL5]
+  // The published GIS dictionary identifies LEGAL5 as a former tax code.
+  const legal = [row.LEGAL1, row.LEGAL2, row.LEGAL3, row.LEGAL4]
     .map((line) => line?.trim())
     .filter(Boolean)
     .join(' ')
-  const description = legal || row.LEGAL?.trim() || null
+    .replace(/\s+/g, ' ')
+  const description = legal || null
   return {
     parcel_identifier: row.PARCEL,
-    subdivision: plat(description)?.[1] ?? null,
+    subdivision: plat(description)?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
+    zoning: row.CURZONE_OL?.trim() || null,
     property_legal_description_text: description,
+    // Regional Parcels describes the parcel itself and does not establish a building type.
     property_type: 'LandParcel',
+  }
+}
+
+// The jurisdiction is a municipal boundary overlay, not a postal city. Never copy
+// an unincorporated county label or the owner's mailing ZIP into the situs.
+function municipality(value) {
+  const name = value?.trim().toUpperCase()
+  return ['TUCSON', 'SOUTH TUCSON', 'MARANA', 'ORO VALLEY', 'SAHUARITA'].includes(name)
+    ? name
+    : null
+}
+
+function parcelAddress(row) {
+  if (row.ADR_STATUS?.trim() !== 'ONE') throw Error('No unique property street')
+  const address = normalize(row.ADDRESS_OL)
+  const town = municipality(row.JURIS_OL)
+  if (town) address.municipality_name = town
+  return address
+}
+
+function location(row, legal) {
+  const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
+  const subdivision = plat(legal)
+  const lot = row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
+  if (lot && subdivision && lot !== subdivision[2]) throw Error('Conflicting subdivision lots')
+  if (!Number.isFinite(row.LAT) || !Number.isFinite(row.LON)) throw Error('Missing parcel centroid')
+  return {
+    latitude: row.LAT,
+    longitude: row.LON,
+    lot: lot || subdivision?.[2] || null,
+    township: trs?.[1] ?? null,
+    range: trs ? trs[2] + trs[4] : null,
+    section: trs?.[3] ?? null,
+    block: subdivision?.[3] ?? null,
   }
 }
 
@@ -112,8 +150,31 @@ function features(data) {
   return data.features
 }
 
+// The Assessor's ownership record contains a deed sequence or legacy docket/page.
+// RECORDDATE is the recording date, not the date the parcel geometry changed.
+function transfer(row) {
+  const raw = row.RECORDDATE?.trim()
+  if (!raw) return null
+  if (!/^(?:18|19|20)\d{6}$/.test(raw)) throw Error('Missing deed date')
+  const day = raw.slice(0, 4) + '-' + raw.slice(4, 6) + '-' + raw.slice(6)
+  const date = new Date(day)
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== day)
+    throw Error('Invalid deed date')
+  const docket = row.DOCKET?.trim()
+  if (/^\d{11}$/.test(String(row.SEQ_NUM_D))) {
+    // Legacy sequences do not consistently encode a calendar day of year.
+    if (!String(row.SEQ_NUM_D).startsWith(raw.slice(0, 4)))
+      throw Error('Deed sequence and recording year disagree')
+    return { day, deed: { instrument_number: String(row.SEQ_NUM_D) } }
+  }
+  if (/^[1-9]\d*$/.test(docket) && Number.isInteger(row.PAGE) && row.PAGE > 0)
+    return { day, deed: { book: docket, page: String(row.PAGE) } }
+  return null
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const records = features(JSON.parse(await readCapture('parcel')))
+  const data = JSON.parse(await readCapture('parcel'))
+  const records = features(data)
   if (records.length !== 1) throw Error('Expected exactly one parcel')
   const row = records[0].attributes
   const id = row.PARCEL
@@ -126,6 +187,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     capture.name !== 'parcel' ||
     capture.request?.url !==
       'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer/12/query' ||
+    capture.request.method !== 'GET' ||
+    capture.request.multiValueQueryString?.outFields?.length !== 1 ||
+    capture.request.multiValueQueryString.outFields[0] !== '*' ||
     !Array.isArray(query) ||
     query.length !== 1 ||
     query[0] !== "PARCEL='" + id + "'"
@@ -134,13 +198,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const selector = input.captures?.request_identifier
   if (selector && selector.replace(/-/g, '').toUpperCase() !== id)
     throw Error('Captured parcel differs from the request')
-  const address = normalize(row.ADDRESS_OL)
-  const details = property(row)
-  const description = plat(details.property_legal_description_text)
-  await writeJson('property', { ...details, zoning: row.CURZONE_OL?.trim() || null })
 
+  async function link(type, from, to) {
+    await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  }
+  const requestName = 'source_http_request_' + capture.name
+  await writeJson(requestName, capture.request)
+  const doc = input.capture_documents?.[capture.name]
+  if (doc) await link('source_http_request_has_source_document', requestName, doc)
+  const cite = (kind, name = kind) => link(kind + '_has_source_http_request', name, requestName)
+  const address = parcelAddress(row)
+  const details = property(row)
+  await writeJson('property', details)
+  await cite('property')
   async function attach(name, value) {
     await writeJson(name, value)
+    await cite(name)
     await writeRelationship({
       type: 'property_has_' + name,
       name: 'rel_property_' + name,
@@ -156,24 +229,63 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     to: 'normalized_address',
   })
   await attach('parcel', { parcel_identifier: id })
-  {
-    const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
-    await attach('location', {
-      latitude: row.LAT ?? null,
-      longitude: row.LON ?? null,
-      lot: row.LOT_R?.trim() || description?.[2] || null,
-      township: trs?.[1] ?? null,
-      range: trs ? trs[2] + trs[4] : null,
-      section: trs?.[3] ?? null,
-      block: description?.[3] ?? null,
+  await cite('normalized_address')
+  await attach('location', location(row, details.property_legal_description_text))
+  // ArcGIS may return holes or several disjoint rings. The schema permits a single polygon.
+  const rings = records[0].geometry?.rings
+  if (rings?.length === 1) {
+    const ring = rings[0]
+    if (
+      data.spatialReference?.wkid !== 4326 ||
+      !Array.isArray(ring) ||
+      ring.length < 4 ||
+      ring.some(
+        (pt) =>
+          !Array.isArray(pt) ||
+          !Number.isFinite(pt[0]) ||
+          !Number.isFinite(pt[1]) ||
+          Math.abs(pt[0]) > 180 ||
+          Math.abs(pt[1]) > 90,
+      ) ||
+      ring[0][0] !== ring.at(-1)[0] ||
+      ring[0][1] !== ring.at(-1)[1]
+    )
+      throw Error('Invalid parcel boundary')
+    await writeJson('geometry', {
+      polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })),
     })
+    await link('parcel_has_geometry', 'parcel', 'geometry')
+    await cite('geometry')
   }
-  if (row.GISACRES > 0) {
+  const recorded = transfer(row)
+  if (recorded) {
+    await attach('sales_history', { ownership_transfer_date: recorded.day })
+    await writeJson('deed', recorded.deed)
+    await link('sales_history_has_deed', 'sales_history', 'deed')
+    await cite('deed')
+  }
+  // Use the assessor measurement where it supplies a length-independent area.
+  // A site count (S) does not measure area. GIS area is approximate.
+  const measured = Number.isFinite(row.LANDMEAS) && row.LANDMEAS > 0
+  const sqft =
+    measured && row.LANDUNIT === 'F'
+      ? row.LANDMEAS
+      : measured && row.LANDUNIT === 'A'
+        ? row.LANDMEAS * 43560
+        : row.GISAREA > 0
+          ? row.GISAREA
+          : row.GISACRES * 43560
+  if (Number.isFinite(sqft) && sqft > 0) {
+    const acres =
+      measured && ['F', 'A'].includes(row.LANDUNIT)
+        ? sqft / 43560
+        : row.GISACRES > 0
+          ? row.GISACRES
+          : sqft / 43560
     await attach('lot', {
-      lot_size_acre: row.GISACRES,
-      lot_area_sqft: Math.round(row.GISACRES * 43560) || null,
-      lot_type:
-        row.GISACRES > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
+      lot_size_acre: acres,
+      lot_area_sqft: Math.round(sqft) || null,
+      lot_type: acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
       lot_length_feet: null,
       lot_width_feet: null,
       landscaping_features: null,

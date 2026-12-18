@@ -3,13 +3,13 @@ const service =
 const numberField = 'NUMBER'
 const dateField = 'ISSUEDATE'
 
-async function query(tools, where, fields, options = {}) {
+async function query(tools, where, options = {}) {
   const response = await tools.http.request({
     method: 'GET',
     url: service,
     multiValueQueryString: {
       where: [where],
-      outFields: [fields],
+      outFields: ['*'],
       returnGeometry: ['false'],
       f: ['json'],
       ...options,
@@ -43,7 +43,7 @@ export async function list({ from, to, tools, params }) {
     " < DATE '" +
     end +
     "'"
-  const result = await query(tools, where, [numberField, dateField].join(','), {
+  const result = await query(tools, where, {
     orderByFields: [dateField + ',' + numberField],
   })
   const seen = new Set()
@@ -73,11 +73,7 @@ export async function fetch({ input, tools, params }) {
     !/^[A-Z0-9][A-Z0-9-]*$/i.test(id)
   )
     throw Error('Expected one unmodified Tucson permit list row')
-  const result = await query(
-    tools,
-    numberField + "='" + id + "'",
-    'PARCEL,ADDRESS,UNITORSUITE,NUMBER,TYPE,WORKCLASS,APPLYDATE,ISSUEDATE,COMPLETEDATE,STATUS',
-  )
+  const result = await query(tools, numberField + "='" + id + "'")
   const row = result.features[0]?.attributes
   if (
     result.features.length !== 1 ||

@@ -12,16 +12,15 @@ function parcelId(row) {
 
 const service = 'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer'
 
-async function query(tools, layer, where, fields, spatial = {}) {
+async function query(tools, layer, where) {
   const response = await tools.http.request({
     method: 'GET',
     url: service + '/' + layer + '/query',
     multiValueQueryString: {
       where: [where],
-      outFields: [fields],
+      outFields: ['*'],
       returnGeometry: ['false'],
       f: ['json'],
-      ...spatial,
     },
   })
   if (response.status !== 200) throw Error('Pima GIS HTTP ' + response.status)
@@ -56,12 +55,7 @@ function transfer(row) {
 export async function fetch({ input, tools, params }) {
   if (Object.keys(params ?? {}).length) throw Error('Unexpected Pima fetch parameters')
   const id = parcelId(input)
-  const deed = await query(
-    tools,
-    12,
-    `PARCEL='${id}'`,
-    'PARCEL,ADDRESS_OL,LAT,LON,SEQ_NUM_D,RECORDDATE,DOCKET,PAGE',
-  )
+  const deed = await query(tools, 12, `PARCEL='${id}'`)
   if (deed.rows.length !== 1 || deed.rows[0].PARCEL !== id) throw Error('Parcel mismatch')
   transfer(deed.rows[0])
   await tools.capture.save('ownership', deed.response)

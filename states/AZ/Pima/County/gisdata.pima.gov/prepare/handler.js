@@ -12,16 +12,16 @@ function parcelId(row) {
 
 const service = 'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer'
 
-async function query(tools, layer, where, fields, spatial = {}) {
+async function query(tools, layer, where) {
   const response = await tools.http.request({
     method: 'GET',
     url: service + '/' + layer + '/query',
     multiValueQueryString: {
       where: [where],
-      outFields: [fields],
-      returnGeometry: ['false'],
+      outFields: ['*'],
+      returnGeometry: ['true'],
+      outSR: ['4326'],
       f: ['json'],
-      ...spatial,
     },
   })
   if (response.status !== 200) throw Error('Pima GIS HTTP ' + response.status)
@@ -35,12 +35,7 @@ async function query(tools, layer, where, fields, spatial = {}) {
 export async function fetch({ input, tools, params }) {
   if (Object.keys(params ?? {}).length) throw Error('Unexpected Pima fetch parameters')
   const id = parcelId(input)
-  const parcel = await query(
-    tools,
-    12,
-    `PARCEL='${id}'`,
-    'PARCEL,ADDRESS_OL,LEGAL1,LEGAL2,LEGAL3,LEGAL4,LEGAL5,TRS_OL,LOT_R,GISACRES,LAT,LON,CURZONE_OL,PARCEL_USE,TAXYR,FCV,LIMNET',
-  )
+  const parcel = await query(tools, 12, `PARCEL='${id}'`)
   if (parcel.rows.length !== 1 || parcel.rows[0].PARCEL !== id) throw Error('Parcel mismatch')
 
   await tools.capture.save('parcel', parcel.response)

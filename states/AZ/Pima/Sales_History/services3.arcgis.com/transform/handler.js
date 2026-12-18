@@ -1,3 +1,12 @@
+// The jurisdiction is a municipal boundary overlay, not a postal city. Never copy
+// an unincorporated county label or the owner's mailing ZIP into the situs.
+function municipality(value) {
+  const name = value?.trim().toUpperCase()
+  return ['TUCSON', 'SOUTH TUCSON', 'MARANA', 'ORO VALLEY', 'SAHUARITA'].includes(name)
+    ? name
+    : null
+}
+
 // Parse only the situs printed on this record. No city or ZIP is inferred.
 function normalize(raw, separateUnit) {
   const suffixes = {
@@ -120,6 +129,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     capture.name !== 'sales' ||
     capture.request?.url !==
       'https://services3.arcgis.com/9coHY2fvuFjG9HQX/arcgis/rest/services/Sold_Parcels/FeatureServer/0/query' ||
+    capture.request.method !== 'GET' ||
+    capture.request.multiValueQueryString?.outFields?.length !== 1 ||
+    capture.request.multiValueQueryString.outFields[0] !== '*' ||
     !Array.isArray(query) ||
     query.length !== 1 ||
     query[0] !== "PARCEL='" + id + "'"
@@ -133,6 +145,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y))
     throw Error('Missing parcel centroid')
   const address = normalize(sales[0].ADDRESS)
+  // CITY includes unincorporated jurisdiction labels. ZIP can be an out-of-state party ZIP.
+  const towns = new Set(sales.map((row) => municipality(row.CITY)))
   const seen = new Set()
   for (const row of sales) {
     if (JSON.stringify(normalize(row.ADDRESS)) !== JSON.stringify(address))
@@ -146,11 +160,27 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       throw Error('Invalid or duplicate sales affidavit')
     seen.add(row.OBJECTID)
   }
+
+  async function link(type, from, to) {
+    await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  }
+  const requestName = 'source_http_request_' + capture.name
+  await writeJson(requestName, capture.request)
+  const doc = input.capture_documents?.[capture.name]
+  if (doc) await link('source_http_request_has_source_document', requestName, doc)
+  const cite = (kind, name = kind) => link(kind + '_has_source_http_request', name, requestName)
+  const residential = sales.every((row) =>
+    ['Single Family', '2-4 Plex', 'Condominium', 'Townhouse'].includes(row.PropertyType),
+  )
   await writeJson('property', {
     parcel_identifier: id,
     property_legal_description_text: null,
-    property_type: sales[0].PropertyType === 'Single Family' ? 'SingleFamily' : 'LandParcel',
+    // The service describes sold parcels. Property use is distinct from the parcel class.
+    property_type: 'LandParcel',
+    ...(residential ? { property_usage_type: 'Residential' } : {}),
   })
+  if (towns.size === 1 && municipality(sales[0].CITY))
+    address.municipality_name = municipality(sales[0].CITY)
   await writeJson('normalized_address', address)
   await writeJson('location', {
     latitude: point.y,
@@ -166,7 +196,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       'https://services3.arcgis.com/9coHY2fvuFjG9HQX/arcgis/rest/services/Sold_Parcels/FeatureServer/0/query' +
       '?where=PARCEL%3D%27' +
       id +
-      '%27&outFields=OBJECTID%2CPARCEL%2CADDRESS%2CSalePrice%2CRecordingDate%2CSaleDate%2CPropertyType%2CDeed%2CZIP%2CPartialInterest%2CPersonalProperty%2CValidationDescription&returnGeometry=false&returnCentroid=true&outSR=4326&f=json',
+      '%27&outFields=%2A&returnGeometry=false&returnCentroid=true&outSR=4326&f=json',
   })
   for (const key of ['address', 'location', 'file']) {
     await writeRelationship({
@@ -176,6 +206,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       to: key === 'address' ? 'normalized_address' : key,
     })
   }
+  for (const name of ['property', 'normalized_address', 'location', 'file']) await cite(name)
   for (const [index, row] of sales.entries()) {
     const name = 'sales_history_' + index
     // SaleDate only identifies the month. Recording can be in a later month.
@@ -183,6 +214,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       ownership_transfer_date: null,
       purchase_price_amount: row.SalePrice,
     })
+    await cite('sales_history', name)
     await writeRelationship({
       type: 'sales_history_has_file',
       name: 'rel_file_' + name,

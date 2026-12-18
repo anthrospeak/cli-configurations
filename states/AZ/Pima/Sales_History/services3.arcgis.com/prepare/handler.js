@@ -19,9 +19,7 @@ export async function fetch({ input, tools, params }) {
     url: 'https://services3.arcgis.com/9coHY2fvuFjG9HQX/arcgis/rest/services/Sold_Parcels/FeatureServer/0/query',
     multiValueQueryString: {
       where: [`PARCEL='${id}'`],
-      outFields: [
-        'OBJECTID,PARCEL,ADDRESS,SalePrice,RecordingDate,SaleDate,PropertyType,Deed,ZIP,PartialInterest,PersonalProperty,ValidationDescription',
-      ],
+      outFields: ['*'],
       returnGeometry: ['false'],
       returnCentroid: ['true'],
       outSR: ['4326'],

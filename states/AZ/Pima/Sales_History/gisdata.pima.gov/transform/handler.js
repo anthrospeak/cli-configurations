@@ -1,3 +1,62 @@
+// Restrict the split to a full platted description with a single lot.
+function plat(legal) {
+  return /^([A-Z][A-Z0-9 .&'-]+?)\s+LOT\s+(\d+[A-Z]?)(?:\s+(?:BLK|BLOCK)\s+([A-Z0-9]+))?$/i.exec(
+    legal?.trim().replace(/\s+SQ\d{11}$/, ''),
+  )
+}
+
+function property(row) {
+  // The published GIS dictionary identifies LEGAL5 as a former tax code.
+  const legal = [row.LEGAL1, row.LEGAL2, row.LEGAL3, row.LEGAL4]
+    .map((line) => line?.trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+  const description = legal || null
+  return {
+    parcel_identifier: row.PARCEL,
+    subdivision: plat(description)?.[1]?.replace(/\s+(?:[NSEW]LY|[NSEW])\s+PTN$/, '') ?? null,
+    zoning: row.CURZONE_OL?.trim() || null,
+    property_legal_description_text: description,
+    // Regional Parcels describes the parcel itself and does not establish a building type.
+    property_type: 'LandParcel',
+  }
+}
+
+// The jurisdiction is a municipal boundary overlay, not a postal city. Never copy
+// an unincorporated county label or the owner's mailing ZIP into the situs.
+function municipality(value) {
+  const name = value?.trim().toUpperCase()
+  return ['TUCSON', 'SOUTH TUCSON', 'MARANA', 'ORO VALLEY', 'SAHUARITA'].includes(name)
+    ? name
+    : null
+}
+
+function parcelAddress(row) {
+  if (row.ADR_STATUS?.trim() !== 'ONE') throw Error('No unique property street')
+  const address = normalize(row.ADDRESS_OL)
+  const town = municipality(row.JURIS_OL)
+  if (town) address.municipality_name = town
+  return address
+}
+
+function location(row, legal) {
+  const trs = /^(\d\d)(\d\d)(\d\d)([EW])$/.exec(row.TRS_OL)
+  const subdivision = plat(legal)
+  const lot = row.LOT_R?.trim() || row.LOT?.trim().replace(/^0+(?=\d)/, '') || null
+  if (lot && subdivision && lot !== subdivision[2]) throw Error('Conflicting subdivision lots')
+  if (!Number.isFinite(row.LAT) || !Number.isFinite(row.LON)) throw Error('Missing parcel centroid')
+  return {
+    latitude: row.LAT,
+    longitude: row.LON,
+    lot: lot || subdivision?.[2] || null,
+    township: trs?.[1] ?? null,
+    range: trs ? trs[2] + trs[4] : null,
+    section: trs?.[3] ?? null,
+    block: subdivision?.[3] ?? null,
+  }
+}
+
 // Parse only the situs printed on this record. No city or ZIP is inferred.
 function normalize(raw, separateUnit) {
   const suffixes = {
@@ -125,6 +184,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     capture.name !== 'ownership' ||
     capture.request?.url !==
       'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer/12/query' ||
+    capture.request.method !== 'GET' ||
+    capture.request.multiValueQueryString?.outFields?.length !== 1 ||
+    capture.request.multiValueQueryString.outFields[0] !== '*' ||
     !Array.isArray(query) ||
     query.length !== 1 ||
     query[0] !== "PARCEL='" + id + "'"
@@ -133,31 +195,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const selector = input.captures?.request_identifier
   if (selector && selector.replace(/-/g, '').toUpperCase() !== id)
     throw Error('Captured parcel differs from the request')
+
+  async function link(type, from, to) {
+    await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  }
+  const requestName = 'source_http_request_' + capture.name
+  await writeJson(requestName, capture.request)
+  const doc = input.capture_documents?.[capture.name]
+  if (doc) await link('source_http_request_has_source_document', requestName, doc)
+  const cite = (kind, name = kind) => link(kind + '_has_source_http_request', name, requestName)
   const record = rows[0].attributes
-  const address = normalize(record.ADDRESS_OL)
-  if (!Number.isFinite(record.LAT) || !Number.isFinite(record.LON))
-    throw Error('Missing parcel coordinates')
-  const request = capture.request
-  await writeJson('property', {
-    parcel_identifier: id,
-    property_type: 'LandParcel',
-    property_legal_description_text: null,
-  })
-  await writeJson('normalized_address', address)
-  await writeJson('location', {
-    latitude: record.LAT,
-    longitude: record.LON,
-    township: null,
-    range: null,
-    section: null,
-    block: null,
-  })
+  const details = property(record)
+  await writeJson('property', details)
+  await writeJson('normalized_address', parcelAddress(record))
+  await writeJson('location', location(record, details.property_legal_description_text))
   await writeJson('file', {
     name: 'Pima County Assessor ownership record, ' + reference,
     original_url:
       'https://gisdata.pima.gov/arcgis1/rest/services/GISOpenData/LandRecords/MapServer/12/query?where=PARCEL%3D%27' +
       id +
-      '%27&outFields=PARCEL%2CADDRESS_OL%2CLAT%2CLON%2CSEQ_NUM_D%2CRECORDDATE%2CDOCKET%2CPAGE&returnGeometry=false&f=json',
+      '%27&outFields=%2A&returnGeometry=false&f=json',
   })
   for (const to of ['file', 'location']) {
     await writeRelationship({
@@ -169,23 +226,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   // The deed reference documents an ownership recording. No price or sale type is published here.
   await writeJson('sales_history', { ownership_transfer_date: day })
-  // Link the transfer to the assessor query containing its recording sequence.
-  await writeJson('source_http_request_ownership', request)
-  const document = input.capture_documents?.ownership
-  if (document) {
-    await writeRelationship({
-      type: 'source_http_request_has_source_document',
-      name: 'rel_ownership_document',
-      from: 'source_http_request_ownership',
-      to: document,
-    })
-  }
-  await writeRelationship({
-    type: 'sales_history_has_source_http_request',
-    name: 'rel_transfer_request',
-    from: 'sales_history',
-    to: 'source_http_request_ownership',
-  })
+  for (const name of ['sales_history', 'property', 'normalized_address', 'location', 'file'])
+    await cite(name)
   await writeRelationship({
     type: 'property_has_address',
     name: 'rel_address',
