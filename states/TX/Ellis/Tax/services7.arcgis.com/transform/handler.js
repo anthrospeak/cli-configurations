@@ -1,0 +1,114 @@
+const endpoint = 'https://services7.arcgis.com/URKkSE6MsjA926qB/arcgis/rest/services/Ellis_County_Parcel_Ownership/FeatureServer/0/query'
+const validId = id => typeof id === 'string' && /^[1-9]\d{0,9}$/.test(id)
+const text = value => (value ?? '').trim().replace(/\s+/g, ' ')
+const upper = value => text(value).toUpperCase()
+
+function query(id) {
+  return {
+    where: ['pid=' + id], outFields: ['*'], returnGeometry: ['false'],
+    returnCentroid: ['true'], outSR: ['4326'], f: ['json'],
+  }
+}
+
+function parcel(data, id) {
+  const a = data.features?.[0]?.attributes
+  if (!validId(id) || data.error || data.exceededTransferLimit || !Array.isArray(data.features) ||
+      data.features.length !== 1 || !Number.isSafeInteger(a?.pid) ||
+      String(a.pid) !== id || a.countycode !== '070' || !text(a.geoid) || a.valueyear !== a.pyear)
+    throw Error('Expected one Ellis CAD parcel with consistent county, ID and year')
+  return a
+}
+
+// The owner* address and ownersuite are mailing fields. Use only the street* situs.
+// Street names such as INDIAN CREEK are base names, never infer a suffix.
+function situs(a) {
+  const number = upper(a.streetnum)
+  const pre = upper(a.streetpre)
+  const suffix = upper(a.streetsuf)
+  const city = upper(a.streetcity)
+  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(text(a.streetzip))
+  const raw = upper(a.streetnam)
+  const unit = / (?:#\s*|(?:APT|UNIT|STE|SUITE) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(raw)
+  const street = unit ? raw.slice(0, unit.index) : raw
+  const missing = /\b(?:NONE|NA|N A|UNDEFINED|TEST|PLACEHOLDER|UNK|UNKNOWN|UNASSIGNED|UNNAMED|UNDEVELOPED|NO STREET|ADDRESS NOT FOUND|PENDING|UNAVAILABLE|TBD|UNDETERMINED|INVALID|VACANT|NULL|REDACTED|CONFIDENTIAL|NO (?:SITUS|ADDRESS|NAME)|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE))\b|^X+$/
+  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(street) ||
+      !/[A-Z]/.test(street) || /\b(?:[NS][EW]?|[EW]|UNIT|SUITE|APT|STE|BLDG|LOT|P\.?O\.? BOX)\b/.test(street) ||
+      [street, city, unit?.[1] || ''].some(v => missing.test(v)) || /^0+$/.test(unit?.[1]) ||
+      upper(a.streetstat) !== 'TX' || !city || !zip || (city && !/^[A-Z][A-Z '-]*$/.test(city)) ||
+      (text(a.streetzip) && (!zip || /^(00000|99999)$/.test(zip[1]))) ||
+      (pre && !/^(?:[NS][EW]?|[EW])$/.test(pre)) ||
+      (suffix && !/^(?:ST|RD|DR|LN|CT|CV|AVE|BLVD|TRL|WAY|HWY|LOOP|PL|PKWY|CIR|TER)$/.test(suffix)))
+    throw Error('Missing, ambiguous or placeholder Ellis CAD situs')
+  const legal = [a.legaldesc, a.legaldesc2].map(upper).join(' ')
+  if (/\bCONDO(?:S|MINIUMS?)?\b/.test(legal)) {
+    const units = [...legal.matchAll(/\bUNIT\s+#?([A-Z0-9-]+)/g)]
+    if (!unit || units.some(m => m[1] !== unit[1])) throw Error('Missing or conflicting condo unit')
+  }
+  return {
+    country_code: 'US', state_code: 'TX', county_name: 'Ellis', city_name: city || null,
+    postal_code: zip?.[1] || null, plus_four_postal_code: zip?.[2] || null,
+    street_number: number, street_name: street, street_pre_directional_text: pre || null,
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    street_post_directional_text: null, route_number: null, unit_identifier: unit?.[1] || null,
+  }
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  if (captures.length !== 1 || captures[0].name !== 'parcel') throw Error('Expected one parcel capture')
+  const request = captures[0].request
+  const data = JSON.parse(await readCapture('parcel'))
+  const feature = data.features?.[0]
+  const id = String(feature?.attributes?.pid)
+  const a = parcel(data, id)
+  const q = request.multiValueQueryString
+  const expected = query(id)
+  if (request.method !== 'GET' || request.url !== endpoint || Object.keys(q).length !== Object.keys(expected).length ||
+      Object.entries(expected).some(([k, v]) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== v[0]))
+    throw Error('Parcel and capture request disagree')
+  const address = situs(a)
+  const legal = [a.legaldesc, a.legaldesc2].map(text).filter(Boolean).join(' ')
+  const property = { parcel_identifier: id, property_legal_description_text: legal || null,
+    property_type: address.unit_identifier && /\bCONDO(?:S|MINIUMS?)?\b/i.test(legal) ? 'Unit' : 'LandParcel' }
+  const subdivision = /^(?:LOT (?:PT )?\S+(?: & \S+)? (?:BLK \S+ )?|\d+ (?:\d+|[A-Z]) )(.+?)(?: (?:\d*\.)?\d+ AC(?:RES)?)?$/i.exec(legal)
+  if (subdivision) property.subdivision = subdivision[1]
+  const block = text(a.block)
+  const lot = text(a.lot)
+  const coords = feature.centroid
+  const validPoint = (x, y) => Number.isFinite(x) && Number.isFinite(y) && x > -97.2 && x < -96.3 && y > 31.9 && y < 32.7
+  if (data.spatialReference?.wkid !== 4326 || data.geometryType !== 'esriGeometryPolygon' ||
+      (coords && !validPoint(coords.x, coords.y))) throw Error('Invalid Ellis CAD coordinates')
+  const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
+  async function emit(type, value, name = type) {
+    await writeJson(name, value)
+    await link(type + '_has_source_http_request', name, 'source_http_request')
+  }
+  await writeJson('source_http_request', request)
+  await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.parcel)
+  await emit('property', property)
+  await emit('normalized_address', address)
+  await link('property_has_address', 'property', 'normalized_address')
+  if (coords || block || lot) {
+    await emit('location', { township: null, range: null, section: null, block: block || null, lot: lot || null,
+      latitude: coords?.y, longitude: coords?.x })
+    await link('property_has_location', 'property', 'location')
+  }
+  await emit('file', { name: 'Ellis CAD parcel ' + id, original_url: endpoint + '?' +
+    Object.entries(expected).map(([k,v]) => k + '=' + encodeURIComponent(v[0]).replaceAll('*', '%2A')).join('&') })
+  await link('property_has_file', 'property', 'file')
+
+  // valueyear identifies the appraisal roll. Market value is not a bill.
+  const year = a.valueyear
+  const values = [a.ownerland, a.ownerimpro, a.ownermarke]
+  if (values.some(v => v != null && (!Number.isFinite(v) || v < 0)) ||
+      (values.every(v => v != null) && Math.abs(a.ownermarke - a.ownerland - a.ownerimpro) > 0.01))
+    throw Error('Invalid or inconsistent Ellis appraisal values')
+  if (Number.isInteger(year) && year >= 1900 && year <= new Date().getUTCFullYear() + 1 && values.some(v => v != null)) {
+    await emit('tax', { tax_year: year, property_building_amount: a.ownerimpro ?? null,
+      property_land_amount: a.ownerland ?? undefined, property_market_value_amount: a.ownermarke ?? undefined,
+      monthly_tax_amount: null, period_start_date: null, period_end_date: null })
+    await link('property_has_tax', 'property', 'tax')
+  }
+  else throw Error('Missing Ellis appraisal year or values')
+  await link('tax_has_file', 'tax', 'file')
+}
