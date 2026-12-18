@@ -4,31 +4,6 @@ const clean = (v) =>
     .replace(/\s+/g, ' ')
     .trim();
 const upper = (v) => clean(v).toUpperCase();
-function street(v) {
-  const words = {
-    NORTH: 'N',
-    SOUTH: 'S',
-    EAST: 'E',
-    WEST: 'W',
-    PARKWAY: 'PKWY',
-    STREET: 'ST',
-    PLACE: 'PL',
-    ROAD: 'RD',
-    AVENUE: 'AVE',
-    BOULEVARD: 'BLVD',
-    DRIVE: 'DR',
-    CIRCLE: 'CIR',
-    COURT: 'CT',
-    LANE: 'LN',
-    TERRACE: 'TER',
-    TRAIL: 'TRL',
-  };
-  return upper(v)
-    .replace(/\./g, '')
-    .split(' ')
-    .map((s) => words[s] || s)
-    .join(' ');
-}
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const requests = new Map();
   for (const { name, request } of input.captures.captures) {
@@ -51,120 +26,62 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       );
     }
   }
-  const id = requests
-    .get('parcels')
-    ?.multiValueQueryString?.where?.[0]?.match(/^PARCELNB='([A-Z0-9]{13})'$/)?.[1];
+
+  const search = requests.get('search');
   if (
-    !id ||
-    (input.parcel && input.parcel.parcel_identifier !== id) ||
-    (input.parcel_id != null && input.parcel_id !== id)
+    requests.size !== 4 ||
+    search?.url !== 'https://www.adcotax.com/treasurer/treasurerweb/searchResults.jsp' ||
+    !/^\d+$/.test(search.multiValueQueryString?.searchId?.join())
   )
-    throw Error('Parcel mismatch');
-  async function gis(layer) {
-    const key = layer.toLowerCase().replace(/_/g, '-');
-    const req = requests.get(key);
-    const field = layer === 'Building_Permits_Eye_On_Adams' ? 'Parcel_' : 'PARCELNB';
-    if (
-      req?.url !==
-        'https://services3.arcgis.com/4PNQOtAivErR7nbT/ArcGIS/rest/services/' +
-          layer +
-          '/FeatureServer/0/query' ||
-      req.multiValueQueryString.where.join() !== field + "='" + id + "'"
-    )
-      throw Error('Mismatched GIS request');
-    const data = JSON.parse(await readCapture(key));
-    if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
-      throw Error('Incomplete ' + layer);
-    return data.features.map(({ attributes: a, geometry }) => {
-      if (
-        (a[field] ?? a.parcelnb) !== id ||
-        ((a.PIN ?? a.pin) != null && (a.PIN ?? a.pin) !== id.slice(1))
-      )
-        throw Error('Conflicting parcel number');
-      return { ...a, geometry };
-    });
-  }
-  const parcels = await gis('Parcels'),
-    points = await gis('Addresses');
-  if (parcels.length !== 1 || points.length !== 1) throw Error('Ambiguous parcel or situs');
-  const [p] = parcels,
-    [point] = points;
-  const account = point.Acct_Nb;
-  const line = clean(
-    [p.STREETNO, p.STREETDIR, p.STREETNAME, p.STREETSUF, p.STREETPOSTDIR].join(' '),
-  );
-  if (
-    [
-      ['St_Num', 'STREETNO'],
-      ['St_Dir', 'STREETDIR'],
-      ['St_Name', 'STREETNAME'],
-      ['St_Type', 'STREETSUF'],
-    ].some(([a, b]) => upper(point[a]) !== upper(p[b]))
-  )
-    throw Error('Situs components disagree');
+    throw Error('Unexpected parcel search');
+  const $ = cheerio.load(await readCapture('search'));
+  const result = $('a[href^="account.jsp?account="]');
+  const account = result.attr('href')?.match(/^account\.jsp\?account=(R\d+)$/)?.[1];
+  const id = clean(result.find('font').text());
   if (
     !account ||
-    !clean(p.STREETNO) ||
-    !clean(p.STREETNAME) ||
-    clean(p.STREETALP) ||
-    clean(point.Unit) ||
-    clean(point.MH_Space) ||
-    street(line) !== street(p.CONCATADDR1) ||
-    street(line) !== street(point.ADDR_FULL)
+    result.length !== 1 ||
+    !/^[A-Z0-9]{13}$/.test(id) ||
+    !/One item found\./i.test($.root().text()) ||
+    clean(result.closest('tr').children('td').first().text()).replace(/^ACCOUNT\s*/, '') !== account
   )
-    throw Error('Incomplete or conflicting unit or street');
+    throw Error('Ambiguous parcel search result');
+  const cells = result.find('td');
+  const situs = cells.eq(1).find('b');
+  // The second line may be blank. The complete first line and the
+  // account's Situs Address both include the city after the street type.
+  const full = upper(situs.eq(0).text()),
+    separateCity = upper(situs.eq(1).text());
+  const part = full.match(
+    /^([1-9]\d*) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9][A-Z0-9 '-]*?) (AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PKWY|PL|RD|ST|TER|TRL|WAY)(?: (N|S|E|W|NE|NW|SE|SW))? ([A-Z][A-Z '-]+)$/,
+  );
+  if (
+    cells.length !== 4 ||
+    situs.length !== 2 ||
+    !part ||
+    !/[A-Z]/.test(part[3]) ||
+    (separateCity && separateCity !== part[6]) ||
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|NO ADDRESS|UNNAMED|NOT ASSIGNED|N\/A|UNIT|APT|STE|SUITE|SPACE|LOT)\b|#/.test(
+      full,
+    )
+  )
+    throw Error('Incomplete or ambiguous Treasurer situs');
+  const city = part[6];
   const site = {
     country_code: 'US',
     state_code: 'CO',
     county_name: 'Adams',
-    city_name: upper(p.LOCCITY) || null,
-    postal_code: clean(p.LOCZIP) || null,
+    city_name: city,
+    postal_code: null,
     plus_four_postal_code: null,
-    street_number: clean(p.STREETNO),
-    street_name: upper(p.STREETNAME),
-    street_pre_directional_text: upper(p.STREETDIR) || null,
-    street_post_directional_text: upper(p.STREETPOSTDIR) || null,
-    street_suffix_type:
-      clean(p.STREETSUF)
-        .toLowerCase()
-        .replace(/^./, (x) => x.toUpperCase()) || null,
+    street_number: part[1],
+    street_name: part[3],
+    street_pre_directional_text: part[2] || null,
+    street_post_directional_text: part[5] || null,
+    street_suffix_type: part[4][0] + part[4].slice(1).toLowerCase(),
     unit_identifier: null,
     route_number: null,
   };
-  await entity('normalized_address', site, 'parcels', 'addresses');
-
-  const property = {
-    parcel_identifier: id,
-    property_type: 'LandParcel',
-    property_legal_description_text: clean(p.LEGAL) || null,
-    subdivision: clean(p.SUBNAME) || null,
-  };
-  if (input.captures.request_identifier != null && input.captures.request_identifier !== id)
-    throw Error('Request identifier mismatch');
-
-  const legal = upper(p.LEGAL);
-  const { x, y } = point.geometry;
-  if (!(x >= -106 && x <= -103 && y >= 39 && y <= 41))
-    throw Error('Expected Colorado address point');
-  await entity(
-    'location',
-    {
-      lot: legal.match(/\bLOT[: ]+([\w-]+)/)?.[1] ?? null,
-      block: legal.match(/\bBL(?:OC)?K[: ]+([\w-]+)/)?.[1] ?? null,
-      township: null,
-      section: null,
-      range: null,
-      longitude: x,
-      latitude: y,
-    },
-    'parcels',
-    'addresses',
-  );
-  async function attachLocation() {
-    await link('property_has_location', 'property', 'location');
-    await link('property_has_address', 'property', 'normalized_address');
-  }
-
   const base = 'https://www.adcotax.com/treasurer/treasurerweb/account.jsp';
   async function view(key) {
     const req = requests.get(key),
@@ -177,6 +94,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       throw Error('Tax request mismatch');
     const $ = cheerio.load(await readCapture(key));
     if (
+      $('#accountLinks a[href*="account.jsp?account="]')
+        .toArray()
+        .some(
+          (a) =>
+            $(a).attr('href').split('&')[0] !== '../treasurerweb/account.jsp?account=' + account,
+        ) ||
       !$('a')
         .toArray()
         .some((a) => $(a).attr('href') === '../treasurerweb/account.jsp?account=' + account)
@@ -187,7 +110,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   function fields($) {
     const result = {};
     $('.d-table-row').each((_, r) => {
-      result[clean($(r).children('.label').text())] = clean($(r).find('fieldset').text());
+      const field = clean($(r).children('.label').text());
+      if (!field) return;
+      if (Object.hasOwn(result, field)) throw Error('Duplicate tax field ' + field);
+      result[field] = clean($(r).find('fieldset').text());
     });
     return result;
   }
@@ -207,18 +133,42 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!/^-?\d+(?:\.\d+)?$/.test(s)) throw Error('Invalid tax amount');
     return Number(s);
   }
-  const summary = fields(await view('summary'));
+  const overview = await view('summary');
+  const summary = fields(overview);
   if (
     summary['Account Id'] !== account ||
     summary['Parcel Number'] !== id ||
-    street(summary['Situs Address']) !== street(line + ' ' + (site.city_name || ''))
+    upper(summary['Situs Address']) !== full ||
+    upper(summary.Legal) !== upper(cells.eq(3).text())
   )
     throw Error('Treasurer parcel or situs mismatch');
+  await entity('normalized_address', site, 'search', 'summary');
+  const legal = upper(summary.Legal);
+  const property = {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: summary.Legal || null,
+  };
+  const subdivision =
+    legal.match(/^SUB:(.+?)(?: FILING | BLK:| LOT:|$)/) || legal.match(/^(.+?) SUBD /);
+  if (subdivision) property.subdivision = subdivision[1];
+  await entity(
+    'location',
+    {
+      lot: legal.match(/\bLOT[: ]+([\w-]+)/)?.[1] ?? null,
+      block: legal.match(/\bBL(?:OC)?K[: ]+([\w-]+)/)?.[1] ?? null,
+      township: null,
+      section: null,
+      range: null,
+    },
+    'summary',
+  );
   const billing = await view('billing');
   if (fields(billing)['Account Number'] !== account) throw Error('Billing account mismatch');
   const bill = rows(billing);
   const totals = bill.find((r) => /^Taxes Billed \d{4}$/.test(r[0]));
-  if (!totals) throw Error('Missing annual billing row');
+  if (!totals || bill.filter((r) => /^Taxes Billed/.test(r[0])).length !== 1)
+    throw Error('Missing or ambiguous annual billing row');
   const year = Number(totals[0].slice(-4));
   if (
     !Number.isInteger(year) ||
@@ -232,12 +182,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (!/^\d{4}$/.test(key) || years.has(y)) throw Error('Ambiguous annual tax charge');
     years.set(y, number(value));
   }
-  if (years.has(year) && years.get(year) !== number(totals[4]))
-    throw Error('Billing and annual charge disagree');
-  years.set(year, number(totals[4]));
+  const summaryTax = clean(overview('#middle').text()).match(
+    /(?:Original Taxes|Total Billed)\s*(\$[\d,.]+)/,
+  );
+  if (!summaryTax || number(summaryTax[1]) !== number(totals[4]))
+    throw Error('Summary and billing disagree');
+  if (years.get(year) !== number(totals[4])) throw Error('Billing and annual charge disagree');
+
   const normal = bill.find((r) => r[0] === 'Total' && r[1] === 'Non-School');
   const school = bill.find((r) => r[0] === 'Total' && r[1] === 'School');
   if (!normal || !school) throw Error('Missing school or non-school totals');
+  for (const total of [normal, school]) {
+    const basis = bill.filter((r) => r[1] === total[1]);
+    const parts = basis.filter((r) => r[0] !== 'Total');
+    if (
+      basis.length !== parts.length + 1 ||
+      !parts.length ||
+      [2, 3].some(
+        (i) => Math.abs(parts.reduce((n, r) => n + number(r[i]), 0) - number(total[i])) > 0.005,
+      )
+    )
+      throw Error('Conflicting tax value breakdown');
+  }
   const detail = bill.filter((r) => r[1] === 'Non-School' && r[0] !== 'Total');
   const land = detail.filter((r) => /\bLAND\b/.test(r[0]));
   const buildings = detail.filter((r) => /SINGLE FAMILY RES|RESIDENTIAL IMPROV/.test(r[0]));
@@ -247,9 +213,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property.property_usage_type = 'Residential';
     property.build_status = 'Improved';
   }
-  await entity('property', property, 'parcels', 'billing');
-  await attachLocation();
+  await entity('property', property, 'summary', 'billing');
+  await link('property_has_location', 'property', 'location');
+  await link('property_has_address', 'property', 'normalized_address');
   const agencies = bill.filter((r) => r.length === 5 && /^\d+$/.test(r[1]));
+  if (
+    !agencies.length ||
+    new Set(agencies.map((a) => a[1])).size !== agencies.length ||
+    number(normal[2]) !== number(school[2]) ||
+    Math.abs(agencies.reduce((n, a) => n + number(a[4]), 0) - number(totals[4])) > 0.005 ||
+    Math.abs(
+      agencies.reduce((n, a) => n + number(a[3].replace(/\*$/, '')), 0) - number(totals[3]),
+    ) > 0.000001
+  )
+    throw Error('Conflicting assessment or authority totals');
   let i = 0;
   for (const [tax_year, yearly_tax_amount] of years) {
     const current = tax_year === year;
@@ -321,4 +298,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   );
   await link('property_has_file', 'property', 'file');
   await link('tax_has_file', 'tax', 'file');
+  await entity(
+    'file_1',
+    {
+      name: 'Adams County tax transactions ' + account,
+      original_url: base + '?account=' + account + '&action=tx',
+    },
+    'tx',
+  );
+  await link('property_has_file', 'property', 'file_1');
+  for (let j = 0; j <= i; j++) await link('tax_has_file', j ? 'tax_' + j : 'tax', 'file_1');
 }

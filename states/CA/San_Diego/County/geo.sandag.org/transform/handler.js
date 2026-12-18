@@ -1,40 +1,3 @@
-function layout(space_type, index, fields = {}) {
-  return {
-    flooring_material_type: null,
-    size_square_feet: null,
-    has_windows: null,
-    window_design_type: null,
-    window_material_type: null,
-    window_treatment_type: null,
-    is_finished: true,
-    furnished: null,
-    paint_condition: null,
-    flooring_wear: null,
-    clutter_level: null,
-    visible_damage: null,
-    countertop_material: null,
-    cabinet_style: null,
-    fixture_finish_quality: null,
-    design_style: null,
-    natural_light_quality: null,
-    decor_elements: null,
-    pool_type: null,
-    pool_equipment: null,
-    spa_type: null,
-    safety_features: null,
-    view_type: null,
-    lighting_features: null,
-    condition_issues: null,
-    is_exterior: false,
-    pool_condition: null,
-    pool_surface_type: null,
-    pool_water_quality: null,
-    ...fields,
-    space_type,
-    space_type_index: String(index),
-  }
-}
-
 // SanGIS Parcels dictionary, NUCLEUS codes. Generalized assessor
 // zoning can differ from the municipality's current zoning ordinance.
 function parcelProperty(row) {
@@ -45,7 +8,8 @@ function parcelProperty(row) {
     subdivision: row.subname?.trim() || null,
     number_of_units: Number.isInteger(row.unitqty) && row.unitqty > 0 ? row.unitqty : null,
   }
-  if (row.total_lvg_area > 0) property.build_status = 'Improved'
+  if (Number.isInteger(row.total_lvg_area) && row.total_lvg_area > 0 && row.total_lvg_area < 99999)
+    property.build_status = 'Improved'
 
   const zones = {
     '00': 'Unzoned/other',
@@ -73,43 +37,99 @@ function parcelProperty(row) {
 }
 
 function address(row) {
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(row.situs_zip?.trim())
-  const direction = (value) => (/^(N|NE|E|SE|S|SW|W|NW)$/.test(value) ? value : null)
-  const street = row.situs_street?.trim()
-  const city = row.situs_community?.trim() || ''
-  const suffix = row.situs_suffix?.trim()
-  const known =
-    /^(AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PKWY|PL|RD|SQ|ST|TER|TRL|WAY|PLZ|PT|VW|WALK|PATH|ROW|CV|RUN|VIS|GLN)$/
+  const clean = (v) => v?.trim() || ''
+  const street = clean(row.situs_street),
+    city = clean(row.situs_community),
+    unit = clean(row.situs_suite)
+  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(clean(row.situs_zip))
+  const dir = (v) => {
+    if (!clean(v)) return null
+    if (!/^(N|NE|E|SE|S|SW|W|NW)$/.test(clean(v))) throw Error('Unsupported situs direction')
+    return clean(v)
+  }
+  const suffix = clean(row.situs_suffix)
+  const placeholder =
+    /^(?:UNKNOWN|NONE|NULL|N\/?A|VACANT|NO (?:SITUS|ADDRESS)|UNASSIGNED|UNNAMED|TBD|0+)$/i
+  if (
+    !Number.isInteger(row.situs_address) ||
+    row.situs_address <= 0 ||
+    !street ||
+    !/[A-Z]/i.test(street) ||
+    placeholder.test(street) ||
+    /\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ||
+    !/^[A-Z][A-Z '-]*$/.test(city) ||
+    placeholder.test(city) ||
+    !zip ||
+    !/^9[12]/.test(zip[1]) ||
+    clean(row.situs_fraction) ||
+    clean(row.situs_building) ||
+    clean(row.nucleus_situs_thru_fractn) ||
+    (row.nucleus_situs_from_nbr && row.nucleus_situs_from_nbr !== row.situs_address) ||
+    (row.nucleus_situs_thru_nbr && row.nucleus_situs_thru_nbr !== row.situs_address) ||
+    (unit && placeholder.test(unit))
+  )
+    throw Error('Missing or ambiguous parcel situs')
   return {
     state_code: 'CA',
     county_name: 'San Diego',
     country_code: 'US',
-    city_name: /^[A-Z '\-]+$/.test(city) ? city : null,
-    street_number: row.situs_address > 0 ? String(row.situs_address) : null,
-    street_name: street && !/\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ? street : null,
-    street_pre_directional_text: direction(row.situs_pre_dir),
-    street_post_directional_text: direction(row.situs_post_dir),
-    street_suffix_type: known.test(suffix) ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: row.situs_suite?.trim() || null,
+    city_name: city,
+    street_number: String(row.situs_address),
+    street_name: street,
+    street_pre_directional_text: dir(row.situs_pre_dir),
+    street_post_directional_text: dir(row.situs_post_dir),
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    unit_identifier: unit || null,
     route_number: null,
-    postal_code: zip?.[1] || null,
-    plus_four_postal_code: zip?.[2] || null,
+    postal_code: zip[1],
+    plus_four_postal_code: zip[2] || null,
   }
+}
+
+function requestFor(input, name) {
+  const hits = input.captures.captures.filter((c) => c.name === name)
+  if (hits.length !== 1 || hits[0].request.method !== 'GET' || !input.capture_documents[name])
+    throw Error('Missing or ambiguous source ' + name)
+  return hits[0].request
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const data = JSON.parse(await readCapture('parcel'))
   const row = data.features?.[0]?.attributes
-  const request = (name) => input.captures.captures.find((c) => c.name === name).request
-  const where = request('parcel').multiValueQueryString.where[0]
+  const request = (name) => requestFor(input, name)
+  const query = request('parcel')
+  if (
+    query.url !==
+      'https://geo.sandag.org/server/rest/services/Hosted/Parcels/FeatureServer/0/query' ||
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    typeof row?.apn !== 'string' ||
+    row.apn_8 !== row.apn.slice(0, 8)
+  )
+    throw Error('Invalid parcel source')
+  const where = query.multiValueQueryString.where.join()
   if (
     !/^\d{10}$/.test(row?.apn) ||
     data.features.length !== 1 ||
-    data.exceededTransferLimit ||
     where !== `apn='${row.apn}'` ||
     (input.parcel && input.parcel.parcel_identifier !== row.apn)
   )
     throw Error('Ambiguous or mismatched APN')
+
+  const siteAddress = address(row)
+  const center = data.features[0].centroid
+  if (
+    !Number.isFinite(center?.x) ||
+    !Number.isFinite(center?.y) ||
+    data.spatialReference?.wkid !== 4326 ||
+    query.multiValueQueryString.outSR?.join() !== '4326' ||
+    center.x < -118 ||
+    center.x > -116 ||
+    center.y < 32 ||
+    center.y > 34
+  )
+    throw Error('Missing geographic centroid')
 
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
@@ -120,17 +140,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return stem
   }
   const parcelSource = await source('parcel')
-  await writeJson('normalized_address', address(row))
+  await writeJson('normalized_address', siteAddress)
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
   await writeJson('property', parcelProperty(row))
-  const center = data.features[0].centroid
-  if (
-    !Number.isFinite(center?.x) ||
-    !Number.isFinite(center?.y) ||
-    Math.abs(center.x) > 180 ||
-    Math.abs(center.y) > 90
-  )
-    throw Error('Missing geographic centroid')
   await writeJson('location', {
     longitude: center.x,
     latitude: center.y,
@@ -151,7 +163,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // USABLE_SQ_FEET is level pad area. Avoid geometry fallback on stacked APNs.
   const acres = Number.isFinite(row.acreage) && row.acreage > 0 ? row.acreage : null
   const single =
-    row.sub_type === 1 && row.multi === 'N' && row.apn.endsWith('00') && !/^7[67]/.test(row.apn)
+    data.geometryProperties?.units === 'esriFeet' &&
+    row.sub_type === 1 &&
+    row.multi === 'N' &&
+    row.apn.endsWith('00') &&
+    !/^7[67]/.test(row.apn)
   const area = acres ? acres * 43560 : single ? row.SHAPE__Area : null
   if (Number.isFinite(area) && Math.round(area) > 0) {
     await writeJson('lot', {
@@ -223,37 +239,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_structure', 'property', 'structure')
     await link('structure_has_source_http_request', 'structure', parcelSource)
   }
-  async function space(name, type, index, fields) {
-    await writeJson(name, layout(type, index, fields))
-    await link('property_has_layout', 'property', name)
-    await link('layout_has_source_http_request', name, parcelSource)
-  }
-  // PAR encodes bedrooms in units but baths in tenths (025 = 2.5).
-  const count = (value) => (/^\d{3}$/.test(value) && value !== '999' ? Number(value) : 0)
-  if (
-    Number.isInteger(row.total_lvg_area) &&
-    row.total_lvg_area > 0 &&
-    row.total_lvg_area < 99999
-  ) {
-    await space('layout_building', 'Building', 1, { livable_area_sq_ft: row.total_lvg_area })
-    if (frame) await link('layout_has_structure', 'layout_building', 'structure')
-  }
-  for (let i = 1; i <= count(row.bedrooms); i++) await space('layout_bedroom_' + i, 'Bedroom', i)
-  const baths = count(row.baths)
-  if (baths % 5 === 0) {
-    for (let i = 1; i <= Math.floor(baths / 10); i++)
-      await space('layout_bathroom_' + i, 'Full Bathroom', i)
-    if (baths % 10 === 5) await space('layout_half_bath', 'Half Bathroom / Powder Room', 1)
-  }
-  // Stalls do not establish garage attachment or the number of garages.
-  if (count(row.carport_stalls))
-    await space('layout_carport', 'Carport', 1, { is_finished: false, is_exterior: true })
-
   async function improvement(name, type) {
     await writeJson(name, {
       improvement_type: type,
       ...(type === 'BuildingAddition' && { improvement_action: 'Addition' }),
-      improvement_status: 'Completed',
+      improvement_status: null,
       contractor_type: null,
       completion_date: null,
     })
@@ -261,7 +251,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_improvement_has_source_http_request', name, parcelSource)
   }
 
-  if (Number.isInteger(row.addition_area) && row.addition_area > 0)
+  if (
+    Number.isInteger(row.addition_area) &&
+    row.addition_area > 0 &&
+    row.addition_area < 99999 &&
+    row.addition_area <= row.total_lvg_area
+  )
     await improvement('property_improvement_addition', 'BuildingAddition')
   if (row.pool === 'Y') await improvement('property_improvement_pool', 'PoolSpaInstallation')
 
@@ -300,7 +295,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   // The GIS snapshot has no roll year. Only the separate secured roll
   // supplies a dated assessment, exemptions and the net taxable value.
-  if ([row.asr_land, row.asr_impr, row.asr_total].every(Number.isFinite)) {
+  if ([row.asr_land, row.asr_impr, row.asr_total].every((v) => Number.isFinite(v) && v >= 0)) {
     await writeJson('tax', {
       tax_year: null,
       property_land_amount: row.asr_land,

@@ -53,16 +53,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const id = requests
     .get('parcels')
     ?.multiValueQueryString?.where?.[0]?.match(/^PARCELNB='([A-Z0-9]{13})'$/)?.[1];
-  if (
-    !id ||
-    (input.parcel && input.parcel.parcel_identifier !== id) ||
-    (input.parcel_id != null && input.parcel_id !== id)
-  )
-    throw Error('Parcel mismatch');
+  if (!id) throw Error('Missing parcel query');
   async function gis(layer) {
     const key = layer.toLowerCase().replace(/_/g, '-');
     const req = requests.get(key);
-    const field = layer === 'Building_Permits_Eye_On_Adams' ? 'Parcel_' : 'PARCELNB';
+    const field = 'PARCELNB';
     if (
       req?.url !==
         'https://services3.arcgis.com/4PNQOtAivErR7nbT/ArcGIS/rest/services/' +
@@ -77,7 +72,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return data.features.map(({ attributes: a, geometry }) => {
       if (
         (a[field] ?? a.parcelnb) !== id ||
-        ((a.PIN ?? a.pin) != null && (a.PIN ?? a.pin) !== id.slice(1))
+        (a.PIN ?? a.pin) !== id.slice(1) ||
+        (a.PARCELNB != null && a.parcelnb != null && a.PARCELNB !== a.parcelnb) ||
+        (a.PIN != null && a.pin != null && a.PIN !== a.pin)
       )
         throw Error('Conflicting parcel number');
       return { ...a, geometry };
@@ -102,9 +99,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Situs components disagree');
   if (
-    !account ||
-    !clean(p.STREETNO) ||
-    !clean(p.STREETNAME) ||
+    !/^R\d+$/.test(account) ||
+    !/^[1-9]\d*$/.test(clean(p.STREETNO)) ||
+    !/[A-Z]/.test(upper(p.STREETNAME)) ||
+    !clean(p.STREETSUF) ||
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|NO ADDRESS|UNNAMED|NOT ASSIGNED|N\/A|UNIT|APT|STE|SUITE)\b|#/.test(
+      upper(line + ' ' + p.LOCCITY),
+    ) ||
+    (clean(p.LOCZIP) && !/^(?!00000)\d{5}(?:-?\d{4})?$/.test(clean(p.LOCZIP))) ||
+    (clean(p.CONCATADDR2) &&
+      upper(p.CONCATADDR2).replace(/-/g, '') !==
+        clean([upper(p.LOCCITY), 'CO', clean(p.LOCZIP).replace(/-/g, '')].join(' '))) ||
     clean(p.STREETALP) ||
     clean(point.Unit) ||
     clean(point.MH_Space) ||
@@ -117,8 +122,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     state_code: 'CO',
     county_name: 'Adams',
     city_name: upper(p.LOCCITY) || null,
-    postal_code: clean(p.LOCZIP) || null,
-    plus_four_postal_code: null,
+    postal_code: clean(p.LOCZIP).slice(0, 5) || null,
+    plus_four_postal_code: clean(p.LOCZIP).replace(/-/g, '').slice(5) || null,
     street_number: clean(p.STREETNO),
     street_name: upper(p.STREETNAME),
     street_pre_directional_text: upper(p.STREETDIR) || null,
@@ -165,25 +170,50 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   const sales = await gis('Property_Sales');
-  sales.sort((a, b) => b.saledt - a.saledt || b.OBJECTID - a.OBJECTID);
+  const docs = sales.map((r) => r.recptno).filter(Boolean);
+  if (
+    new Set(docs).size !== docs.length ||
+    new Set(sales.map((r) => r.OBJECTID)).size !== sales.length
+  )
+    throw Error('Duplicate sale rows or receptions');
   const counts = new Map();
   if (requests.has('receptions')) {
     const lookup = JSON.parse(await readCapture('receptions'));
+    const query = requests.get('receptions').multiValueQueryString;
+    const where = 'recptno IN (' + docs.map((d) => "'" + d + "'").join(',') + ')';
     if (
       lookup.error ||
       lookup.exceededTransferLimit ||
-      requests.get('receptions').url !== requests.get('property-sales').url
+      requests.get('receptions').url !== requests.get('property-sales').url ||
+      query.where?.join() !== where ||
+      query.groupByFieldsForStatistics?.join() !== 'recptno' ||
+      query.outStatistics?.join() !==
+        JSON.stringify([
+          {
+            statisticType: 'count',
+            onStatisticField: 'parcelnb',
+            outStatisticFieldName: 'parcels',
+          },
+        ])
     )
       throw Error('Invalid reception lookup');
     for (const { attributes: r } of lookup.features) {
-      if (counts.has(r.recptno) || !(r.parcels >= 1)) throw Error('Ambiguous reception lookup');
+      if (
+        !docs.includes(r.recptno) ||
+        counts.has(r.recptno) ||
+        !Number.isSafeInteger(r.parcels) ||
+        r.parcels < 1
+      )
+        throw Error('Ambiguous reception lookup');
       counts.set(r.recptno, r.parcels);
     }
   }
+  sales.sort((a, b) => b.saledt - a.saledt || b.OBJECTID - a.OBJECTID);
   async function writeSale(r, index) {
     if (
       r.accountno !== account ||
       !Number.isFinite(r.saledt) ||
+      (r.salep != null && (!Number.isFinite(r.salep) || r.salep < 0)) ||
       (r.recptno && !counts.has(r.recptno))
     )
       throw Error('Unmatched sale or missing sale date');

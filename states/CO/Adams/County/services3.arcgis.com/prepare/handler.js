@@ -1,22 +1,18 @@
 // Adams County Assessor GIS (CC BY 4.0). PARCELNB is the 13-character key,
 // distinct from PIN and from the R-prefixed treasurer account.
 const root = 'https://services3.arcgis.com/4PNQOtAivErR7nbT/ArcGIS/rest/services/';
-export async function fetch({ input, tools }) {
-  const id =
-    input.parcel_id ??
-    input.parcel?.parcel_identifier ??
-    input.source_identifier ??
-    input.request_identifier;
+export async function fetch({ input, tools, params = {} }) {
   if (
-    typeof id !== 'string' ||
-    !/^[A-Z0-9]{13}$/.test(id) ||
-    (input.parcel && input.parcel.parcel_identifier !== id) ||
-    (input.county && input.county !== 'Adams') ||
-    (input.source_identifier != null && input.source_identifier !== id)
+    Object.keys(params).length ||
+    !input ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    typeof input.parcel_id !== 'string' ||
+    !/^[A-Z0-9]{13}$/.test(input.parcel_id)
   )
-    throw Error('Expected one Adams County parcel number as text');
+    throw Error('Expected only a 13-character Adams parcel_id as text');
+  const id = input.parcel_id;
   async function gis(layer) {
-    const key = layer === 'Building_Permits_Eye_On_Adams' ? 'Parcel_' : 'PARCELNB';
+    const key = 'PARCELNB';
     const geometry = layer === 'Parcels' || layer === 'Addresses';
     const r = await tools.http.request({
       url: root + layer + '/FeatureServer/0/query',
@@ -42,7 +38,10 @@ export async function fetch({ input, tools }) {
   const [parcel] = await gis('Parcels');
   const [site] = await gis('Addresses');
   if (
-    !site.Acct_Nb ||
+    !/^R\d+$/.test(site.Acct_Nb) ||
+    !/^[1-9]\d*$/.test(parcel.STREETNO?.trim()) ||
+    !parcel.STREETNAME?.trim() ||
+    parcel.PIN !== id.slice(1) ||
     site.Unit?.trim() ||
     site.MH_Space?.trim() ||
     parcel.STREETALP?.trim() ||
@@ -84,6 +83,8 @@ export async function fetch({ input, tools }) {
       r.json().exceededTransferLimit
     )
       throw Error('Incomplete sales cross-check');
+    const found = new Set(r.json().features.map((f) => f.attributes.recptno));
+    if (docs.some((d) => !found.has(d))) throw Error('Mismatched sale receptions');
     await tools.capture.save('receptions', r);
   }
 }

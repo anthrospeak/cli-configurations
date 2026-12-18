@@ -1,60 +1,15 @@
-// Adams County Assessor GIS (CC BY 4.0). PARCELNB is the 13-character key,
-// distinct from PIN and from the R-prefixed treasurer account.
-const root = 'https://services3.arcgis.com/4PNQOtAivErR7nbT/ArcGIS/rest/services/';
-export async function fetch({ input, tools }) {
-  const id =
-    input.parcel_id ??
-    input.parcel?.parcel_identifier ??
-    input.source_identifier ??
-    input.request_identifier;
+// Treasurer EagleWeb guest search. Do not capture the guest session.
+export async function fetch({ input, tools, params = {} }) {
   if (
-    typeof id !== 'string' ||
-    !/^[A-Z0-9]{13}$/.test(id) ||
-    (input.parcel && input.parcel.parcel_identifier !== id) ||
-    (input.county && input.county !== 'Adams') ||
-    (input.source_identifier != null && input.source_identifier !== id)
+    Object.keys(params).length ||
+    !input ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    typeof input.parcel_id !== 'string' ||
+    !/^[A-Z0-9]{13}$/.test(input.parcel_id)
   )
-    throw Error('Expected one Adams County parcel number as text');
-  async function gis(layer) {
-    const key = layer === 'Building_Permits_Eye_On_Adams' ? 'Parcel_' : 'PARCELNB';
-    const geometry = layer === 'Parcels' || layer === 'Addresses';
-    const r = await tools.http.request({
-      url: root + layer + '/FeatureServer/0/query',
-      method: 'GET',
-      multiValueQueryString: {
-        where: [key + "='" + id + "'"],
-        outFields: ['*'],
-        returnGeometry: [String(geometry)],
-        ...(geometry ? { outSR: ['4326'] } : {}),
-        f: ['json'],
-      },
-    });
-    if (r.status !== 200) throw Error(layer + ' HTTP ' + r.status);
-    const data = r.json();
-    if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
-      throw Error('Incomplete ' + layer);
-    const rows = data.features.map((f) => f.attributes);
-    if (rows.some((a) => (a[key] ?? a.parcelnb) !== id)) throw Error('Parcel mismatch in ' + layer);
-    if (geometry && rows.length !== 1) throw Error('Expected a single parcel and situs');
-    await tools.capture.save(layer.toLowerCase().replace(/_/g, '-'), r);
-    return rows;
-  }
-  const [parcel] = await gis('Parcels');
-  const [site] = await gis('Addresses');
-  if (
-    !site.Acct_Nb ||
-    site.Unit?.trim() ||
-    site.MH_Space?.trim() ||
-    parcel.STREETALP?.trim() ||
-    site.ADDR_FULL?.trim() !== parcel.CONCATADDR1?.trim() ||
-    site.PIN !== parcel.PIN
-  )
-    throw Error('Unmatched or ambiguous situs');
-
-  const account = site.Acct_Nb;
-  if (!/^R\d+$/.test(account)) throw Error('Expected a real property account');
+    throw Error('Expected only a 13-character Adams parcel_id as text');
+  const id = input.parcel_id;
   const base = 'https://www.adcotax.com/treasurer/';
-  // Public "Search for my account" guest flow. Only save account views.
   const login = await tools.http.get(base + 'web/login.jsp');
   if (
     login.status !== 200 ||
@@ -68,6 +23,34 @@ export async function fetch({ input, tools }) {
     body: 'guest=true',
   });
   if (![200, 302, 303].includes(guest.status)) throw Error('Guest search unavailable');
+  const lookup = await tools.http.request({
+    method: 'POST',
+    url: base + 'treasurerweb/searchPOST.jsp',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'TaxAParcelID=' + id,
+  });
+  const resultUrl = new URL(lookup.headers.location, base + 'treasurerweb/searchPOST.jsp');
+  if (
+    lookup.status !== 302 ||
+    !/^https:\/\/www\.adcotax\.com\/treasurer\/treasurerweb\/searchResults\.jsp\?searchId=\d+$/.test(
+      resultUrl.href,
+    )
+  )
+    throw Error('Unexpected search redirect');
+  const search = await tools.http.get(resultUrl.href);
+  if (search.status !== 200 || /jsessionid=/i.test(search.text()))
+    throw Error('Unexpected Treasurer search HTTP ' + search.status);
+  const $ = tools.cheerio.load(search.text());
+  const result = $('a[href^="account.jsp?account="]');
+  const account = result.attr('href')?.match(/^account\.jsp\?account=(R\d+)$/)?.[1];
+  if (
+    !account ||
+    result.length !== 1 ||
+    result.find('font').text().trim() !== id ||
+    !/One item found\./i.test($.root().text())
+  )
+    throw Error('Missing or ambiguous tax parcel');
+  await tools.capture.save('search', search);
   for (const view of ['summary', 'billing', 'tx']) {
     const url =
       base +
@@ -81,6 +64,17 @@ export async function fetch({ input, tools }) {
       /jsessionid=/i.test(r.text())
     )
       throw Error('Unexpected account response ' + view + ' HTTP ' + r.status);
+    if (view === 'summary') {
+      const page = tools.cheerio.load(r.text());
+      const parcel = page('.d-table-row')
+        .toArray()
+        .filter(
+          (el) =>
+            page(el).children('.label').text().replace(/\s+/g, ' ').trim() === 'Parcel Number',
+        );
+      if (parcel.length !== 1 || page(parcel[0]).find('fieldset').text().trim() !== id)
+        throw Error('Treasurer returned a different parcel');
+    }
     await tools.capture.save(view, r);
   }
 }
