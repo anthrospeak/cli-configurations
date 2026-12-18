@@ -1,0 +1,56 @@
+// Tables of the same Fairfax County DTA assessment record. PARID spacing is significant.
+const tables = {
+  legal: 'Legal_Data',
+  parcel: 'Parcels_Data',
+  assessment: 'Assessed_Values',
+}
+const base =
+  'https://services1.arcgis.com/ioennV6PpG5Xodq0/arcgis/rest/services/Tax_Administration_Real_Estate_'
+const endpoint = (name) => base + tables[name] + '/FeatureServer/0/query'
+const validId = (id) =>
+  typeof id === 'string' &&
+  /^\d{4}[ T][A-Z0-9 -]{3,24}[A-Z0-9]$/.test(id) &&
+  !/^0{4} /.test(id)
+function check(data, name, id) {
+  if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
+    throw Error('Invalid or incomplete DTA ' + name)
+  const rows = data.features.map((f) => f.attributes)
+  if (['legal', 'parcel', 'assessment'].includes(name) && rows.length !== 1)
+    throw Error('Expected a unique DTA ' + name)
+  if (
+    rows.some((r) => r.PARID !== id || !Number.isSafeInteger(r.OBJECTID)) ||
+    new Set(rows.map((r) => r.OBJECTID)).size !== rows.length
+  )
+    throw Error('Mismatched or duplicate DTA ' + name)
+  return rows
+}
+
+export async function fetch({ input, params, tools }) {
+  if (
+    !input ||
+    Array.isArray(input) ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    !validId(input.parcel_id) ||
+    Object.keys(params || {}).length
+  )
+    throw Error('Expected only the exact Fairfax County parcel_id')
+  const id = input.parcel_id
+  for (const name of Object.keys(tables)) {
+    const response = await tools.http.request({
+      url: endpoint(name),
+      method: 'GET',
+      multiValueQueryString: {
+        where: ["PARID='" + id + "'"],
+        outFields: ['*'],
+        returnGeometry: ['false'],
+        f: ['json'],
+      },
+    })
+    if (response.status !== 200)
+      throw Error('DTA ' + name + ' HTTP ' + response.status)
+    const rows = check(response.json(), name, id)
+    if (name === 'legal' && (!rows[0].ADRNO || !rows[0].ADRSTR?.trim()))
+      throw Error('Missing site address')
+    await tools.capture.save(name, response)
+  }
+}
