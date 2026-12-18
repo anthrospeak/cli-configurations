@@ -1,6 +1,3 @@
-const cardURL = 'https://parcelsearch.arapahoegov.com/PPINum.aspx';
-const gisURL =
-  'https://gis.colorado.gov/public/rest/services/Address_and_Parcel/Colorado_Public_Parcels/FeatureServer/0/query';
 const clean = (v) =>
   String(v ?? '')
     .trim()
@@ -8,70 +5,44 @@ const clean = (v) =>
     .replace(/\s+/g, ' ');
 const street = (v) => clean(v).replace(/ (?:STE |UNIT |APT |#\s*)/, ' #');
 
-export async function fetch({ input, tools }) {
-  const id =
-    input.parcel_id ??
-    input.parcel?.parcel_identifier ??
-    input.request_identifier ??
-    input.source_identifier;
+function validSite(site, city) {
+  return (
+    /^[1-9]\d*[A-Z]? [A-Z0-9 #.'-]+$/.test(site) &&
+    /^[A-Z][A-Z '-]*$/.test(city) &&
+    !/\b(?:UNKNOWN|UNASSIGNED|NONE|NULL|VACANT|TBD|UNAVAILABLE|UNDETERMINED|PENDING|NA|NOT ASSIGNED|NO (?:SITUS|ADDRESS)|ADDRESS UNKNOWN)\b/.test(
+      site + ' ' + city,
+    ) &&
+    !/\b(?:PO BOX|P O BOX)\b/.test(site) &&
+    (!site.includes('#') ||
+      (/ #([A-Z0-9-]+)$/.test(site) && site.indexOf('#') === site.lastIndexOf('#')))
+  );
+}
+export async function fetch({ input, params = {}, tools }) {
+  const id = input?.parcel_id;
   if (
+    Object.keys(params).length ||
+    Object.keys(input ?? {}).length !== 1 ||
     typeof id !== 'string' ||
-    !/^\d{4}-\d{2}-\d-\d{2}-\d{3}$/.test(id) ||
-    [input.request_identifier, input.parcel?.parcel_identifier, input.source_identifier].some(
-      (v) => v != null && v !== id,
-    ) ||
-    (input.state && clean(input.state) !== 'CO') ||
-    (input.county && clean(input.county) !== 'ARAPAHOE')
+    !/^\d{4}-\d{2}-\d-\d{2}-\d{3}$/.test(id)
   )
-    throw Error('Expected a single Arapahoe AIN');
-  async function get(url, fields = {}) {
-    const multiValueQueryString = {};
-    for (const key of Object.keys(fields)) multiValueQueryString[key] = [fields[key]];
-    const r = await tools.http.request({ url, method: 'GET', multiValueQueryString });
-    if (r.status !== 200) throw Error(url + ' HTTP ' + r.status);
-    return r;
-  }
-  const card = await get(cardURL, { PPINum: id });
+    throw Error('Expected only parcel_id with a dashed Arapahoe AIN');
+  const card = await tools.http.request({
+    url: 'https://parcelsearch.arapahoegov.com/PPINum.aspx',
+    method: 'GET',
+    multiValueQueryString: { PPINum: [id] },
+  });
+  if (card.status !== 200) throw Error('Assessor HTTP ' + card.status);
   const $ = tools.cheerio.load(card.text());
-  const field = (k) => clean($('#ucParcelHeader_lbl' + k + 'Txt').text());
-  const pin = field('Pin'),
-    site = street(field('SitusAddress')),
-    city = field('SitusCity');
+  const field = (k) => {
+    const node = $('#ucParcelHeader_lbl' + k + 'Txt');
+    if (node.length !== 1) throw Error('Missing or duplicate ' + k);
+    return clean(node.text());
+  };
   if (
     field('Ain') !== id ||
-    !/^03\d{7}$/.test(pin) ||
-    !/^\d+[A-Z]? [A-Z0-9 #.'-]+$/.test(site) ||
-    !city
+    !/^03\d{7}$/.test(field('Pin')) ||
+    !validSite(street(field('SitusAddress')), field('SitusCity'))
   )
-    throw Error('Assessor parcel missing or ambiguous');
-  if (
-    (input.situs_address && street(input.situs_address) !== site) ||
-    (input.situs_city && clean(input.situs_city) !== city) ||
-    (input.pin != null && pin !== input.pin)
-  )
-    throw Error('Situs conflict');
+    throw Error('Assessor parcel or address mismatch');
   await tools.capture.save('card', card);
-  // Keep the unit in the GIS lookup. Arapahoe writes e.g. 'Ste' on the card and '#' on bills.
-
-  const gisStreet = field('SitusAddress').replace(/'/g, "''");
-  const gis = await get(gisURL, {
-    where: "countyFips='005' AND UPPER(situsAdd)='" + gisStreet + "'",
-    outFields: 'parcel_id,countyFips,situsAdd,sitAddCty,sitAddZip,subName,zoningCode,landUseDsc',
-    returnGeometry: 'false',
-    outSR: '4326',
-    f: 'json',
-  });
-  const rows = gis.json();
-  const row = rows.features?.[0]?.attributes;
-  if (
-    rows.error ||
-    rows.exceededTransferLimit ||
-    rows.features?.length !== 1 ||
-    row?.parcel_id !== id ||
-    row.countyFips !== '005' ||
-    street(row.situsAdd) !== site ||
-    clean(row.sitAddCty) !== city
-  )
-    throw Error('Arapahoe GIS parcel/situs mismatch');
-  await tools.capture.save('gis', gis);
 }

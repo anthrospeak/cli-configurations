@@ -1,26 +1,48 @@
 import { load } from 'cheerio';
-// The OCPA card lists the section first. The GIS key starts with range.
-function cardId($) {
-  const parts = $('h1')
-    .first()
+function propertyCard($) {
+  const heading = $('h1');
+  const parts = heading
     .text()
+    .trim()
     .match(
-      /Property Record\s*-\s*(\d{2})-(\d{2})-(\d{2})-([A-Z0-9]{4})-([A-Z0-9]{2})-([A-Z0-9]{3})\b/i,
+      /^Property Record\s*-\s*(\d{2})-(\d{2})-(\d{2})-([A-Z0-9]{4})-([A-Z0-9]{2})-([A-Z0-9]{3})\b/i,
     );
-  if (!parts) throw Error('Missing OCPA property record heading');
-  return parts[3] + parts[2] + parts[1] + parts.slice(4).join('');
+  if (heading.length !== 1 || !parts) throw Error('Missing unique OCPA property heading');
+  const id = parts[3] + parts[2] + parts[1] + parts.slice(4).join('');
+  const physical = $('fieldset')
+    .filter((_, el) => $(el).children('legend').text().trim() === 'Physical Address')
+    .clone();
+  if (physical.length !== 1) throw Error('Missing unique physical address');
+  physical.find('legend').remove();
+  physical.find('br').replaceWith('\n');
+  const lines = physical
+    .text()
+    .split(/\n/)
+    .map((s) => s.trim().replace(/\s+/g, ' '))
+    .filter(Boolean);
+  const city = lines[1]?.match(/^([A-Z][A-Z .'-]*),\s*FL\s+(\d{5})(?:-(\d{4}))?$/i);
+  if (lines.length !== 2 || !city || city[2] === '00000')
+    throw Error('Incomplete OCPA physical address');
+  const situs = address(lines[0], city[1], city[2], city[3]);
+  if (
+    /\b(?:condo|condominium)\b/i.test($('#PropertyUse').text()) &&
+    !situs.unit_identifier &&
+    /\bUNIT\s+[A-Z0-9]/i.test($('#PropertyDescription').text())
+  )
+    throw Error('Missing condominium unit');
+  return { id, situs, street: lines[0].toUpperCase() };
 }
 function address(line, city, zip = null, plus = null) {
   const parts = line.trim().toUpperCase().split(/\s+/);
   const num = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null;
-  const unit = parts.findIndex((s) => /^(?:#|APT$|UNIT$|STE$)/.test(s));
+  const unit = parts.findIndex((s) => /^(?:#|APT$|UNIT$|STE$|SUITE$)/.test(s));
   const unitId =
     unit < 0
       ? null
       : parts
           .splice(unit)
           .join(' ')
-          .replace(/^(?:#|UNIT|APT|STE)\s*/, '') || null;
+          .replace(/^(?:#|UNIT|APT|STE|SUITE)\s*/, '') || null;
   const dir = /^(N|S|E|W|NE|NW|SE|SW)$/;
   const pre = dir.test(parts[0]) ? parts.shift() : null;
   const post = dir.test(parts[parts.length - 1]) ? parts.pop() : null;
@@ -31,7 +53,16 @@ function address(line, city, zip = null, plus = null) {
   const suffix =
     parts.length > 1 && suffixes.find((s) => s.toUpperCase() === parts[parts.length - 1]);
   if (suffix) parts.pop();
-  if (!parts.length || !city) throw Error('Incomplete situs address');
+  if (
+    !num ||
+    !/^[1-9]/.test(num) ||
+    !parts.length ||
+    !city ||
+    !/[A-Z]/.test(parts.join(' ')) ||
+    /^(?:UNKNOWN|UNASSIGNED|TBD|NONE|N\/A|NO ADDRESS)$/.test(parts.join(' ')) ||
+    (unit >= 0 && !/^[A-Z0-9][A-Z0-9.-]*$/.test(unitId || ''))
+  )
+    throw Error('Incomplete street or unit');
   return {
     street_number: num,
     street_name: parts.join(' '),
@@ -49,6 +80,14 @@ function address(line, city, zip = null, plus = null) {
   };
 }
 
+function calendar(value) {
+  const parts = value.match(/^(\d{1,2})\/(\d{1,2})\/((?:18|19|20)\d\d)$/);
+  if (!parts) throw Error('Invalid OCPA date format');
+  const iso = [parts[3], parts[1].padStart(2, '0'), parts[2].padStart(2, '0')].join('-');
+  if (!Number.isFinite(Date.parse(iso)) || new Date(iso).toISOString().slice(0, 10) !== iso)
+    throw Error('Invalid OCPA date');
+  return iso;
+}
 function layout(type, index, exterior, finished, details) {
   return {
     flooring_material_type: null,
@@ -86,14 +125,73 @@ function layout(type, index, exterior, finished, details) {
   };
 }
 function money(text) {
-  const value = text.trim().replace(/[$,]/g, '');
-  return /^\d+(\.\d+)?$/.test(value) ? Number(value) : null;
+  const raw = text.trim();
+  return /^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(raw)
+    ? Number(raw.replace(/[$,]/g, ''))
+    : null;
 }
-
+function sales($) {
+  const grid = $('table#SalesGrid');
+  if (!grid.length) return [];
+  const headers = grid
+    .find('tr.HeaderRow th')
+    .toArray()
+    .map((el) => $(el).text().trim())
+    .slice(0, 5);
+  if (
+    grid.length !== 1 ||
+    headers.join('|') !== 'Sale Date|Sale Amount|Instrument #|Book/Page|Deed Code'
+  )
+    throw Error('Unrecognized sales table');
+  const seen = new Set();
+  const records = [];
+  for (const row of grid.find('tr.DataRow,tr.alt').toArray()) {
+    const cells = $(row).children('td');
+    if (cells.length === 1 && /no (?:sales|records)/i.test(cells.text())) continue;
+    if (cells.length < 5) throw Error('Incomplete sale row');
+    const transfer = calendar(cells.eq(0).text().trim());
+    const raw = cells.eq(1).text().trim();
+    const amount = money(raw);
+    if (raw && amount === null) throw Error('Invalid OCPA sale amount');
+    const instrument = cells.eq(2).text().trim();
+    const reference = cells.eq(3).text().trim();
+    if (
+      (instrument && !/^\d{11}$/.test(instrument)) ||
+      (reference && !/^(?:\d+\s*\/\s*\d+|\/)$/.test(reference))
+    )
+      throw Error('Invalid sale recording reference');
+    const kind = cells
+      .eq(4)
+      .text()
+      .trim()
+      .replace(/\s*-\s*Multiple Parcels$/i, '');
+    const key = JSON.stringify([transfer, amount, instrument, reference, kind]);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    records.push({ transfer, amount, instrument, reference, kind });
+  }
+  return records.sort((a, b) => (a.transfer === b.transfer ? 0 : a.transfer > b.transfer ? -1 : 1));
+}
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const [capture] = input.captures.captures;
   const document = input.capture_documents?.['property-card'];
-  const source = input.captures.captures.find((c) => c.name === 'property-card')?.request;
-  if (!document || !source) throw Error('Use --embed-captures with an original prepare response');
+  const source = capture?.request;
+  if (
+    input.captures.captures.length !== 1 ||
+    capture.name !== 'property-card' ||
+    !document ||
+    source?.method !== 'GET'
+  )
+    throw Error('Need one embedded OCPA response');
+  const $ = load(await readCapture('property-card'));
+  const { id, situs } = propertyCard($);
+  const url = 'https://prc.ocpafl.org/Searches/vabparcel.aspx/PDF/false/PID/' + id;
+  if (
+    source.url !== url ||
+    (input.captures.request_identifier != null && input.captures.request_identifier !== id)
+  )
+    throw Error('Wrong OCPA card');
+  const transfers = sales($);
   await writeJson('source_http_request', source);
   await writeRelationship({
     type: 'source_http_request_has_source_document',
@@ -101,30 +199,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     from: 'source_http_request',
     to: document,
   });
-  const $ = load(await readCapture('property-card'));
-  const id = cardId($);
-  const url = 'https://prc.ocpafl.org/Searches/vabparcel.aspx/PDF/false/PID/' + id;
-  if (source.url !== url || (input.parcel && input.parcel.parcel_identifier !== id))
-    throw Error('Property card does not match the request');
-
-  const physical = $('fieldset').filter(
-    (_, el) => $(el).find('legend').text().trim() === 'Physical Address',
-  );
-  const lines = (physical.html() || '')
-    .split(/<br\s*\/?>/i)
-    .map((s) =>
-      s
-        .replace(/<legend>.*?<\/legend>/i, '')
-        .replace(/<[^>]+>/g, '')
-        .trim(),
-    )
-    .filter(Boolean);
-  const city = lines[1]?.match(/^(.+?),\s*FL\s+(\d{5})(?:-(\d{4}))?$/i);
-  if (!city) throw Error('OCPA does not provide a complete physical address');
-  const situs = address(lines[0], city[1], city[2], city[3]);
   const use = $('#PropertyUse').text().trim();
   if (!use) throw Error('Missing OCPA property use');
   const legal = $('#PropertyDescription').text().trim().replace(/\s+/g, ' ') || null;
+  if (!legal && !$('#LandGrid tr.DataRow').length && !$('td.HeaderColumn').length)
+    throw Error('No land or structure evidence');
   const property = {
     parcel_identifier: id,
     property_legal_description_text: legal,
@@ -134,11 +213,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         ? 'Unit'
         : /mobile home|manufactured home/i.test(use)
           ? 'ManufacturedHome'
-          : $('td.HeaderColumn').length
+          : $('td.HeaderColumn')
+                .toArray()
+                .some((el) => $(el).text().trim() === 'Actual Year Built')
             ? 'Building'
             : 'LandParcel',
-    zoning: $('#LandGrid tr.DataRow td').eq(1).text().trim() || null,
+    zoning: null,
   };
+  const zonings = $('#LandGrid tr.DataRow, #LandGrid tr.alt')
+    .toArray()
+    .map((row) => $(row).children('td').eq(1).text().trim());
+  if (zonings[0] && zonings.every((z) => z === zonings[0])) property.zoning = zonings[0];
   if (/residential|single fam|multi.fam|townhouse|duplex|apartment/i.test(use))
     property.property_usage_type = 'Residential';
   if (/commercial/i.test(use)) property.property_usage_type = 'Commercial';
@@ -170,8 +255,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         .match(/^([\d,]+) Units$/i);
     if (units && Number(units[1].replace(/,/g, '')) > 0) {
       property.number_of_units = Number(units[1].replace(/,/g, ''));
-      if (/multi.fam/i.test(use) && property.number_of_units > 10)
-        property.structure_form = 'MultiFamilyMoreThan10';
     }
   }
   const link = (type, from, to, index = '') =>
@@ -309,154 +392,71 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const buildings = $('table.PrintableGrid')
     .filter((_, t) => $(t).find('td.HeaderColumn').length > 0)
     .toArray();
-  if (buildings.length) {
-    await writeJson('structure', { ...blankStructure(), number_of_buildings: buildings.length });
-    await link('property_has_structure', 'property', 'structure');
-    await link('structure_has_source_http_request', 'structure', 'source_http_request');
-  }
-  // Only the building sketch reference carries the actual building number.
-  // The sequence of tables does not necessarily start at building 1.
-  for (const [offset, table] of buildings.entries()) {
-    const index = offset + 1;
+  const structures = [];
+  let porchIndex = 0;
+  for (const table of buildings) {
     const info = {};
     $(table)
       .find('td.HeaderColumn')
       .each((_, cell) => {
         info[$(cell).text().trim()] = $(cell).next().text().trim();
       });
-    const block = $(table).closest('tr');
-    const token = block.next('tr').find('img[src*="/q/"]').first().attr('src')?.split('/q/')[1];
-    // The ASP.NET URL token ends in its padding count. Only decode complete base64 blocks.
-    const encoded = token
-      ?.match(/^([A-Za-z0-9_-]+)[012]$/)?.[1]
-      .replace(/-/g, '+')
-      .replace(/_/g, '/');
-    const sketch =
-      encoded &&
-      Buffer.from(encoded.slice(0, encoded.length - (encoded.length % 4)), 'base64')
-        .toString('utf8')
-        .match(/\/BuildingSketches\/\d+\/\d+_(\d+)\.jpg/i);
-    const building = sketch ? Number(sketch[1]) : null;
-    const number = (value) =>
-      /^\d[\d,]*(?: sqft)?$/i.test(value) ? Number(value.replace(/,| sqft/gi, '')) : null;
-    const year = info['Actual Year Built'];
-    const living = number(info['Living Area']);
-    const gross = number(info['Gross Area']);
-    const parent = 'layout_building_' + index;
-    const shell = 'structure_' + index;
-    const details = { building_number: building };
-    if (/^[1-2]\d{3}$/.test(year)) details.built_year = Number(year);
-    if (gross != null) details.total_area_sq_ft = gross;
-    if (living != null) details.livable_area_sq_ft = living;
-    await writeJson(parent, layout('Building', index, false, living > 0, details));
-    await link('property_has_layout', 'property', parent, '_' + index);
-    await link('layout_has_source_http_request', parent, 'source_http_request', '_' + index);
+    if (!info['Type Code'] || !info['Actual Year Built']) continue;
     const structure = blankStructure();
-    if (number(info.Floors) > 0) structure.number_of_stories = number(info.Floors);
+    if (/^[1-9]\d*$/.test(info.Floors)) structure.number_of_stories = Number(info.Floors);
     if (info['Interior Wall'] === 'Drywall')
       structure.interior_wall_surface_material_primary = 'Drywall';
-    if (info['Exterior Wall'] === 'Cb.Stucco') {
-      structure.primary_framing_material = 'Concrete Block';
-      structure.exterior_wall_material_primary = 'Stucco';
-    }
-    if (info['Exterior Wall'] === 'Wood.Fr.St') structure.primary_framing_material = 'Wood Frame';
-    const areas = {};
-    const spaces = [];
-    // The subarea table is beside this building's facts, never a parcel-wide breakdown.
-    block
+    if (info['Exterior Wall'] === 'Cb.Stucco') structure.exterior_wall_material_primary = 'Stucco';
+    const upper = $(table)
+      .closest('tr')
+      .find('table.PrintableGrid tr')
+      .toArray()
+      .map((row) => $(row).children('td'))
+      .filter((c) => /^FUS - Finished U/i.test(c.eq(0).text().trim()))
+      .map((c) => money(c.eq(1).text()));
+    if (upper.length && upper.every((x) => x > 0))
+      structure.finished_upper_story_area = upper.reduce((a, b) => a + b, 0);
+    structures.push(structure);
+    // FOP is explicitly a finished open porch. Other subareas and aggregate
+    // bedroom/bath counts do not attest both mandatory layout booleans.
+    const subareas = $(table)
+      .closest('tr')
       .find('table.PrintableGrid')
       .filter(
-        (_, t) => $(t).find('tr.HeaderRow td').first().text().trim() === 'Subarea Description',
-      )
-      .find('tr:not(.HeaderRow)')
-      .each((_, row) => {
-        const cells = $(row).find('td');
-        const code = cells
-          .eq(0)
-          .text()
-          .trim()
-          .match(/^([A-Z]{3}) - /)?.[1];
-        const area = number(cells.eq(1).text().trim());
-        if (!code || !(area > 0)) return;
-        areas[code] = (areas[code] || 0) + area;
-        const type = {
-          FOP: 'Open Porch',
-          FGR: 'Attached Garage',
-          FST: 'Storage Room',
-          UST: 'Storage Room',
-          STP: 'Stoop',
-          PTO: 'Patio',
-          KTA: 'Kitchen',
-          AOF: 'Office Room',
-          GOF: 'Office Room',
-          BRA: 'Bar Area',
-          BRG: 'Bar Area',
-          LBE: 'Lobby / Entry Hall',
-          LBA: 'Lobby / Entry Hall',
-          LBG: 'Lobby / Entry Hall',
-        }[code];
-        if (type)
-          spaces.push({
-            type,
-            area,
-            exterior: ['FOP', 'STP', 'PTO'].includes(code),
-            finished: code !== 'UST',
-          });
-      });
-    if (areas.FUS) structure.finished_upper_story_area = areas.FUS;
-    if (areas.BAS && areas.BAS + (areas.FUS || 0) === living)
-      structure.finished_base_area = areas.BAS;
-    await writeJson(shell, structure);
-    await link('layout_has_structure', parent, shell, '_' + index);
-    await link('structure_has_source_http_request', shell, 'source_http_request', '_' + index);
-    // Reported counts belong to the building table. Never multiply them by land units.
-    const beds = number(info.Beds);
-    for (let k = 0; k < beds; k++)
-      spaces.push({ type: 'Bedroom', finished: true, exterior: false });
-    if (/^\d+(?:\.0|\.5)?$/.test(info.Baths)) {
-      for (let k = 0; k < Math.floor(+info.Baths); k++)
-        spaces.push({ type: 'Full Bathroom', finished: true, exterior: false });
-      if (+info.Baths % 1 === 0.5)
-        spaces.push({ type: 'Half Bathroom / Powder Room', finished: true, exterior: false });
-    }
-    for (const [position, room] of spaces.entries()) {
-      const suffix = '_' + index + '_' + (position + 1);
-      const name = 'layout_space' + suffix;
-      await writeJson(
-        name,
-        layout(room.type, index + '.' + (position + 1), room.exterior, room.finished, {
-          building_number: building,
-          size_square_feet: room.area ?? null,
-        }),
+        (_, grid) =>
+          $(grid).find('tr.HeaderRow td').first().text().trim() === 'Subarea Description',
       );
-      await link('layout_has_layout', parent, name, suffix);
-      await link('layout_has_source_http_request', name, 'source_http_request', suffix);
+    for (const row of subareas.find('tr:not(.HeaderRow)').toArray()) {
+      const cells = $(row).children('td');
+      const area = money(cells.eq(1).text());
+      if (!/^FOP - Finished O/i.test(cells.eq(0).text().trim()) || !(area > 0)) continue;
+      const key = 'layout_porch_' + ++porchIndex;
+      await writeJson(
+        key,
+        layout('Open Porch', porchIndex, true, true, { size_square_feet: area }),
+      );
+      await link('property_has_layout', 'property', key, '_' + porchIndex);
+      await link('layout_has_source_http_request', key, 'source_http_request', '_' + porchIndex);
     }
   }
+  if (structures.length) {
+    // One property-to-structure relationship. Preserve only facts common to all buildings.
+    const summary = { ...blankStructure(), number_of_buildings: structures.length };
+    for (const [key, value] of Object.entries(structures[0])) {
+      if (
+        value != null &&
+        structures.every((s) => s[key] === value) &&
+        (structures.length === 1 || key !== 'finished_upper_story_area')
+      )
+        summary[key] = value;
+    }
+    await writeJson('structure', summary);
+    await link('property_has_structure', 'property', 'structure');
+    await link('structure_has_source_http_request', 'structure', 'source_http_request');
+  }
   // County supports a deed for every transfer, unlike the singleton Sales History group.
-  const rows = $('#SalesGrid tr.DataRow, #SalesGrid tr.alt');
-
-  const seen = new Set();
-  for (let index = 0; index < rows.length; index++) {
-    const cells = rows.eq(index).find('td');
-    const date = cells
-      .eq(0)
-      .text()
-      .trim()
-      .match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
-    if (!date) continue;
-    const transfer = [date[3], date[1].padStart(2, '0'), date[2].padStart(2, '0')].join('-');
-    const amount = money(cells.eq(1).text());
-    const instrument = cells.eq(2).text().trim();
-    const reference = cells.eq(3).text().trim();
-    const kind = cells
-      .eq(4)
-      .text()
-      .trim()
-      .replace(/\s*-\s*Multiple Parcels$/i, '');
-    const key = JSON.stringify([transfer, amount, instrument, reference, kind]);
-    if (seen.has(key)) continue;
-    seen.add(key);
+  // Sales History has one primary transfer. Prefer the most recent source date.
+  for (const [index, { transfer, amount, instrument, reference, kind }] of transfers.entries()) {
     const sale = { ownership_transfer_date: transfer };
     if (amount != null) sale.purchase_price_amount = amount;
     const name = 'sales_history_' + index;
@@ -481,12 +481,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
   }
   // The historical table stores a nested vertical table for each value column.
-  const grid = $('table.BenefitsGrid')
-    .filter((_, el) => $(el).find('th').first().text().trim() === 'Tax Year Values')
-    .first();
-  const values = {};
+  const grid = $('table.BenefitsGrid').filter(
+    (_, el) => $(el).find('th').first().text().trim() === 'Tax Year Values',
+  );
+  if (
+    grid.length > 1 ||
+    grid.find('th.ValueColumnHeader').length !== grid.find('td.DataCell').length
+  )
+    throw Error('Ambiguous tax year table');
+  const values = Object.create(null);
   grid.find('th.ValueColumnHeader').each((i, th) => {
     const column = grid.find('td.DataCell').eq(i);
+    if (
+      $(th).text().trim() in values ||
+      column.find('td.ValueCell').length !== grid.find('tr.MetaRow').length
+    )
+      throw Error('Misaligned OCPA tax values');
     values[$(th).text().trim()] = column
       .find('td.ValueCell')
       .toArray()
@@ -495,18 +505,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const taxYears = grid.find('tr.MetaRow');
   const certified = $('#TaxableValueLabel')
     .text()
-    .match(/(\d{4}) Taxable Value and Certified Taxes/);
+    .trim()
+    .match(/^(\d{4}) Taxable Value and Certified Taxes$/);
+  const nonAdYear = $('#NonAdValoremLabel')
+    .text()
+    .trim()
+    .match(/^(\d{4}) Non-Ad Valorem Assessments$/)?.[1];
   // Current certified taxes may include separate non-ad valorem assessments.
   const taxes = $('#AdTaxGrid tr');
   const county = taxes
     .filter((_, row) => /^Orange County \(General\)/i.test($(row).find('td').first().text().trim()))
     .first()
     .find('td');
-  const total = taxes.last().find('td');
+  const total = taxes
+    .last()
+    .filter((_, row) => !$(row).children('td').first().text().trim() && $(row).find('b').length > 0)
+    .children('td');
   const ad = money(total.eq(5).text());
   const other = /no Non-Ad Valorem Assessments/i.test($('#NonAdGrid').text())
     ? 0
-    : money($('#NonAdGrid tr').last().find('td').eq(4).text());
+    : money($('#NonAdGrid tr').last().children('td').eq(4).find('b').text());
 
   const authorities = [];
   for (const row of $(
@@ -518,13 +536,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     let category = null;
     if (/^Orange County \(General\)/i.test(name)) category = 'County';
     else if (/^Public Schools/i.test(name)) category = 'School District';
-    else if (/Fire/i.test(name)) category = 'Fire District';
-    else if (/Library/i.test(name)) category = 'Library District';
-    else if (/Water|Wmd/i.test(name)) category = 'Water District';
+    else if (/\bFire District\b/i.test(name)) category = 'Fire District';
+    else if (/\bLibrary District\b/i.test(name)) category = 'Library District';
+    else if (/\bWmd\b/i.test(name)) category = 'Water District';
     else if (/Taxing District/i.test(name)) category = 'Special District';
     if (cells.length === 5) {
-      if ($('#NonAdValoremLabel').text().includes(certified?.[1]))
-        authorities.push({ name, category });
+      if (nonAdYear && nonAdYear === certified?.[1]) authorities.push({ name, category });
     } else {
       authorities.push({
         name,
@@ -542,27 +559,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       .map((a) => a.taxable);
     return amounts.length && amounts.every((v) => v === amounts[0]) ? amounts[0] : null;
   }
-  const sumAmounts = (cells, expected) => {
-    const amounts = cells.toArray().map((el) => money($(el).text()));
-    return amounts.length && amounts.length === expected && amounts.every((v) => v != null)
-      ? amounts.reduce((a, b) => a + b, 0)
-      : null;
-  };
-  const buildingValues = (label) =>
-    sumAmounts(
-      $('td.HeaderColumn')
-        .filter((_, el) => $(el).text().trim() === label)
-        .next(),
-      years.length,
-    );
-
+  const seenYears = new Set();
   for (let i = 0; i < taxYears.length; i++) {
     const row = taxYears.eq(i);
     if (!row.find('img[title="Certified Tax Roll"]').length) continue;
     const year = row.find('td.MetaDescription').text().trim();
+    if (seenYears.has(year)) throw Error('Duplicate certified tax year');
+    seenYears.add(year);
     const market = values['Market Value']?.[i],
       assessed = values['Assessed Value']?.[i];
-    if (!/^\d{4}$/.test(year) || market == null || assessed == null) continue;
+    if (!/^(?:18|19|20)\d{2}$/.test(year) || market == null || assessed == null) continue;
     const tax = {
       tax_year: +year,
       property_market_value_amount: market,
@@ -578,7 +584,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       const countyTaxable = money(county.eq(3).text());
       if (countyTaxable != null) tax.county_taxable_value_amount = countyTaxable;
 
-      if (countyTaxable != null && assessed === money(county.eq(1).text()))
+      if (
+        countyTaxable != null &&
+        authorities.filter((a) => 'taxable' in a).every((a) => a.taxable === countyTaxable)
+      )
         tax.property_taxable_value_amount = countyTaxable;
       const school = taxableFor(['School District']);
       const special = taxableFor([
@@ -589,21 +598,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       ]);
       if (school != null) tax.school_taxable_value_amount = school;
       if (special != null) tax.special_district_taxable_value_amount = special;
-      // The separate appraisal inventory reports current values only. Never backfill earlier rolls.
-      const buildings = buildingValues('Building Value');
-      const cost = buildingValues('Estimated New Cost');
-      const landRows = $('#LandGrid tr.DataRow, #LandGrid tr.alt');
-      const land = sumAmounts(
-        landRows.map((_, row) => $(row).find('td').get(4)),
-        landRows.length,
-      );
-      if (land != null && tax.property_land_amount == null) tax.property_land_amount = land;
-      if (buildings != null && tax.property_building_amount == null)
-        tax.property_building_amount = buildings;
-      if (cost != null) tax.building_replacement_cost_amount = cost;
-      tax.property_exemption_amount = money(county.eq(2).text());
+      // Undated inventory values cannot be assigned to a certified roll.
+      const exemption = money(county.eq(2).text());
+      const levyRows = $('#AdTaxGrid tr.DataRow, #AdTaxGrid tr.alt').toArray();
+      if (
+        exemption != null &&
+        levyRows.length &&
+        levyRows.every((r) => money($(r).children('td').eq(2).text()) === exemption)
+      )
+        tax.property_exemption_amount = exemption;
       tax.millage_rate = money(total.eq(4).find('span').first().text());
-      if (ad != null && other != null && $('#NonAdValoremLabel').text().includes(year))
+      if (ad != null && other != null && nonAdYear === year)
         tax.yearly_tax_amount = Math.round((ad + other) * 100) / 100;
     }
     const name = 'tax_' + year;

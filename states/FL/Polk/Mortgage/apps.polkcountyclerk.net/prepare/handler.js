@@ -48,39 +48,46 @@ async function searchClerk(tools, fields) {
 const types = ['MTGCU', 'MTG', 'MTGNT', 'MTG ETC'];
 
 export async function list({ from, to, params, tools }) {
-  const type = params?.doc_type ?? 'MTGCU';
-  if (!types.includes(type)) throw Error('Unsupported mortgage type');
-  const { rows } = await searchClerk(tools, {
-    FromDate: from.replace(/-/g, ''),
-    ToDate: to.replace(/-/g, ''),
-    DocTypes: type,
-  });
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   const records = new Map();
-  for (const row of rows) {
-    const day = row.rec_date.slice(0, 10);
-    const number = String(row.file_num).trim();
-    if (day < from || day > to || row.doc_type !== type || !/^\d+$/.test(number)) {
-      throw Error('Unexpected mortgage index row');
+  for (const type of types) {
+    const { rows } = await searchClerk(tools, {
+      FromDate: from.replace(/-/g, ''),
+      ToDate: to.replace(/-/g, ''),
+      DocTypes: type,
+    });
+    for (const row of rows) {
+      const day = row.rec_date.slice(0, 10);
+      const number = String(row.file_num).trim();
+      if (day < from || day > to || row.doc_type !== type || !/^\d+$/.test(number)) {
+        throw Error('Unexpected mortgage index row');
+      }
+      if (records.has(number) && (records.get(number).recording_date !== day || records.get(number).doc_type !== type)) throw Error('Conflicting dates');
+      records.set(number, { request_identifier: number, doc_type: type, recording_date: day });
     }
-    records.set(number, { request_identifier: number, doc_type: type, recording_date: day });
   }
   return [...records.values()];
 }
 
-export async function fetch({ input, tools }) {
-  const number = input.request_identifier ?? input.instrumentNumber;
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  if (Object.keys(input).sort().join() !== 'doc_type,recording_date,request_identifier' ||
+      !types.includes(input.doc_type) || !/^\d{4}-\d{2}-\d{2}$/.test(input.recording_date))
+    throw Error('Expected an unchanged Polk list row');
+  const number = input.request_identifier;
   if (typeof number !== 'string' || !/^\d{1,16}$/.test(number))
     throw Error('Expected Polk instrument number');
   const { response, rows } = await searchClerk(tools, { FileNumber: number });
   if (
-    !rows.length ||
+    !rows.length || !Number.isSafeInteger(rows[0].doc_id) ||
     rows.some(
       (r) =>
         String(r.file_num).trim() !== number ||
         !types.includes(r.doc_type) ||
-        r.doc_id !== rows[0].doc_id ||
-        (input.doc_type && input.doc_type !== r.doc_type) ||
-        (input.recording_date && r.rec_date.slice(0, 10) !== input.recording_date),
+        ['doc_id','doc_type','book','page','rec_date'].some(k => r[k] !== rows[0][k]) ||
+        r.doc_status !== 'V' ||
+        ('doc_type' in input && input.doc_type !== r.doc_type) ||
+        ('recording_date' in input && r.rec_date.slice(0, 10) !== input.recording_date),
     )
   ) {
     throw Error('No matching recorded mortgage');

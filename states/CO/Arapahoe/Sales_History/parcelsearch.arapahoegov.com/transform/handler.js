@@ -5,6 +5,18 @@ const clean = (v) =>
     .replace(/\s+/g, ' ');
 const upper = (v) => clean(v).toUpperCase();
 const street = (v) => upper(v).replace(/ (?:STE |UNIT |APT |#\s*)/, ' #');
+function validSite(site, city) {
+  return (
+    /^[1-9]\d*[A-Z]? [A-Z0-9 #.'-]+$/.test(site) &&
+    /^[A-Z][A-Z '-]*$/.test(city) &&
+    !/\b(?:UNKNOWN|UNASSIGNED|NONE|NULL|VACANT|TBD|UNAVAILABLE|UNDETERMINED|PENDING|NA|NOT ASSIGNED|NO (?:SITUS|ADDRESS)|ADDRESS UNKNOWN)\b/.test(
+      site + ' ' + city,
+    ) &&
+    !/\b(?:PO BOX|P O BOX)\b/.test(site) &&
+    (!site.includes('#') ||
+      (/ #([A-Z0-9-]+)$/.test(site) && site.indexOf('#') === site.lastIndexOf('#')))
+  );
+}
 function address(site, city, zip, state = 'CO', county = 'Arapahoe') {
   const parts = street(site).split(' ');
   const number = parts.shift();
@@ -17,13 +29,21 @@ function address(site, city, zip, state = 'CO', county = 'Arapahoe') {
       .split(' ')
       .find((x) => x.toUpperCase() === parts.at(-1));
   if (suffix) parts.pop();
+  if (
+    /\b(?:NOT AVAILABLE|NOT APPLICABLE|UNDEVELOPED|NO NAME|UNNAMED|UNDETERMINED|MULTIPLE|VARIOUS|TBA|TBD|UNADDRESSED|NO STREET|NO ADDRESS|NOT ASSIGNED|TO BE DETERMINED|UNDEFINED|REDACTED|WITHHELD)\b/.test(
+      upper(site) + ' ' + upper(city),
+    ) ||
+    parts.some((v) => /^(?:UNIT|APT|STE|SUITE)$/.test(v))
+  )
+    throw Error('Ambiguous street address');
   const postal = clean(zip).match(/^(\d{5})(?:-(\d{4}))?$/);
   if (
     !/^\d+[A-Z]?$/.test(number) ||
-    !city ||
+    !validSite(street(site), upper(city)) ||
     !parts.length ||
+    !/[A-Z]/.test(parts.join(' ')) ||
     parts.some((v) => dir.test(v) || v.includes('#')) ||
-    !postal
+    (zip != null && !postal)
   )
     throw Error('Ambiguous street address');
   return {
@@ -31,8 +51,8 @@ function address(site, city, zip, state = 'CO', county = 'Arapahoe') {
     state_code: state,
     ...(county ? { county_name: county } : {}),
     city_name: upper(city),
-    postal_code: postal[1],
-    plus_four_postal_code: postal[2] ?? null,
+    postal_code: postal?.[1] ?? null,
+    plus_four_postal_code: postal?.[2] ?? null,
     street_number: number,
     street_pre_directional_text: pre,
     street_name: parts.join(' '),
@@ -50,9 +70,9 @@ function date(s) {
   return iso;
 }
 function amount(s) {
-  const v = clean(s).replace(/^\$/, '').replace(/,/g, '');
-  if (!/^\d+(?:\.\d+)?$/.test(v)) throw Error('Unexpected number ' + s);
-  return Number(v);
+  const v = clean(s).replace(/^\$/, '');
+  if (!/^(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(v)) throw Error('Unexpected number ' + s);
+  return Number(v.replace(/,/g, ''));
 }
 async function context({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures;
@@ -76,58 +96,29 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
   }
   const request = (key) => captures.find((c) => c.name === key)?.request;
   const $ = cheerio.load(await readCapture('card'));
-  const field = (k) => clean($('#ucParcelHeader_lbl' + k + 'Txt').text());
+  const field = (k) => {
+    const node = $('#ucParcelHeader_lbl' + k + 'Txt');
+    if (node.length > 1) throw Error('Duplicate ' + k);
+    return clean(node.text());
+  };
   const id = field('Ain'),
     pin = field('Pin'),
     site = street(field('SitusAddress')),
     city = upper(field('SitusCity')),
     legal = field('LegalDesc');
-  const gis = JSON.parse(await readCapture('gis'));
-  const feature = gis.features?.[0],
-    row = feature?.attributes;
+  const req = request('card');
   if (
+    captures.length !== 1 ||
     !/^\d{4}-\d{2}-\d-\d{2}-\d{3}$/.test(id) ||
     !/^03\d{7}$/.test(pin) ||
-    request('card')?.url !== 'https://parcelsearch.arapahoegov.com/PPINum.aspx' ||
-    request('card').multiValueQueryString?.PPINum?.[0] !== id ||
-    request('gis')?.url !==
-      'https://gis.colorado.gov/public/rest/services/Address_and_Parcel/Colorado_Public_Parcels/FeatureServer/0/query' ||
-    request('gis').multiValueQueryString?.where?.[0] !==
-      "countyFips='005' AND UPPER(situsAdd)='" +
-        upper(field('SitusAddress')).replace(/'/g, "''") +
-        "'" ||
-    [input.parcel?.parcel_identifier, input.parcel_id, input.captures.request_identifier].some(
-      (v) => v != null && v !== id,
-    ) ||
-    gis.error ||
-    gis.exceededTransferLimit ||
-    gis.features?.length !== 1 ||
-    row?.countyFips !== '005' ||
-    row.parcel_id !== id ||
-    street(row.situsAdd) !== site ||
-    upper(row.sitAddCty) !== city
+    req?.url !== 'https://parcelsearch.arapahoegov.com/PPINum.aspx' ||
+    req.method !== 'GET' ||
+    req.multiValueQueryString?.PPINum?.length !== 1 ||
+    req.multiValueQueryString.PPINum[0] !== id
   )
-    throw Error('Parcel or situs mismatch');
-  const normalized = address(site, city, row.sitAddZip);
-  await entity('normalized_address', 'normalized_address', normalized, 'card', 'gis');
-  return {
-    $,
-    field,
-    id,
-    pin,
-    site,
-    city,
-    legal,
-    row,
-    feature,
-    normalized,
-    entity,
-    link,
-    request,
-    readCapture,
-    captures,
-    requests,
-  };
+    throw Error('Assessor parcel mismatch');
+  await entity('normalized_address', 'normalized_address', address(site, city), 'card');
+  return { $, field, id, legal, entity, link, request };
 }
 
 function table($, selector) {
@@ -146,7 +137,7 @@ function table($, selector) {
   return rows;
 }
 async function property(c) {
-  const { $, row, legal, field, link, entity, id } = c;
+  const { $, legal, field, link, entity, id } = c;
   const buildings = [];
   for (const [_, number, key, value] of table($, '[id*="rptrResdBuild_lblQualityGradeTitle_"]')) {
     if (number) buildings.push({ number: amount(number) });
@@ -157,14 +148,21 @@ async function property(c) {
     property_type: 'LandParcel',
     property_legal_description_text: legal || null,
   };
-  if (row.subName) data.subdivision = clean(row.subName);
-  if (row.zoningCode) data.zoning = clean(row.zoningCode);
-  if (field('OwnershipType') === 'Fee Simple Ownership') data.ownership_estate_type = 'FeeSimple';
-  if (row.landUseDsc === 'Single Family') data.property_usage_type = 'Residential';
+  const sub = legal.match(/^Lot \w+ Bl(?:oc)?k \w+ (.+?) Sub\b/i);
+  if (sub) data.subdivision = sub[1];
+  const uses = table($, 'th:contains("Land Line")').filter((r) => r.length === 4);
+  if (/^Condos, Res:/i.test(field('LandUse')) && /^Unit .+\bCondo Declaration\b/i.test(legal)) {
+    data.property_type = 'Unit';
+    data.property_usage_type = 'Residential';
+    data.ownership_estate_type = 'Condominium';
+  } else if (field('OwnershipType') === 'Fee Simple Ownership')
+    data.ownership_estate_type = 'FeeSimple';
+  if (uses.length && uses.every((r) => r[3] === 'Single Family Residential'))
+    data.property_usage_type = 'Residential';
   if (buildings.length) data.build_status = 'Improved';
   if (buildings.length === 1 && /^\d{4}$/.test(buildings[0]['Year Built']))
     data.property_structure_built_year = Number(buildings[0]['Year Built']);
-  await entity('property', 'property', data, 'card', 'gis');
+  await entity('property', 'property', data, 'card');
 
   await link('property_has_address', 'property', 'normalized_address');
   await entity(
@@ -185,17 +183,27 @@ async function property(c) {
 
 function transfers($) {
   const records = [];
-  for (const cells of table($, '#ucParcelSale_rptrSale_lblBookPageTitle').slice(1)) {
+  const seen = new Set();
+  const selector = '#ucParcelSale_rptrSale_lblBookPageTitle';
+  if ($(selector).length > 1) throw Error('Ambiguous transfer history');
+  const rows = table($, selector);
+  const refs = $(selector).closest('table').find('tr').slice(1);
+  for (const [i, cells] of rows.slice(1).entries()) {
     if (cells.length !== 5) throw Error('Unexpected transfer row');
     const [, ref, day, price] = cells;
     const parts = ref.match(/^([A-Z0-9]+) (\d+)(?: \*Multi Sched)?$/i);
     if (!parts) throw Error('Unexpected assessor book/page');
+    const href = $(refs[i]).find('a').attr('href');
+    const search = href?.match(/[?&]searchValue=([A-Z0-9]+)(?:&|$)/i)?.[1];
+    if (href && search !== parts[1] + parts[2]) throw Error('Inconsistent transfer reference');
+    const key = parts[1] + ' ' + parts[2];
+    if (seen.has(key)) throw Error('Duplicate transfer reference');
+    seen.add(key);
     const sale = { ownership_transfer_date: date(day) };
     // A multi-schedule transaction has no parcel-specific price.
     if (price && !/Multi Sched/i.test(ref)) sale.purchase_price_amount = amount(price);
     const deed = { book: parts[1], page: parts[2] };
-    if (/^[A-Z]\d{3}$/.test(deed.book) && /^\d{4}$/.test(deed.page))
-      deed.instrument_number = deed.book + deed.page;
+    if (search && /^[A-Z]\d{7}$/.test(search)) deed.instrument_number = deed.book + deed.page;
     records.push({ sale, deed });
   }
   return records.sort((a, b) =>

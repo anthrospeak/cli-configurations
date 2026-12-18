@@ -4,9 +4,22 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const $ = cheerio.load(await readCapture('report'))
   const text = node => node.text().replace(/\s+/g, ' ').trim()
   const request = input.captures.captures.find(c => c.name === 'report').request
-  const id = request.multiValueQueryString.ParcelID[0]
-  const label = /Parcel Details:\s*([\d-]+)/i.exec(text($('h1')))
-  if (!/^\d{18}$/.test(id) || label?.[1].replace(/-/g, '') !== id) throw Error('Parcel mismatch')
+  // Screen, print and mobile headings can repeat the same parcel.
+  const ids = $('h1').toArray().map(h => /Parcel Details:\s*([\d-]+)/i.exec($(h).text())?.[1].replace(/-/g, ''))
+  if (new Set(ids).size !== 1 || !/^\d{18}$/.test(ids[0]) || /^0+$/.test(ids[0]))
+    throw Error('Missing or conflicting parcel headings')
+  const id = ids[0]
+  const query = request.multiValueQueryString.ParcelID
+  if (query.length !== 1 || id !== query[0]) throw Error('Parcel mismatch')
+  const field = heading => {
+    const headings = $('#genData h4').toArray().filter(h => text($(h)).startsWith(heading))
+    if (headings.length !== 1) throw Error('Missing or ambiguous ' + heading)
+    return $(headings[0]).next('table').find('td').toArray().map(td => text($(td))).filter(Boolean)
+  }
+  const street = field('Physical Street Address')
+  const city = field('Postal City and Zip')
+  if (!street.length || street.length > 2 || city.length !== 1) throw Error('Ambiguous physical address')
+  const physical = address(street.join(' '), city[0])
   const legal = $('#legalLines').clone()
   legal.children('h3, div').remove()
   const property = {
@@ -23,22 +36,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (+use >= 1 && +use <= 9) property.property_usage_type = 'Residential'
   const buildings = text($('#bldngs'))
   const years = [...buildings.matchAll(/Actual Year Built:\s*(\d{4})/gi)]
-  if (years.length === 1 && +years[0][1] > 0) property.property_structure_built_year = +years[0][1]
-  if (years.length) property.build_status = 'Improved'
+  if (years.length === 1 && +years[0][1] >= 1800) property.property_structure_built_year = +years[0][1]
+  if (years.some(m => +m[1] >= 1800)) property.build_status = 'Improved'
   const units = /\bUNITS\s*(\d+)\s+UNIT/i.exec(buildings)
+  const living = /Living Area:\s*([\d,]+)\s*sqft/i.exec(buildings)
+  if (years.length === 1 && living) property.livable_floor_area = living[1].replace(/,/g, '')
   if (years.length === 1 && +units?.[1] > 0) property.number_of_units = +units[1]
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
   await writeJson('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
   await link('parcel_has_source_http_request', 'parcel', 'source_http_request')
-  const field = heading => {
-    for (const h of $('#genData h4').toArray()) {
-      if (text($(h)).startsWith(heading)) return text($(h).next('table').find('td').first())
-    }
-    return ''
-  }
-  await writeJson('address', address(field('Physical Street Address'), field('Postal City and Zip')))
+  await writeJson('address', physical)
   // The appraiser's first six digits are range, township and section, in that order.
   await writeJson('location', {
     range: id.slice(0, 2), township: id.slice(2, 4), section: id.slice(4, 6),
@@ -81,9 +90,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const roof = ['Gable', 'Hip', 'Flat', 'Gambrel', 'Mansard', 'Shed'].find(r => r.toUpperCase() === info('ROOF STRUCTURE')?.split('-')[0])
     if (roof) structure.roof_design_type = roof
     if (/-METAL$/.test(info('ROOF STRUCTURE'))) structure.roof_material_type = 'Metal'
-    const base = elements.find(r => r[0] === 'BASE AREA' && r[1] === 'Y')
-    const size = Number(base?.[2].replace(/,/g, ''))
-    if (size > 0 && structure.number_of_stories === 1) structure.finished_base_area = size
     if (elements.some(r => r[0] === 'CNTRL HEATING / AC' && r[1] === 'Y')) {
       const utility = {
         cooling_system_type: 'CentralAir',
@@ -121,30 +127,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_layout', 'property', name)
     await link('layout_has_source_http_request', name, 'source_http_request')
   }
-  for (const heading of $('#bldngs h3, #bldngs h4').toArray()) {
-    const number = /^BUILDING (\d+)\b/i.exec(text($(heading)))
-    if (!number) continue
-    const body = text($(heading).parent())
-    const size = label => Number(new RegExp(label + ':\\s*([0-9,]+)\\s*sqft', 'i').exec(body)?.[1]?.replace(/,/g, '')) || null
-    const year = +/Actual Year Built:\s*(\d{4})/.exec(body)?.[1] || null
-    const layout = buildingLayout(year, size('Living Area'))
-    layout.space_type_index = number[1]
-    layout.building_number = +number[1]
-    layout.total_area_sq_ft = size('Total Under Roof')
-    if (layout.livable_area_sq_ft) await addLayout(layout)
-  }
+  // Layout requires non-null finish and exterior flags. Only named
+  // subareas explicitly stating both can be represented.
   if (years.length === 1) {
-    const kinds = { BEDROOM: 'Bedroom', 'FULL BATH': 'Full Bathroom', 'HALF BATH': 'Half Bathroom / Powder Room' }
     for (const [element, units, total] of elements) {
-      if (kinds[element] && /^\d{1,2}$/.test(units)) {
-        for (let n = 1; n <= +units; n++) {
-          await addLayout({ ...buildingLayout(null, null), space_type: kinds[element], space_type_index: String(n) })
-        }
-      }
       const space = { 'FCP FINISHED CARPORT': 'Carport', 'UOP UNFIN. OPEN PORCH': 'Open Porch' }[element]
       const size = Number(total.replace(/,/g, ''))
       if (space && size > 0) await addLayout({
-        ...buildingLayout(null, null), space_type: space, is_exterior: true,
+        ...buildingLayout(), space_type: space, is_exterior: true,
         is_finished: element.startsWith('FCP'), size_square_feet: size,
       })
     }
@@ -154,10 +144,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   let saleCount = 0
   for (const cells of rows('#saleHist')) {
     const date = /^(\d{2})\/(?:(\d{2})\/)?(\d{4})$/.exec(cells[1])
-    if (cells.length !== 6 || !date || !/^\$[\d,]+(?:\.\d+)?$/.test(cells[5])) continue
+    if (cells.length !== 6 || !date || +date[1] < 1 || +date[1] > 12 || +date[3] < 1800 || !/^\$[\d,]+(?:\.\d+)?$/.test(cells[5])) continue
+    const day = date[2] ? [date[3], date[1], date[2]].join('-') : null
+    if (day && (!Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0,10) !== day)) continue
     const sale = 'sales_history_' + ++saleCount
     await writeJson(sale, {
-      ownership_transfer_date: date[2] ? [date[3], date[1], date[2]].join('-') : null,
+      ownership_transfer_date: day,
       purchase_price_amount: Number(cells[5].replace(/[$,]/g, '')),
     })
     await link('property_has_sales_history', 'property', sale)
@@ -176,7 +168,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const taxes = rows('#parcelTaxes')
   function amount(table, label, index) {
     const raw = table.find(row => row[0]?.toUpperCase() === label)?.[index]
-    if (/^\$?[\d,]+(?:\.\d+)?$/.test(raw)) return Number(raw.replace(/[$,]/g, ''))
+    if (/^\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(raw)) return Number(raw.replace(/[$,]/g, ''))
     return undefined
   }
   const district = rows('#valueDistrict')
@@ -260,26 +252,41 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('tax_exemption_has_source_http_request', exemption, 'source_http_request')
   }
 }
+// Each handler is shipped alone. Preserve street directionals and explicit unit identifiers.
 function address(line, cityZip) {
-  const city = /^(.+?)[ ,]+FL[ ,]+(\d{5})(?:-(\d{4}))?$/.exec(cityZip.toUpperCase())
-  const parts = line.trim().toUpperCase().split(/\s+/)
-  const number = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null
-  const direction = /^(?:[NS][EW]?|[EW])$/
-  const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
-  const post = parts.length > 1 && direction.test(parts.at(-1)) ? parts.pop() : null
-  const suffixes = ['St', 'Ave', 'Blvd', 'Cir', 'Ct', 'Dr', 'Hwy', 'Ln', 'Pkwy', 'Pl', 'Rd', 'Ter', 'Trl', 'Way']
-  const suffix = parts.length > 1 && suffixes.find(s => s.toUpperCase() === parts.at(-1))
-  if (suffix) parts.pop()
+  const city = /^([A-Z][A-Z .'-]*?)[ ,]+(?:FL|FLORIDA)[ ,]+(\d{5})(?:-(\d{4}))?$/.exec(cityZip.trim().toUpperCase())
+  let street = line.toUpperCase().trim().replace(/\s+/g, ' ').replace(/\.(?= |$)/g, '')
+  const unit = /[ ,]+(?:(?:APT|APARTMENT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)(?:\s+#?\s*|#|(?=\d))|#\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(street)
+  if (unit) street = street.slice(0, unit.index)
+  if (!city || !/^3[2-4]\d{3}$/.test(city[2]) || !/^\d+[A-Z]?(?:-\d+)? [A-Z\d '&-]+$/.test(street) ||
+      /\b(?:UNKNOWN|NONE|UNASSIGNED|UNAVAILABLE|TBD|VACANT|UNNAMED|ADDRESS|APT|UNIT|SUITE|STE|LOT|BLDG|BUILDING)\b/.test(street) ||
+      /^(?:NULL|NONE|UNKNOWN|TBD|UNAVAILABLE)$/.test(city[1])) throw Error('Missing or ambiguous Polk property address')
+  const parts = street.split(' ')
+  const number = parts.shift()
+  const directions = {N:'N',S:'S',E:'E',W:'W',NE:'NE',NW:'NW',SE:'SE',SW:'SW',NORTH:'N',SOUTH:'S',EAST:'E',WEST:'W'}
+  const suffixes = {
+    STREET:'St', AVENUE:'Ave', BOULEVARD:'Blvd', CIRCLE:'Cir', COURT:'Ct', DRIVE:'Dr', HIGHWAY:'Hwy',
+    LANE:'Ln', PARKWAY:'Pkwy', PLACE:'Pl', ROAD:'Rd', TERRACE:'Ter', TRAIL:'Trl', WAY:'Way', LOOP:'Loop',
+    CROSSING:'Xing', POINT:'Pt', RIDGE:'Rdg', SQUARE:'Sq', COVE:'Cv', PASS:'Pass', RUN:'Run', PATH:'Path',
+    WALK:'Walk', BEND:'Bnd', TRACE:'Trce', EXPRESSWAY:'Expy', PLAZA:'Plz', GARDENS:'Gdns', GROVE:'Grv'
+  }
+  for (const code of Object.values(suffixes)) suffixes[code.toUpperCase()] = code
+  const post = parts.length > 2 && directions[parts.at(-1)] ? directions[parts.pop()] : null
+  const suffix = parts.length > 1 && suffixes[parts.at(-1)] ? suffixes[parts.pop()] : null
+  const pre = parts.length > 1 && directions[parts[0]] ? directions[parts.shift()] : null
+  const name = parts.join(' ')
+  if (!parseInt(number,10) || !/[A-Z]/.test(name) || /\b(?:N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
+      /\b(?:RD|ST|LN|DR|AVE|CT|BLVD|ROAD|DRIVE|STREET) \d+[A-Z]?$/.test(name) && !/^(?:STATE|COUNTY|US) /.test(name))
+    throw Error('Incomplete or ambiguous street or unit')
   return {
     county_name: 'Polk', state_code: 'FL', country_code: 'US',
-    city_name: city?.[1] || null, postal_code: city?.[2] || null, plus_four_postal_code: city?.[3] || null,
+    city_name: city[1], postal_code: city[2], plus_four_postal_code: city[3] || null,
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
-    street_name: parts.some(p => direction.test(p)) ? null : parts.join(' ') || null,
-    street_suffix_type: suffix || null, unit_identifier: null, route_number: null,
+    street_name: name, street_suffix_type: suffix, unit_identifier: unit?.[1] || null, route_number: null,
   }
 }
 
-function buildingLayout(year, area) {
+function buildingLayout() {
   return {
     space_type: 'Building',
     space_type_index: '1',
@@ -289,7 +296,6 @@ function buildingLayout(year, area) {
     window_design_type: null,
     window_material_type: null,
     window_treatment_type: null,
-    is_finished: true,
     furnished: null,
     paint_condition: null,
     flooring_wear: null,
@@ -308,12 +314,11 @@ function buildingLayout(year, area) {
     view_type: null,
     lighting_features: null,
     condition_issues: null,
-    is_exterior: false,
     pool_condition: null,
     pool_surface_type: null,
     pool_water_quality: null,
-    built_year: year,
-    livable_area_sq_ft: area,
+    built_year: null,
+    livable_area_sq_ft: null,
   }
 }
 
