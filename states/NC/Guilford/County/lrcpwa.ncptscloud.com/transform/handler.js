@@ -31,25 +31,41 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     request('parcel').url !== land + 'getParcelDetails' ||
     request('search').multiValueQueryString.query[0] !== id ||
     request('parcel').multiValueQueryString.ParcelId[0] !== p.id ||
+    !/^\d{10}-\d{3}$/.test(id) ||
+    typeof p.reid !== 'string' ||
+    !/^\d+$/.test(p.reid) ||
+    p.formattedPin !== rows[0]?.formattedPin ||
+    rows[0]?.isPending ||
+    rows[0]?.hasNonMappedParcels ||
     p.parcelId !== p.reid ||
     rows.length !== 1 ||
     p.reid !== rows[0].reid ||
     rows[0].id !== p.id ||
     search.totalCount !== search.results.length ||
+    rows[0].propertyDescription !== p.propertyDescription ||
+    rows[0].totalPropertyValue !== p.totalPropertyValue ||
     rows[0].propertyAddress1 !== p.propertyAddress1 ||
     rows[0].propertyAddress2 !== p.propertyAddress2 ||
     p.physicalAddressState !== 'NC' ||
-    !p.physicalAddressStreetNumber ||
-    !p.physicalAddressStreetName ||
-    !p.physicalAddressCity ||
+    !/^[1-9]\d*[A-Z]?$/.test(p.physicalAddressStreetNumber) ||
+    [p.physicalAddressStreetName, p.physicalAddressCity].some(
+      (v) =>
+        !/[A-Z]/.test(clean(v)) ||
+        /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/.test(
+          clean(v),
+        ),
+    ) ||
+    p.physicalAddressZip === '00000' ||
+    (p.physicalAddressPlus && !/^\d{4}$/.test(p.physicalAddressPlus)) ||
     !/^\d{5}$/.test(p.physicalAddressZip) ||
     p.isPending ||
     p.nonMappedParcels?.length
   )
     throw Error('Unverified Guilford parcel')
-  const locality = [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ')
-  if (clean(p.propertyAddress2).replace(/-\d{4}$/, '') !== clean(locality))
-    throw Error('Conflicting locality')
+  const locality =
+    [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ') +
+    (p.physicalAddressPlus ? '-' + p.physicalAddressPlus : '')
+  if (clean(p.propertyAddress2) !== clean(locality)) throw Error('Conflicting locality')
   const street = [
     p.physicalAddressStreetNumber,
     p.physicalAddressDirectionPrefix,
@@ -63,6 +79,8 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
   if (
     clean(street) !== clean(p.propertyAddress1) ||
     clean(street) !== clean(p.locationAddress) ||
+    clean(street) !== clean(p.formattedPhysicalAddress) ||
+    p.buildings.some((b) => b.address && clean(b.address) !== clean(street)) ||
     (p.physicalAddressStreetMisc && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(p.physicalAddressStreetMisc))
   )
     throw Error('Conflicting or incomplete street or unit')
@@ -98,6 +116,7 @@ async function property({ p, id, entity, link }) {
   if (b) {
     if (b.units > 0 && !/DUPLEX|TRIPLEX/.test(b.description)) data.number_of_units = b.units
     if (/^[12]\d{3}$/.test(b.yearBuilt)) data.property_structure_built_year = Number(b.yearBuilt)
+    if (/^[12]\d{3}$/.test(b.effectiveYear)) data.property_effective_built_year = Number(b.effectiveYear)
     if (Number(b.percentComplete) === 100) data.build_status = 'Improved'
     if (/TOWNHOME/.test(b.description)) data.structure_form = 'TownhouseRowhouse'
   }
@@ -179,23 +198,15 @@ function structure(b) {
     data.finished_base_area = b.mainBodyFootprintArea
   if (unfinished || basement)
     data.foundation_type =
-      (unfinished || 0) + (basement || 0) === b.mainBodyFootprintArea
-        ? 'Full Basement'
-        : 'Partial Basement'
+      (unfinished || 0) + (basement || 0) === b.mainBodyFootprintArea ? 'Full Basement' : 'Partial Basement'
   if (/TOWNHOME/.test(b.description)) data.attachment_type = 'Attached'
   return data
 }
 
-async function construction({ p, entity, link }, county) {
+async function construction({ p, entity, link }) {
   const b = building(p)
   const done = Number(b.percentComplete) === 100
   if (!done) throw Error('Expected completed construction')
-  await entity('property_improvement', {
-    improvement_type: 'ResidentialConstruction',
-    improvement_status: 'Completed',
-    contractor_type: null,
-    completion_date: null,
-  })
   await entity('layout', {
     ...layout(b, 1, 'Building', true, false),
     heated_area_sq_ft: b.heatedArea,
@@ -216,17 +227,9 @@ async function construction({ p, entity, link }, county) {
       null,
     plumbing_fixture_count: b.totalFixtures,
   })
-  if (county) {
-    await link('property_has_property_improvement', 'property', 'property_improvement')
-    for (const type of ['layout', 'structure', 'utility'])
-      await link('property_has_' + type, 'property', type)
-    for (const type of ['structure', 'utility']) await link('layout_has_' + type, 'layout', type)
-  } else {
-    await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
-    await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
-    for (const type of ['layout', 'structure', 'utility'])
-      await link('property_improvement_has_' + type, 'property_improvement', type)
-  }
+  for (const type of ['layout', 'structure', 'utility'])
+    await link('property_has_' + type, 'property', type)
+  for (const type of ['structure', 'utility']) await link('layout_has_' + type, 'layout', type)
   return b
 }
 // Multiple owner history rows can refer to a single recorded deed.
@@ -243,6 +246,7 @@ function transfers(p) {
     const t = byDeed.get(key)
     if (t.date !== date || (t.price && row.salePrice > 0 && t.price !== row.salePrice))
       throw Error('Inconsistent deed')
+    if (row.deedType !== t.row.deedType) throw Error('Inconsistent recorded deed type')
     if (row.salePrice > 0) t.price = row.salePrice
     for (const name of (row.ownerName || '').split('/')) if (name.trim()) t.owners.add(clean(name))
   }
@@ -254,6 +258,7 @@ function transfers(p) {
     if (!date || date <= '1900-01-01' || !(price > 0)) continue
     const same = [...byDeed.values()].filter((t) => t.date === date)
     if (same.some((t) => t.price === price)) continue
+    if (same.length === 1 && same[0].price) throw Error('Conflicting transfer prices')
     if (same.length === 1 && !same[0].price) same[0].price = price
     else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set() })
   }
@@ -467,7 +472,7 @@ export async function handler(helpers) {
   await ownership(ctx)
   let b
   if (p.buildings.length || p.sectionBuildings.length) {
-    b = await construction(ctx, true)
+    b = await construction(ctx)
     await spaces(ctx, b)
   }
   await assessment(ctx, b)

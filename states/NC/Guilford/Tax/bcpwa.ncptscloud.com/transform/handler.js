@@ -15,166 +15,168 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     await writeJson(key(name), request)
     await link('source_http_request_has_source_document', key(name), input.capture_documents[name])
   }
-  async function entity(type, data, name = type, source = 'parcel') {
+  async function entity(type, data, name = type, source = 'bills-0') {
     await writeJson(name, data)
     await link(type + '_has_source_http_request', name, key(source))
     return name
   }
 
-  const p = await json('parcel')
-  const id = p.pin + '-' + p.pinExt
-  const search = await json('search')
-  const rows = search.results.filter((r) => r.formattedPin?.replace(/-/g, '') === p.pin)
-  const land = 'https://lrcpwa.ncptscloud.com/api/'
-  if (
-    request('search').url !== land + 'SimpleParcelSearch' ||
-    request('parcel').url !== land + 'getParcelDetails' ||
-    request('search').multiValueQueryString.query[0] !== id ||
-    request('parcel').multiValueQueryString.ParcelId[0] !== p.id ||
-    p.parcelId !== p.reid ||
-    rows.length !== 1 ||
-    p.reid !== rows[0].reid ||
-    rows[0].id !== p.id ||
-    search.totalCount !== search.results.length ||
-    rows[0].propertyAddress1 !== p.propertyAddress1 ||
-    rows[0].propertyAddress2 !== p.propertyAddress2 ||
-    p.physicalAddressState !== 'NC' ||
-    !p.physicalAddressStreetNumber ||
-    !p.physicalAddressStreetName ||
-    !p.physicalAddressCity ||
-    !/^\d{5}$/.test(p.physicalAddressZip) ||
-    p.isPending ||
-    p.nonMappedParcels?.length
-  )
-    throw Error('Unverified Guilford parcel')
-  const locality = [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ')
-  if (clean(p.propertyAddress2).replace(/-\d{4}$/, '') !== clean(locality))
-    throw Error('Conflicting locality')
-  const street = [
-    p.physicalAddressStreetNumber,
-    p.physicalAddressDirectionPrefix,
-    p.physicalAddressStreetName,
-    p.physicalAddressStreetType,
-    p.physicalAddressDirectionSuffix,
-    p.physicalAddressStreetMisc,
-  ]
-    .filter(Boolean)
-    .join(' ')
-  if (
-    clean(street) !== clean(p.propertyAddress1) ||
-    clean(street) !== clean(p.locationAddress) ||
-    (p.physicalAddressStreetMisc && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(p.physicalAddressStreetMisc))
-  )
-    throw Error('Conflicting or incomplete street or unit')
-  const address = {
-    street_number: String(p.physicalAddressStreetNumber),
-    street_name: clean(p.physicalAddressStreetName),
-    street_pre_directional_text: p.physicalAddressDirectionPrefix || null,
-    street_post_directional_text: p.physicalAddressDirectionSuffix || null,
-    street_suffix_type: title(p.physicalAddressStreetType),
-    route_number: null,
-    unit_identifier: p.physicalAddressStreetMisc?.replace(/^(UNIT |APT |#)/, '') || null,
-    city_name: clean(p.physicalAddressCity),
-    county_name: 'Guilford',
-    state_code: 'NC',
-    country_code: 'US',
-    postal_code: p.physicalAddressZip,
-    plus_four_postal_code: p.physicalAddressPlus || null,
-  }
-  await entity('normalized_address', address)
-  await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
-  return { p, id, address, entity, link, request, captures, json, key }
+  return { entity, link, captures, request, json, key }
 }
 
-async function property({ p, id, entity, link }) {
-  const b = p.buildings.length === 1 ? p.buildings[0] : null
-  const data = {
-    parcel_identifier: id,
-    property_legal_description_text: p.propertyDescription || null,
-    property_type: p.buildings.length || p.sectionBuildings.length ? 'Building' : 'LandParcel',
-    zoning: p.zoning || null,
-  }
-  if (/^(RESIDENTIAL|TOWNHOUSE|MULTI-FAMILY)/.test(p.landClass)) data.property_usage_type = 'Residential'
-  if (b) {
-    if (b.units > 0 && !/DUPLEX|TRIPLEX/.test(b.description)) data.number_of_units = b.units
-    if (/^[12]\d{3}$/.test(b.yearBuilt)) data.property_structure_built_year = Number(b.yearBuilt)
-    if (Number(b.percentComplete) === 100) data.build_status = 'Improved'
-    if (/TOWNHOME/.test(b.description)) data.structure_form = 'TownhouseRowhouse'
-  }
-  await entity('property', data)
-  await link('property_has_address', 'property', 'normalized_address')
-  // NC civil townships and plat sections are not PLSS coordinates.
-  await entity('location', {
-    township: null,
-    range: null,
-    section: null,
-    block: /(?:^| )(?:BLK |BLOCK |B(?=\d))([A-Z0-9-]+)\b/.exec(p.propertyDescription)?.[1] ?? null,
-    lot:
-      /\b(?:LO:|LOT ) *([A-Z0-9-]+)/.exec(p.propertyDescription)?.[1] ??
-      /^(\d+) (?:S\d|PB ?\d|B\d)/.exec(p.propertyDescription)?.[1] ??
-      null,
-  })
-  await link('property_has_location', 'property', 'location')
-  await entity('file', {
-    name: 'Guilford NCPTS land record ' + id,
-    original_url: 'https://lrcpwa.ncptscloud.com/api/getParcelDetails?ParcelId=' + p.id,
-  })
-  await link('property_has_file', 'property', 'file')
-}
-
-function checkSitus(p, b) {
+const norm = (v) => clean(v).replace(/\bAV\b/g, 'AVE')
+function checkSitus(row, b, current) {
   const s = b.situs
-  const norm = (v) => clean(v).replace(/\bAV\b/g, 'AVE')
-  const full = norm(p.propertyAddress1)
-  const short = [
-    p.physicalAddressStreetNumber,
-    p.physicalAddressDirectionPrefix,
-    p.physicalAddressStreetName,
+  const street =
+    [s.streetNum, s.directionalPrefix, s.streetName, s.streetType, s.directionalSuffix, s.streetMisc]
+      .filter(Boolean)
+      .join(' ') || s.genericAddress1
+  const locality =
+    [s.postalCity, s.state, s.zip].filter(Boolean).join(' ') + (s.zipExtension ? '-' + s.zipExtension : '')
+  const full = s.postalCity || s.zip ? street + ' ' + locality : street
+  if (
+    !street ||
+    row.propertyAddress2 ||
+    s.genericAddress2 ||
+    s.genericAddress3 ||
+    (s.genericAddress1 && norm(street) !== norm(s.genericAddress1)) ||
+    norm(full) !== norm(s.formattedAddress) ||
+    norm(full) !== norm(row.propertyAddress) ||
+    norm(street) !== norm(row.propertyAddress1) ||
+    norm(locality) !== norm(row.propertyAddress3) ||
+    (s.parcelNum && s.parcelNum !== '-1' && s.parcelNum !== b.parcelId)
+  )
+    throw Error('Inconsistent bill situs ' + b.taxYear)
+  const expected = [
+    current.streetNum,
+    current.directionalPrefix,
+    current.streetName,
+    current.streetType,
+    current.directionalSuffix,
+    current.streetMisc,
   ]
     .filter(Boolean)
     .join(' ')
-  // Old abstracts predate structured addresses and occasionally omit the suffix.
-  // Allow only missing parts, never a conflicting number, unit, suffix or ZIP.
-  const locality = [s.postalCity, s.state, s.zip].filter(Boolean).join(' ')
-  let line = norm(s.formattedAddress).replace(/-\d{4}$/, '')
-  if (locality && line.endsWith(' ' + locality)) line = line.slice(0, -locality.length - 1)
-  const partial =
-    !s.streetType && !p.physicalAddressStreetMisc && !p.physicalAddressDirectionSuffix && line === short
+  // Some old abstracts lack a suffix, city or ZIP. Compare every available
+  // component and never use a legacy county-only line as the postal city.
+  const short =
+    !s.streetType &&
+    !current.directionalSuffix &&
+    !current.streetMisc &&
+    norm(street) ===
+      norm([current.streetNum, current.directionalPrefix, current.streetName].filter(Boolean).join(' '))
   if (
-    (line !== full && !partial) ||
-    (s.parcelNum && s.parcelNum !== '-1' && s.parcelNum !== p.reid) ||
-    (s.streetNum && s.streetNum !== p.physicalAddressStreetNumber) ||
-    (s.streetName && s.streetName !== p.physicalAddressStreetName) ||
-    (s.streetType && norm(s.streetType) !== norm(p.physicalAddressStreetType)) ||
-    (s.zip && s.zip !== p.physicalAddressZip) ||
+    (norm(street) !== norm(expected) && !short) ||
+    (s.postalCity && !(s.postalCity === 'GUILFORD' && !s.zip) && s.postalCity !== current.postalCity) ||
     (s.state && s.state !== 'NC') ||
-    (s.postalCity && s.postalCity !== p.physicalAddressCity && !(s.postalCity === 'GUILFORD' && !s.zip))
+    (s.zip && s.zip !== current.zip) ||
+    (s.zipExtension && s.zipExtension !== current.zipExtension)
   )
-    throw Error('Tax situs differs from assessor for year ' + b.taxYear)
-  return line === full && s.postalCity === p.physicalAddressCity && s.zip === p.physicalAddressZip
+    throw Error('Conflicting situs in bill history ' + b.taxYear)
 }
 
 export async function handler(helpers) {
-  const ctx = await context(helpers)
-  await property(ctx)
-  const { p, entity, link, captures, request, json, key } = ctx
+  const { entity, link, captures, request, json, key } = await context(helpers)
   const base = 'https://bcpwa.ncptscloud.com/api/'
   const rows = []
   let total
-  for (const { name } of captures.filter((c) => c.name.startsWith('bills-'))) {
+  const id = request('bills-0').json.parcelId
+  if (typeof id !== 'string' || !/^[1-9]\d{0,9}$/.test(id)) throw Error('Missing bill parcel ID')
+  const count = captures.filter((c) => c.name.startsWith('bills-')).length
+  for (let i = 0; i < count; i++) {
+    const name = 'bills-' + i
     const page = await json(name)
-    if (request(name).url !== base + 'AdvancedBillSearch' || request(name).json.parcelId !== p.reid)
+    const req = request(name)
+    if (
+      req.url !== base + 'AdvancedBillSearch' ||
+      req.json.parcelId !== id ||
+      req.json.pageIndex !== i ||
+      (i && total !== page.totalCount) ||
+      page.results.some((r) => r.parcelId !== id)
+    )
       throw Error('Misdirected bill history')
     total = page.totalCount
     rows.push(...page.results.map((row) => ({ row, name })))
   }
   if (rows.length !== total) throw Error('Incomplete bill history')
-  const history = rows.filter(
-    ({ row }) => row.parcelId === p.reid && row.billParentType === 'Real Property',
+  const history = rows.filter(({ row }) => row.billParentType === 'Real Property')
+  if (
+    !history.length ||
+    history.length !== captures.filter((c) => c.name.startsWith('bill-')).length ||
+    new Set(history.map(({ row }) => row.id)).size !== history.length
   )
-  if (!history.length || history.length !== captures.filter((c) => c.name.startsWith('bill-')).length)
-    throw Error('Missing detail')
-  let verified = false
+    throw Error('Missing or repeated bill detail')
+  history.sort((a, b) => Number(b.row.taxYear) - Number(a.row.taxYear))
+  const latest = 'bill-' + history[0].row.id
+  const bill = await json(latest)
+  const s = bill.situs
+  if (
+    !s ||
+    s.parcelNum !== id ||
+    !/^[1-9]\d*[A-Z]?$/.test(s.streetNum) ||
+    [s.streetName, s.postalCity].some(
+      (v) =>
+        !/[A-Z]/.test(clean(v)) ||
+        /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|NONE|NULL|N\/?A|TBD|GUILFORD|UNASSIGNED|VACANT|NO ADDRESS|NOT AVAILABLE)$/.test(
+          clean(v),
+        ),
+    ) ||
+    s.state !== 'NC' ||
+    !/^(?!00000)\d{5}$/.test(s.zip) ||
+    (s.zipExtension && !/^\d{4}$/.test(s.zipExtension)) ||
+    (s.streetMisc && !/^(UNIT |APT |#)[A-Z0-9-]+$/.test(s.streetMisc))
+  )
+    throw Error('Incomplete current bill address')
+  await entity(
+    'normalized_address',
+    {
+      street_number: s.streetNum,
+      street_name: clean(s.streetName),
+      street_pre_directional_text: s.directionalPrefix || null,
+      street_post_directional_text: s.directionalSuffix || null,
+      street_suffix_type: title(s.streetType),
+      unit_identifier: s.streetMisc?.replace(/^(UNIT |APT |#)/, '') || null,
+      route_number: null,
+      city_name: clean(s.postalCity),
+      county_name: 'Guilford',
+      state_code: s.state,
+      country_code: 'US',
+      postal_code: s.zip,
+      plus_four_postal_code: s.zipExtension || null,
+    },
+    'normalized_address',
+    latest,
+  )
+  await link('normalized_address_has_source_http_request', 'normalized_address', key(history[0].name))
+  const property = bill.properties?.filter((v) => v.propertyType === 'Real' && !v.voidDate)
+  await entity(
+    'property',
+    {
+      parcel_identifier: bill.parcelId,
+      property_type: 'LandParcel',
+      property_legal_description_text: property?.length === 1 ? property[0].description || null : null,
+    },
+    'property',
+    latest,
+  )
+  await link('property_has_address', 'property', 'normalized_address')
+  const description = property?.length === 1 ? property[0].description : ''
+  await entity(
+    'location',
+    {
+      township: null,
+      range: null,
+      section: null,
+      block: /(?:^| )(?:BLK |BLOCK |B(?=\d))([A-Z0-9-]+)\b/.exec(description)?.[1] ?? null,
+      lot:
+        /\b(?:LO:|LOT ) *([A-Z0-9-]+)/.exec(description)?.[1] ??
+        /^(\d+) (?:S\d|PB ?\d|B\d)/.exec(description)?.[1] ??
+        null,
+    },
+    'location',
+    latest,
+  )
+  await link('property_has_location', 'property', 'location')
   const years = new Set()
   for (const { row, name } of history) {
     const source = 'bill-' + row.id
@@ -183,7 +185,10 @@ export async function handler(helpers) {
       request(source).url !== base + 'GetbillDetails' ||
       request(source).multiValueQueryString.BillId[0] !== row.id ||
       b.id !== row.id ||
-      b.parcelId !== p.reid ||
+      b.parcelId !== id ||
+      (b.searchParcelId && b.searchParcelId !== id) ||
+      !/^\d{4}$/.test(b.taxYear) ||
+      row.originalBillAmount !== b.billAmount ||
       b.formattedBillNumber !== row.billNumber ||
       b.taxYear !== row.taxYear ||
       b.parentSubtype !== 'Real Property' ||
@@ -193,13 +198,15 @@ export async function handler(helpers) {
     )
       throw Error('Conflicting, supplemental or partial-year bill')
     years.add(b.taxYear)
-    if (checkSitus(p, b)) verified = true
+    checkSitus(row, b, s)
     const lines = b.billLineItems.filter((l) => l.levyType === 'TAX')
-    if (!lines.length || !lines.every((l) => Number.isFinite(l.levyAmount)))
-      throw Error('Missing levies')
+    if (!lines.length || !lines.every((l) => Number.isFinite(l.levyAmount))) throw Error('Missing levies')
     const assessed = b.adjustedRealValue ?? b.realValue
     const exempt = b.adjustedExemptValue ?? b.exemptValue
-    const taxable = (b.adjustedUseValue ?? b.useValue) - exempt
+    const use = b.adjustedUseValue ?? b.useValue
+    const taxable = Number.isFinite(use) && Number.isFinite(exempt) ? use - exempt : null
+    if (!Number.isFinite(assessed) || !Number.isFinite(b.billAmount))
+      throw Error('Missing assessment or bill total')
     const data = {
       tax_year: Number(b.taxYear),
       monthly_tax_amount: null,
@@ -214,31 +221,28 @@ export async function handler(helpers) {
     if (
       taxable > 0 &&
       lines.every(
-        (l) =>
-          Number.isFinite(l.taxRate) && Math.abs(l.levyAmount - (taxable * l.taxRate) / 100) < 0.011,
+        (l) => Number.isFinite(l.taxRate) && Math.abs(l.levyAmount - (taxable * l.taxRate) / 100) < 0.011,
       )
     ) {
       data.millage_rate = Number((10 * lines.reduce((sum, v) => sum + v.taxRate, 0)).toFixed(6))
       data.property_taxable_value_amount = taxable
       if (lines.some((l) => l.taxDistrict === 'GUILFORD')) data.county_taxable_value_amount = taxable
-      if (p.specialDistrict && lines.some((l) => p.specialDistrict.split(',').includes(l.taxDistrict)))
+      if (lines.some((l) => / (FIRE|FPSD|SANITARY|HIST)$/.test(l.taxDistrict)))
         data.special_district_taxable_value_amount = taxable
-      if (p.city && lines.some((l) => l.taxDistrict === clean(p.city)))
+      if (
+        lines.some(
+          (l) =>
+            ['JURSGREE', 'JURSHGPT'].includes(l.sourceJurisdiction) &&
+            ['GREENSBORO', 'HIGH POINT'].includes(l.taxDistrict),
+        )
+      )
         data.city_taxable_value_amount = taxable
     }
-    const current = b.taxYear === p.taxYear && assessed === p.totalPropertyValue
-    if (current) {
-      data.property_land_amount = p.totalLandValueAssessed
-      data.property_building_amount = p.totalBuildingValueAssessed
-      if (p.buildings.length === 1 && !p.sectionBuildings.length) {
-        data.building_depreciated_value_amount = p.buildings[0].totalDepreciatedValue ?? undefined
-        data.building_replacement_cost_amount = p.buildings[0].totalAdjustedReplacementValue ?? undefined
-      }
-    }
+    if (lines.length === b.billLineItems.length && Math.abs(data.yearly_tax_amount - b.billAmount) > 0.005)
+      throw Error('Tax levies disagree with bill total')
     const tax = await entity('tax', data, 'tax_' + b.taxYear, source)
     await link('property_has_tax', 'property', tax)
     await link('tax_has_source_http_request', tax, key(name))
-    if (current) await link('tax_has_source_http_request', tax, key('parcel'))
     const file = await entity(
       'file',
       {
@@ -249,8 +253,8 @@ export async function handler(helpers) {
       source,
     )
     await link('tax_has_file', tax, file)
+    if (source === latest) await link('property_has_file', 'property', file)
   }
-  if (!verified) throw Error('No full bill situs matches the property')
   await entity(
     'tax_authority',
     {

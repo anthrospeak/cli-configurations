@@ -1,5 +1,6 @@
 function parcelId(input) {
-  const value = input.parcel_id ?? input.parcel?.parcel_identifier ?? input.request_identifier;
+  if (Object.keys(input).length !== 1) throw Error('Supply only a Pasco parcel selector');
+  const value = input.parcel_id ?? input.request_identifier;
   if (typeof value !== 'string' || !/^\d{2}-\d{2}-\d{2}-[A-Z\d]{4}-[A-Z\d]{5}-[A-Z\d]{4}$/i.test(value)) {
     throw Error('Expected a dashed Pasco parcel_id or request_identifier');
   }

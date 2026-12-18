@@ -1,15 +1,9 @@
-// The statewide seed uses PIN + extension. NCPTS details take the internal id.
-// The bill API takes the public REID, which can differ from that id.
 const land = 'https://lrcpwa.ncptscloud.com/api/'
 const headers = { 'X-Tenant': 'guilford' }
 
 async function parcel(input, tools) {
-  const id =
-    input.parcel_id ??
-    input.parcel?.parcel_identifier ??
-    input.request_identifier ??
-    input.source_identifier
-  if (typeof id !== 'string' || !/^\d{10}-\d{3}$/.test(id))
+  const id = input?.parcel_id
+  if (Object.keys(input || {}).length !== 1 || typeof id !== 'string' || !/^\d{10}-\d{3}$/.test(id))
     throw Error('Expected Guilford PIN-EXT as a string')
   const result = await tools.http.request({
     url: land + 'SimpleParcelSearch?query=' + id + '&pageIndex=0&pageSize=50',
@@ -19,7 +13,7 @@ async function parcel(input, tools) {
   if (result.status !== 200) throw Error('Parcel search HTTP ' + result.status)
   const { results, totalCount } = result.json()
   const rows = results?.filter((r) => r.formattedPin?.replace(/-/g, '') === id.slice(0, 10))
-  if (results?.length !== totalCount || rows?.length !== 1 || !/^\d+$/.test(rows[0].id))
+  if (results?.length !== totalCount || rows?.length !== 1 || typeof rows[0].id !== 'string' || !/^\d+$/.test(rows[0].id))
     throw Error('Ambiguous parcel search')
   const row = rows[0]
   const response = await tools.http.request({
@@ -40,6 +34,8 @@ async function parcel(input, tools) {
     p.propertyAddress1 !== row.propertyAddress1 ||
     p.propertyAddress2 !== row.propertyAddress2 ||
     p.physicalAddressState !== 'NC' ||
+    row.isPending ||
+    row.hasNonMappedParcels ||
     p.isPending ||
     p.nonMappedParcels?.length
   )
@@ -49,6 +45,7 @@ async function parcel(input, tools) {
   return p
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ input, tools, params }) {
+  if (Object.keys(params || {}).length) throw Error('Unexpected parameters')
   await parcel(input, tools)
 }

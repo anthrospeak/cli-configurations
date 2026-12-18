@@ -5,85 +5,24 @@ const clean = (s) =>
     .toUpperCase()
 const title = (s) => (s ? s.toLowerCase().replace(/(^|[ '-])[a-z]/g, (c) => c.toUpperCase()) : null)
 
-async function context({ input, readCapture, writeJson, writeRelationship }) {
+async function context({ input, writeJson, writeRelationship }) {
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
   const captures = input.captures.captures
   const request = (name) => captures.find((c) => c.name === name).request
-  const json = async (name) => JSON.parse(await readCapture(name))
   const key = (name) => 'source_http_request_' + name.replace(/-/g, '_')
   for (const { name, request } of captures) {
     await writeJson(key(name), request)
     await link('source_http_request_has_source_document', key(name), input.capture_documents[name])
   }
-  async function entity(type, data, name = type, source = 'parcel') {
+  async function entity(type, data, name = type, source = captures[0].name) {
     await writeJson(name, data)
     await link(type + '_has_source_http_request', name, key(source))
     return name
   }
 
-  const p = await json('parcel')
-  const id = p.pin + '-' + p.pinExt
-  const search = await json('search')
-  const rows = search.results.filter((r) => r.formattedPin?.replace(/-/g, '') === p.pin)
-  const land = 'https://lrcpwa.ncptscloud.com/api/'
-  if (
-    request('search').url !== land + 'SimpleParcelSearch' ||
-    request('parcel').url !== land + 'getParcelDetails' ||
-    request('search').multiValueQueryString.query[0] !== id ||
-    request('parcel').multiValueQueryString.ParcelId[0] !== p.id ||
-    p.parcelId !== p.reid ||
-    rows.length !== 1 ||
-    p.reid !== rows[0].reid ||
-    rows[0].id !== p.id ||
-    search.totalCount !== search.results.length ||
-    rows[0].propertyAddress1 !== p.propertyAddress1 ||
-    rows[0].propertyAddress2 !== p.propertyAddress2 ||
-    p.physicalAddressState !== 'NC' ||
-    !p.physicalAddressStreetNumber ||
-    !p.physicalAddressStreetName ||
-    !p.physicalAddressCity ||
-    !/^\d{5}$/.test(p.physicalAddressZip) ||
-    p.isPending ||
-    p.nonMappedParcels?.length
-  )
-    throw Error('Unverified Guilford parcel')
-  const locality = [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ')
-  if (clean(p.propertyAddress2).replace(/-\d{4}$/, '') !== clean(locality))
-    throw Error('Conflicting locality')
-  const street = [
-    p.physicalAddressStreetNumber,
-    p.physicalAddressDirectionPrefix,
-    p.physicalAddressStreetName,
-    p.physicalAddressStreetType,
-    p.physicalAddressDirectionSuffix,
-    p.physicalAddressStreetMisc,
-  ]
-    .filter(Boolean)
-    .join(' ')
-  if (
-    clean(street) !== clean(p.propertyAddress1) ||
-    clean(street) !== clean(p.locationAddress) ||
-    (p.physicalAddressStreetMisc && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(p.physicalAddressStreetMisc))
-  )
-    throw Error('Conflicting or incomplete street or unit')
-  const address = {
-    street_number: String(p.physicalAddressStreetNumber),
-    street_name: clean(p.physicalAddressStreetName),
-    street_pre_directional_text: p.physicalAddressDirectionPrefix || null,
-    street_post_directional_text: p.physicalAddressDirectionSuffix || null,
-    street_suffix_type: title(p.physicalAddressStreetType),
-    route_number: null,
-    unit_identifier: p.physicalAddressStreetMisc?.replace(/^(UNIT |APT |#)/, '') || null,
-    city_name: clean(p.physicalAddressCity),
-    county_name: 'Guilford',
-    state_code: 'NC',
-    country_code: 'US',
-    postal_code: p.physicalAddressZip,
-    plus_four_postal_code: p.physicalAddressPlus || null,
-  }
-  await entity('normalized_address', address)
-  await link('normalized_address_has_source_http_request', 'normalized_address', key('search'))
-  return { p, id, address, entity, link, request, captures, json, key }
+  if (captures.length !== 1 || !/^instrument-\d{4}-\d{2}-\d{2}$/.test(captures[0].name))
+    throw Error('Expected one dated instrument capture')
+  return { entity, link, request, source: captures[0].name }
 }
 
 // The GIS image service prefixes the PDF with a PHP diagnostic. GraphicsMagick
@@ -108,6 +47,7 @@ function scan(bytes) {
 export const config = { timeoutMs: 300000 }
 
 function stamp(pages, book, page) {
+  if (!pages.length || pages.length > 4) throw Error('Missing or excessive OCR pages')
   const versions = Object.values(pages[0])
   const instruments = new Set()
   const dates = new Set()
@@ -118,7 +58,7 @@ function stamp(pages, book, page) {
     if (!mark || !/GUILFORD CO(?:UNTY)?,? NC/i.test(header)) continue
     if (mark[1] !== book || mark[2] !== page) throw Error('Recording book/page conflict')
     const range = /PG:\s*(\d+)\s*[-–]\s*(\d+)\b/i.exec(header)
-    if (range && range[1] === page && Number(range[2]) - Number(page) + 1 === pages.length)
+    if (range && range[1] === page && Math.min(4, Number(range[2]) - Number(page) + 1) === pages.length)
       complete = true
     const inst = /(?:RECORDED:\s*|\n)(20\d{8})\b/.exec(header)
     if (inst) instruments.add(inst[1])
@@ -138,70 +78,85 @@ function stamp(pages, book, page) {
   return { number, date }
 }
 
-function canonical(v) {
-  const terms = {
-    STREET: 'ST',
-    AVENUE: 'AVE',
-    ROAD: 'RD',
-    COURT: 'CT',
-    DRIVE: 'DR',
-    BOULEVARD: 'BLVD',
-    LANE: 'LN',
-    PLACE: 'PL',
-    CIRCLE: 'CIR',
-    TRAIL: 'TRL',
-  }
-  return clean(v)
-    .replace(/NORTH CAROLINA/g, 'NC')
-    .replace(/[.,]/g, '')
-    .replace(/\b[A-Z]+\b/g, (w) => terms[w] || w)
-    .replace(/\s+/g, ' ')
-}
-
-function collateral(text, p) {
+function collateral(text) {
   const ids = [
     ...text.matchAll(
-      /\b(?:(?:Parcel|Property) ID(?: Number| No\.?)?|Tax Parcel No\.?)\s*[:#]?\s*(\d[\d-]{2,15})/gi,
+      /\b(?:(?:Parcel|Property) ID(?: Number| No\.?)?|Tax Parcel No\.?|APN)\s*[:#]*\s*(\d[\d-]{2,15})\b/gi,
     ),
-  ]
-  if (!ids.length) throw Error('Missing collateral identifier')
-  for (const [, raw] of ids) {
-    const digits = raw.replace(/-/g, '')
-    if (
-      digits !== p.pin + p.pinExt &&
-      digits !== p.pin &&
-      digits.replace(/^0+/, '') !== p.reid.replace(/^0+/, '')
-    )
-      throw Error('Collateral parcel conflict')
-  }
-  if (
-    /\b(?:UNIT|APT|SUITE)\s+[A-Z0-9-]+\s*[,;]?\s*\(.*Property Address/i.test(text) &&
-    !p.physicalAddressStreetMisc
-  )
-    throw Error('Unmatched collateral unit')
-  // A legal unit in an exhibit can differ from the postal street number.
-  for (const [, unit] of text.matchAll(/Being all of Unit ([A-Z0-9-]+) of /gi)) {
-    const legalUnit = /^(\w+) SEC /.exec(p.propertyDescription)?.[1]
-    if (!legalUnit || legalUnit !== unit) throw Error('Conflicting legal unit')
-  }
-  const printed = [
+  ].map((m) => m[1])
+  if (new Set(ids).size > 1 || ids.some((id) => !/[1-9]/.test(id)))
+    throw Error('Conflicting collateral identifiers')
+  const addresses = text.match(/which currently has the address of|Property Address:|commonly known as:/gi)
+  const lines = [
     ...text.matchAll(
-      /(?:which currently has the address of|Property Address:)\s*([\s\S]{6,150}?\b(?:NC|North Carolina)\s+\d{5}(?:-\d{4})?)/gi,
+      /(?:which currently has the address of|Property Address:|commonly known as:)\s*([\s\S]{6,150}?\b(?:NC|North Carolina)\s+\d{5}(?:-\d{4})?)/gi,
     ),
-  ]
-  const expected = canonical(
-    [p.propertyAddress1, p.physicalAddressCity, 'NC', p.physicalAddressZip].join(' '),
-  )
-  const lines = printed.map((m) =>
+  ].map((m) =>
     m[1]
       .replace(/[\[(](?:Street|City)[\])]/gi, '')
       .replace(/\s+/g, ' ')
       .replace(/ ,/g, ',')
       .trim(),
   )
-  if (!lines.length || lines.some((line) => canonical(line).replace(/-\d{4}$/, '') !== expected))
-    throw Error('Unverified collateral address')
-  return lines[0]
+  if (!lines.length || lines.length !== addresses?.length || new Set(lines.map(clean)).size !== 1)
+    throw Error('Missing or conflicting collateral address')
+  const suffixes = {
+    ST: 'St',
+    STREET: 'St',
+    AVE: 'Ave',
+    AVENUE: 'Ave',
+    CT: 'Ct',
+    COURT: 'Ct',
+    RD: 'Rd',
+    ROAD: 'Rd',
+    DR: 'Dr',
+    DRIVE: 'Dr',
+    LN: 'Ln',
+    LANE: 'Ln',
+    WAY: 'Way',
+    TRL: 'Trl',
+    TRAIL: 'Trl',
+    CIR: 'Cir',
+    CIRCLE: 'Cir',
+    PL: 'Pl',
+    PLACE: 'Pl',
+    BLVD: 'Blvd',
+    BOULEVARD: 'Blvd',
+  }
+  const match =
+    /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|SE|NW|SW) )?([A-Z0-9' -]+?) (ST|STREET|AVE|AVENUE|CT|COURT|RD|ROAD|DR|DRIVE|LN|LANE|WAY|TRL|TRAIL|CIR|CIRCLE|PL|PLACE|BLVD|BOULEVARD)\.?,? (?:(?:UNIT |APT |#)([A-Z0-9-]+),? )?([A-Z' -]+),? (?:NC|NORTH CAROLINA) (\d{5})(?:-(\d{4}))?$/.exec(
+      clean(lines[0]),
+    )
+  if (
+    !match ||
+    match[7] === '00000' ||
+    [match[3], match[6]].some((v) =>
+      /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|NONE|NULL|NA|TBD|UNASSIGNED|NO ADDRESS|VACANT|GUILFORD)$/.test(
+        v,
+      ),
+    ) ||
+    /^(UNIT|APT|SUITE|STE|BLDG|LOT|N|S|E|W)\b/.test(match[6])
+  )
+    throw Error('Unresolved property street or unit')
+  return {
+    id: ids[0],
+    written: lines[0],
+    address: {
+      street_number: match[1],
+      street_name: match[3],
+      street_pre_directional_text: match[2] || null,
+      street_post_directional_text: null,
+      street_suffix_type: suffixes[match[4]],
+      unit_identifier: match[5] || null,
+      route_number: null,
+      city_name: match[6],
+      county_name: 'Guilford',
+      state_code: 'NC',
+      country_code: 'US',
+      postal_code: match[7],
+      plus_four_postal_code: match[8] || null,
+    },
+  }
 }
 
 function calendar(value) {
@@ -227,9 +182,8 @@ function confirmPrincipal(flat, principal, business) {
       throw Error('Original principal conflicts with note amount')
     return
   }
-  const words = /(?:owes Lender|to pay Lender) ([A-Za-z -]+?) (?:and )?(?:NO|\d{2})\/100/i.exec(
-    flat,
-  )?.[1]
+  const written = /(?:owes Lender|to pay Lender) ([A-Za-z -]+?) (?:and )?(NO|\d{2})\/100/i.exec(flat)
+  const words = written?.[1]
   if (!words) throw Error('No written principal to confirm OCR')
   const small =
     'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split(
@@ -248,13 +202,14 @@ function confirmPrincipal(flat, principal, business) {
     else if (tens.includes(word)) part += tens.indexOf(word) * 10
     else throw Error('Unknown written amount')
   }
-  if (total + part !== Math.floor(principal)) throw Error('Written principal conflicts with OCR amount')
+  if ((total + part) * 100 + Number(written[2].replace(/NO/i, '0')) !== Math.round(principal * 100))
+    throw Error('Written principal conflicts with OCR amount')
 }
 
 function terms(text) {
   if (
     !/DEED OF TRUST/i.test(text.slice(0, 1700)) ||
-    /(?:ASSIGNMENT OF (?:A )?DEED OF TRUST|SATISFACTION OF|SUBSTITUTION OF TRUSTEE|MODIFICATION AGREEMENT)/i.test(
+    /(?:MODIFICATION OF|RELEASE OF|ASSIGNMENT OF (?:A )?DEED OF TRUST|SATISFACTION OF|SUBSTITUTION OF TRUSTEE|MODIFICATION AGREEMENT)/i.test(
       text.slice(0, 1200),
     )
   )
@@ -265,13 +220,27 @@ function terms(text) {
       flat,
     )
   const maturity = /(?:not later than|which matures on) ([a-z]+ (?:\d{1,2}|I),? \d{4})/i.exec(flat)
-  const amount = /(?:Dollars \(U\.S\. |Note Amount: )\$ *([\d,]+\.\d{2})/i.exec(flat)
-  if (!amount || Number(amount[1].replace(/,/g, '')) <= 0) throw Error('Missing original note amount')
-  const principal = Number(amount[1].replace(/,/g, ''))
   const business = /ASSIGNMENT OF LEASES AND RENTS/i.test(flat.slice(0, 1500))
+  if (/\b(?:LINE OF CREDIT|CREDIT LIMIT|OPEN.END CREDIT|REVOLVING CREDIT)\b/i.test(flat))
+    throw Error('Credit limits are not principal')
+  const amounts = [...flat.matchAll(/(?:Dollars \(U\.S\. |Note Amount: )\$ *([\d,]+\.\d{2})/gi)].map((m) =>
+    Number(m[1].replace(/,/g, '')),
+  )
+  if (new Set(amounts).size !== 1 || !(amounts[0] > 0))
+    throw Error('Missing or conflicting original note amount')
+  const principal = amounts[0]
+  const explicit = [
+    ...flat.matchAll(
+      /(?:original principal amount|loan amount|original note amount)\s*(?:of|:)?\s*\$\s*([\d,]+(?:\.\d{2})?)/gi,
+    ),
+  ]
+  if (explicit.some((m) => Number(m[1].replace(/,/g, '')) !== principal))
+    throw Error('Conflicting loan principal')
   confirmPrincipal(flat, principal, business)
   const borrower = business
-    ? /among (.{2,90}?\bLLC), a /i.exec(flat)?.[1]
+    ? /among ([\w., &'’-]{2,90}?\bLLC), a [A-Za-z ]{2,50} limited liability company \(["']?Borrower["']?\), whose address is/i.exec(
+        flat,
+      )?.[1]
     : /\([AB]\) ["#]?Borrower["']? is (.{2,180}?)(?:[,;] (?:unmarried|wife and husband|husband and wife|a single|a married)|\.? Borrower is the trustor)/i.exec(
         flat,
       )?.[1]
@@ -282,7 +251,24 @@ function terms(text) {
     ? /; ([^;]{2,90}?), as trustee \("Trustee"\)/i.exec(flat)?.[1]
     : /\([CD]\) ["#]?Trustees?["']? is\s+([^\n]+?)(?:\.? Trustee['’]s|\n)/i.exec(text)?.[1]
   if (!borrower || !lender || !trustee) throw Error('Unrecognized deed party clause')
+  if (business && (flat.match(/limited liability company \(["']?Borrower["']?\)/gi) || []).length !== 1)
+    throw Error('Ambiguous company borrower')
   const borrowers = business ? [borrower] : borrower.split(/ AND /i)
+  if (
+    (business && /\bLLC\b.+\bLLC\b|\band\b|[;]/i.test(borrower)) ||
+    (!business &&
+      borrowers.some(
+        (v) =>
+          !/^[a-z.' -]+$/i.test(v) || /\b(?:LLC|INC|TRUST|CORP|BANK|LTD|COMPANY|TRUSTEE|ESTATE)\b/i.test(v),
+      )) ||
+    new Set(borrowers.map(clean)).size !== borrowers.length ||
+    borrowers.some((v) =>
+      [lender, trustee].some(
+        (other) => clean(other).replace(/[^A-Z0-9]/g, '') === clean(v).replace(/[^A-Z0-9]/g, ''),
+      ),
+    )
+  )
+    throw Error('Unresolved or overlapping borrower roles')
   const min = /\bMIN:\s*([\d-]{18,20})/i.exec(flat)?.[1].replace(/-/g, '')
   if (min && !/^\d{18}$/.test(min)) throw Error('Invalid MIN')
   if (
@@ -293,12 +279,13 @@ function terms(text) {
     }, 0) % 10
   )
     throw Error('Invalid MIN check digit')
-  const rider = (label) => new RegExp('^' + label + ' RIDER\\s*$', 'im').test(text)
+  const rider = (label) =>
+    new RegExp('(?:^|\\s)[×X☒✓]\\s*' + label + ' RIDER\\b', 'i').test(text) ? true : null
   const loan = {
     loan_amount: principal,
     note_amount: principal,
     note_date: calendar(note?.[1]),
-    end_date: calendar(maturity?.[1]),
+    end_date: maturity ? calendar(maturity[1]) : null,
     lender_name: lender,
     trustee_name: trustee.replace(/\.$/, ''),
     borrower_count: borrowers.length,
@@ -320,25 +307,26 @@ function terms(text) {
     lien_priority_type: null,
     prepayment_penalty_indicator: null,
   }
-  if (business) {
-    // The commercial form does not use the residential rider checkboxes.
-    if (!loan.planned_unit_development_rider_indicator)
-      loan.planned_unit_development_rider_indicator = null
-    if (!loan.condominium_rider_indicator) loan.condominium_rider_indicator = null
-  }
   return { loan, borrowers, business }
 }
 
 export async function handler(helpers) {
-  const { p, id, entity, link, request } = await context(helpers)
-  const req = request('instrument')
+  const { entity, link, request, source } = await context(helpers)
+  const req = request(source)
   const q = req.multiValueQueryString
   if (req.url !== 'https://rdlxweb.guilfordcountync.gov/gis/gis_viewimage.php' || q.bookcode[0] !== 'r')
     throw Error('Wrong registry')
   const book = q.booknum[0],
     page = q.bookpage[0]
-  const pages = helpers.ocr(scan(helpers.readCaptureBytes('instrument')), { engines: true })
+  if (
+    [q.bookcode, q.booknum, q.bookpage].some((a) => a.length !== 1) ||
+    ![book, page].every((v) => /^[1-9]\d{0,5}$/.test(v))
+  )
+    throw Error('Ambiguous registry request')
+  const pages = helpers.ocr(scan(helpers.readCaptureBytes(source)), { engines: true, pages: 4 })
   const { date, number } = stamp(pages, book, page)
+  if (date !== source.slice(11) || number !== helpers.input.captures.request_identifier)
+    throw Error('Index does not match the recorded stamp')
   for (const [index, pg] of pages.entries()) {
     const expected = Number(page) + index
     if (
@@ -350,15 +338,17 @@ export async function handler(helpers) {
       throw Error('Inconsistent page sequence')
   }
   const text = pages.map((pg) => pg.vision || pg.tesseract || pg.livetext).join('\n')
-  const address = collateral(text, p)
+  const { id, written, address } = collateral(text)
   const { loan, borrowers, business } = terms(text)
-  if (loan.note_date > date || loan.end_date <= loan.note_date) throw Error('Conflicting loan dates')
-  await entity('parcel', { parcel_identifier: id })
+  if (loan.note_date > date || (loan.end_date && loan.end_date <= loan.note_date))
+    throw Error('Conflicting loan dates')
+  await entity('normalized_address', address)
+  if (id) await entity('parcel', { parcel_identifier: id })
   await entity(
     'deed',
     { instrument_number: number, book, page, deed_type: 'Deed of Trust' },
     'deed',
-    'instrument',
+    source,
   )
   await entity(
     'loan',
@@ -366,17 +356,17 @@ export async function handler(helpers) {
       ...loan,
       loan_identifier: '37081:' + number,
       recording_date: date,
-      property_address_as_written: address,
+      property_address_as_written: written,
     },
     'loan',
-    'instrument',
+    source,
   )
-  await link('parcel_has_loan', 'parcel', 'loan')
+  if (id) await link('parcel_has_loan', 'parcel', 'loan')
   await link('loan_has_address', 'loan', 'normalized_address')
   await link('loan_has_deed', 'loan', 'deed')
   for (const [i, name] of borrowers.entries()) {
     if (business) {
-      await entity('company', { name, sunbiz_document_number: null }, 'company', 'instrument')
+      await entity('company', { name, sunbiz_document_number: null }, 'company', source)
       await link('company_has_loan', 'company', 'loan')
     } else {
       const parts = name.replace(/\./g, '').split(' ').map(title)
@@ -394,7 +384,7 @@ export async function handler(helpers) {
           veteran_status: null,
         },
         'person_' + i,
-        'instrument',
+        source,
       )
       await link('person_has_loan', person, 'loan')
     }

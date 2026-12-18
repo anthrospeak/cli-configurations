@@ -1,29 +1,173 @@
-// SitusStreet omits the city and ZIP. Some units follow the suffix without a marker.
+var SUFFIX_CODES = new Set(
+  'Aly Anx Arc Ave Bch Bg Bgs Blf Blfs Blvd Bnd Br Brg Brk Brks Btm Byp Byu Cir Cirs Clb Clf Clfs Cmn Cmns Cor Cors Cp Cpe Cres Crk Crse Crst Cswy Ct Ctr Ctrs Cts Curv Cv Cvs Cyn Dl Dm Dr Drs Dv Est Ests Expy Ext Exts Fall Fld Flds Fls Flt Flts Frd Frds Frg Frgs Frk Frks Frst Fry Ft Fwy Gdn Gdns Gln Glns Grn Grns Grv Grvs Gtwy Hbr Hbrs Hl Hls Holw Hts Hvn Hwy Inlt Is Isle Iss Jct Jcts Knl Knls Ky Kys Land Lck Lcks Ldg Lf Lgt Lgts Lk Lks Ln Lndg Loop Mall Mdw Mdws Mews Ml Mls Mnr Mnrs Msn Mt Mtn Mtns Mtwy Nck Opas Orch Oval Park Pass Path Pike Pkwy Pl Pln Plns Plz Pne Pnes Pr Prt Prts Psge Pt Pts Radl Ramp Rd Rdg Rdgs Rds Riv Rnch Row Rpd Rpds Rst Rte Rue Run Shl Shls Shr Shrs Skwy Smt Spg Spgs Spur Sq Sqs St Sta Stra Strm Sts Ter Tpke Trak Trce Trfy Trl Trlr Trwy Tunl Un Uns Upas Via Vis Vl Vlg Vlgs Vly Vlys Vw Vws Walk Wall Way Ways Wl Wls Xing Xrd Xrds'.split(
+    ' ',
+  ),
+);
+var SUFFIX_WORDS = {
+  ALLEY: 'Aly',
+  AV: 'Ave',
+  AVE: 'Ave',
+  AVENUE: 'Ave',
+  BEND: 'Bnd',
+  BLUFF: 'Blf',
+  BOULEVARD: 'Blvd',
+  BRANCH: 'Br',
+  BRIDGE: 'Brg',
+  BROOK: 'Brk',
+  BYPASS: 'Byp',
+  CANYON: 'Cyn',
+  CAUSEWAY: 'Cswy',
+  CENTER: 'Ctr',
+  CIRCLE: 'Cir',
+  CLIFF: 'Clf',
+  CLUB: 'Clb',
+  COMMON: 'Cmn',
+  CORNER: 'Cor',
+  COURSE: 'Crse',
+  COURT: 'Ct',
+  COURTS: 'Cts',
+  COVE: 'Cv',
+  CREEK: 'Crk',
+  CRESCENT: 'Cres',
+  CREST: 'Crst',
+  CROSSING: 'Xing',
+  CROSSROAD: 'Xrd',
+  CURVE: 'Curv',
+  DALE: 'Dl',
+  DRIVE: 'Dr',
+  ESTATE: 'Est',
+  ESTATES: 'Ests',
+  EXPRESSWAY: 'Expy',
+  EXTENSION: 'Ext',
+  FALLS: 'Fls',
+  FERRY: 'Fry',
+  FIELD: 'Fld',
+  FIELDS: 'Flds',
+  FLAT: 'Flt',
+  FLATS: 'Flts',
+  FOREST: 'Frst',
+  FORGE: 'Frg',
+  FORK: 'Frk',
+  FORT: 'Ft',
+  FREEWAY: 'Fwy',
+  GARDEN: 'Gdn',
+  GARDENS: 'Gdns',
+  GATEWAY: 'Gtwy',
+  GLEN: 'Gln',
+  GREEN: 'Grn',
+  GROVE: 'Grv',
+  HARBOR: 'Hbr',
+  HAVEN: 'Hvn',
+  HEIGHTS: 'Hts',
+  HIGHWAY: 'Hwy',
+  HILL: 'Hl',
+  HILLS: 'Hls',
+  HOLLOW: 'Holw',
+  INLET: 'Inlt',
+  ISLAND: 'Is',
+  JUNCTION: 'Jct',
+  KEY: 'Ky',
+  KNOLL: 'Knl',
+  LAKE: 'Lk',
+  LAKES: 'Lks',
+  LANDING: 'Lndg',
+  LANE: 'Ln',
+  LODGE: 'Ldg',
+  MANOR: 'Mnr',
+  MEADOW: 'Mdw',
+  MEADOWS: 'Mdws',
+  MILL: 'Ml',
+  MOUNT: 'Mt',
+  MOUNTAIN: 'Mtn',
+  ORCHARD: 'Orch',
+  PARKWAY: 'Pkwy',
+  PASSAGE: 'Psge',
+  PINES: 'Pnes',
+  PLACE: 'Pl',
+  PLAIN: 'Pln',
+  PLAINS: 'Plns',
+  PLAZA: 'Plz',
+  POINT: 'Pt',
+  POINTE: 'Pt',
+  PORT: 'Prt',
+  PRAIRIE: 'Pr',
+  RANCH: 'Rnch',
+  RAPIDS: 'Rpds',
+  REST: 'Rst',
+  RIDGE: 'Rdg',
+  RIVER: 'Riv',
+  ROAD: 'Rd',
+  ROUTE: 'Rte',
+  SHOAL: 'Shl',
+  SHORE: 'Shr',
+  SHORES: 'Shrs',
+  SKYWAY: 'Skwy',
+  SPRING: 'Spg',
+  SPRINGS: 'Spgs',
+  SQUARE: 'Sq',
+  STATION: 'Sta',
+  STREAM: 'Strm',
+  STREET: 'St',
+  SUMMIT: 'Smt',
+  TERRACE: 'Ter',
+  TRACE: 'Trce',
+  TRAIL: 'Trl',
+  TRAILER: 'Trlr',
+  TUNNEL: 'Tunl',
+  TURNPIKE: 'Tpke',
+  VALLEY: 'Vly',
+  VIEW: 'Vw',
+  VILLAGE: 'Vlg',
+  VILLE: 'Vl',
+  VISTA: 'Vis',
+  WY: 'Way',
+  BLV: 'Blvd',
+};
+var suffixOf = (word) => {
+  const w = word.replace(/\.$/, '').toUpperCase();
+  const code = w.charAt(0) + w.slice(1).toLowerCase();
+  return SUFFIX_WORDS[w] ?? (SUFFIX_CODES.has(code) ? code : null);
+};
+// Parse only situs/collateral fields. Keep directionals, units and ZIP+4 distinct.
 function address(row) {
-  const parts = (row.SitusStreet || '').trim().toUpperCase().split(/\s+/)
-  const number = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null
-  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
-  const prefix = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
-  const suffixes = {
-    ST: 'St', AVE: 'Ave', BLVD: 'Blvd', CT: 'Ct', CIR: 'Cir', RD: 'Rd', DR: 'Dr',
-    LN: 'Ln', WAY: 'Way', PKWY: 'Pkwy', PL: 'Pl', HWY: 'Hwy', TRL: 'Trl',
-    TER: 'Ter', LOOP: 'Loop', PT: 'Pt', RUN: 'Run', SQ: 'Sq', CV: 'Cv',
+  const street = row.SitusStreet?.trim().toUpperCase().replace(/\./g, '').replace(/\s+/g, ' ') || ''
+  const city = row.situsCity?.trim().toUpperCase().replace(/\./g, '').replace(/\s+/g, ' ').replace(/^ST CLOUD$/, 'SAINT CLOUD')
+  const zip = /^(3\d{4})(?:-?(\d{4}))?$/.exec(String(row.situsZip || '').trim())
+  const parts = street.replace(/\s*#\s*/g, ' # ').trim().split(/\s+/)
+  const number = parts.shift()
+  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !zip || !city || !/^[A-Z][A-Z '-]+$/.test(city) ||
+      /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|TBD|NONE|NULL|UNADDRESSED)\b/.test(street + ' ' + city)) {
+    throw Error('Missing or invalid property address')
   }
+  const dirs = { NORTH:'N', SOUTH:'S', EAST:'E', WEST:'W', NORTHEAST:'NE', NORTHWEST:'NW', SOUTHEAST:'SE', SOUTHWEST:'SW' }
+  const dir = s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s) ? s : dirs[s]
   let unit = null
-  if (parts.length > 2 && suffixes[parts[parts.length - 2]] && !direction.test(parts[parts.length - 1])) {
-    unit = parts.pop().replace(/^#/, '') || null
+  const marker = parts.findIndex(s => /^(?:APT|APARTMENT|UNIT|STE|SUITE|#|LOT|BLDG|NO)$/.test(s))
+  if (marker >= 0) {
+    const tail = parts.splice(marker)
+    tail.shift()
+    if (tail[0] === '#') tail.shift()
+    if (tail.length !== 1 || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(tail[0])) throw Error('Ambiguous unit')
+    unit = tail[0]
+  } else if (parts.length > 2 && suffixOf(parts.at(-2)) && !dir(parts.at(-1)) &&
+             /^(?:[A-Z]|[A-Z]?\d+[A-Z]?(?:-\w+)?)$/.test(parts.at(-1))) {
+    unit = parts.pop()
   }
-  const post = parts.length > 1 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
-  const suffix = parts.length > 1 ? suffixes[parts[parts.length - 1]] : null
+  const post = parts.length > 2 && dir(parts.at(-1)) ? dir(parts.pop()) : null
+  const suffix = parts.length > 1 ? suffixOf(parts.at(-1)) : null
   if (suffix) parts.pop()
-  const city = row.situsCity?.trim().toUpperCase().replace(/\./g, '')
-  const zip = String(row.situsZip || '').match(/^(\d{5})(?:-?(\d{4}))?$/)
+  const pre = parts.length > 1 && dir(parts[0]) ? dir(parts.shift()) : null
+  const name = parts.join(' ')
+  if (!/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s)) ||
+      /^(?:NA|N A|NO ADDRESS|NOT ASSIGNED|VACANT|UNNAMED)$/.test(name) ||
+      (!suffix && parts.length > 1 && suffixOf(parts.at(-2)) && !/^(?:HWY|HIGHWAY|ROUTE|RTE|ROAD|RD)$/.test(parts.at(-2)))) {
+    throw Error('Missing or ambiguous property street')
+  }
   return {
-    street_number: number, street_name: parts.some(s => direction.test(s)) ? null : parts.join(' ') || null,
-    street_pre_directional_text: prefix, street_post_directional_text: post,
-    street_suffix_type: suffix || null, unit_identifier: unit, route_number: null,
-    city_name: city && /^[A-Z '-]+$/.test(city) ? city : null,
-    postal_code: zip?.[1] || null, plus_four_postal_code: zip?.[2] || null,
+    street_number: number, street_name: name,
+    street_pre_directional_text: pre, street_post_directional_text: post,
+    street_suffix_type: suffix, unit_identifier: unit, route_number: null,
+    city_name: city, postal_code: zip[1], plus_four_postal_code: zip[2] || null,
     county_name: 'Osceola', state_code: 'FL', country_code: 'US',
   }
 }
@@ -37,28 +181,61 @@ function propertyType(row) {
   if (/SINGLE[ -]FAMILY/.test(use)) return 'SingleFamily'
   if (/MOBILE HOME/.test(use) && !/PARK/.test(use)) return 'MobileHome'
   if (/DUPLEX/.test(use)) return 'Duplex'
-  return row.numofbuildings > 0 ? 'Building' : 'LandParcel'
+  if (Number.isInteger(row.numofbuildings) && row.numofbuildings >= 0) {
+    return row.numofbuildings > 0 ? 'Building' : 'LandParcel'
+  }
+  throw Error('Unsupported property classification')
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const [row] = JSON.parse(await readCapture('parcel')).value
-  const id = row.strap.trim()
-  const request = input.captures.captures.find(c => c.name === 'parcel').request
-  if (request.multiValueQueryString.$filter[0] !== "strap eq '" + id + "'") {
-    throw Error('Parcel does not match request')
+  const parcel = JSON.parse(await readCapture('parcel'))
+  if (parcel['@odata.nextLink'] || !Array.isArray(parcel.value) || parcel.value.length !== 1) {
+    throw Error('Expected one complete parcel')
   }
+  const [row] = parcel.value
+  const id = row.strap.trim()
+  if (!/^\d{6}[A-Z0-9]{12}$/.test(id) || /^0+$/.test(id) ||
+      (row.dsp_strap && row.dsp_strap.trim().replace(/-/g, '') !== id) ||
+      (input.captures.request_identifier && input.captures.request_identifier.toUpperCase().trim().replace(/-/g, '') !== id)) {
+    throw Error('Inconsistent parcel identifiers')
+  }
+  const filter = "strap eq '" + id + "'"
+  function requestFor(name, endpoint) {
+    const matches = input.captures.captures.filter(c => c.name === name)
+    const req = matches[0]?.request
+    if (matches.length !== 1 || req?.method !== 'GET' ||
+        req.url !== 'https://search.property-appraiser.org/api/v1/' + endpoint ||
+        JSON.stringify(req.multiValueQueryString) !== JSON.stringify({ $filter: [filter] })) {
+      throw Error('Mismatched appraiser query')
+    }
+    return req
+  }
+  const request = requestFor('parcel', 'ParcelMarket')
+  const situs = address(row)
+  const clean = value => value.trim().toUpperCase().replace(/\s+/g, ' ')
+  if (row.Situs && clean(row.Situs) !== clean([row.SitusStreet, row.situsCity, 'FL', row.situsZip].join(' '))) {
+    throw Error('Conflicting situs fields')
+  }
+  const type = propertyType(row)
+  const source = requestFor('history', 'PropertyValues')
+  const result = JSON.parse(await readCapture('history'))
+  const history = result.value
+  if (result['@odata.nextLink'] || !Array.isArray(history) || !history.length ||
+      history.some(r => r.strap.trim() !== id)) throw Error('Incomplete or unrelated history')
+  if (new Set(history.map(r => r.tax_yr)).size !== history.length) throw Error('Duplicate tax year')
+  history.forEach(mapRecord)
   await writeJson('source_http_request', request)
   await writeJson('property', {
     parcel_identifier: id,
-    property_type: propertyType(row),
-    ...(propertyType(row) === 'VacantLand' && row.numofbuildings === 0 ? { build_status: 'VacantLand' } : {}),
+    property_type: type,
+    ...(type === 'VacantLand' && row.numofbuildings === 0 ? { build_status: 'VacantLand' } : {}),
     property_legal_description_text: row.Legals?.trim() || null,
     subdivision: row.subName?.trim() || null,
     property_structure_built_year: row.ayb || null,
     property_effective_built_year: row.eyb || null,
     number_of_units: Number.isInteger(row.livunits) ? row.livunits : null,
   })
-  await writeJson('normalized_address', address(row))
+  await writeJson('normalized_address', situs)
   await writeJson('location', {
     latitude: row.lat || null, longitude: row.lon || null, block: null,
     lot: /\bLOT\s+([A-Z0-9-]+)\s*$/i.exec(row.Legals || '')?.[1] || null,
@@ -79,11 +256,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
   }
 
-  const history = JSON.parse(await readCapture('history')).value
-  const source = input.captures.captures.find(c => c.name === 'history').request
-  const filter = source.multiValueQueryString.$filter[0]
-  if (filter !== request.multiValueQueryString.$filter[0] || !history?.length ||
-      history.some(r => r.strap.trim() !== id)) throw Error('History does not match parcel')
   await writeJson('source_http_request_history', source)
   if (input.capture_documents) {
     await writeRelationship({
@@ -102,7 +274,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   // The working roll can already have advanced past the last certified year.
   // Give it the parcel request as provenance and never replace a history row.
-  if (Number.isInteger(row.taxyear) && Number.isFinite(row.currTaxable)
+  if (Number.isInteger(row.taxyear) && row.taxyear >= 1901 && row.taxyear <= 9999 &&
+      Number.isFinite(row.currTaxable) && row.currTaxable >= 0
       && !history.some(record => record.tax_yr === row.taxyear)) {
     await writeJson('tax_current', mapRecord({
       tax_yr: row.taxyear, tax_val: row.currTaxable, asd_val: row.currassessedvalue,
@@ -126,7 +299,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 }
 
 function mapRecord(record) {
-  if (!Number.isInteger(record.tax_yr) || !Number.isFinite(record.tax_val)) {
+  if (!Number.isInteger(record.tax_yr) || record.tax_yr < 1901 || record.tax_yr > 9999 ||
+      !Number.isFinite(record.tax_val) || record.tax_val < 0) {
     throw Error('Missing tax year or taxable value')
   }
   // The PropertyValues endpoint reports valuations, not the bill or payments.

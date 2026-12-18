@@ -31,25 +31,41 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     request('parcel').url !== land + 'getParcelDetails' ||
     request('search').multiValueQueryString.query[0] !== id ||
     request('parcel').multiValueQueryString.ParcelId[0] !== p.id ||
+    !/^\d{10}-\d{3}$/.test(id) ||
+    typeof p.reid !== 'string' ||
+    !/^\d+$/.test(p.reid) ||
+    p.formattedPin !== rows[0]?.formattedPin ||
+    rows[0]?.isPending ||
+    rows[0]?.hasNonMappedParcels ||
     p.parcelId !== p.reid ||
     rows.length !== 1 ||
     p.reid !== rows[0].reid ||
     rows[0].id !== p.id ||
     search.totalCount !== search.results.length ||
+    rows[0].propertyDescription !== p.propertyDescription ||
+    rows[0].totalPropertyValue !== p.totalPropertyValue ||
     rows[0].propertyAddress1 !== p.propertyAddress1 ||
     rows[0].propertyAddress2 !== p.propertyAddress2 ||
     p.physicalAddressState !== 'NC' ||
-    !p.physicalAddressStreetNumber ||
-    !p.physicalAddressStreetName ||
-    !p.physicalAddressCity ||
+    !/^[1-9]\d*[A-Z]?$/.test(p.physicalAddressStreetNumber) ||
+    [p.physicalAddressStreetName, p.physicalAddressCity].some(
+      (v) =>
+        !/[A-Z]/.test(clean(v)) ||
+        /^(UNKNOWN|NOT PROVIDED|UNASSIGNED ADDRESS|NOT ASSIGNED|UNNAMED|NO SITUS|NO STREET|NOT APPLICABLE|PENDING|TBA|UNASSIGNED|UNAVAILABLE|NONE|NULL|N\/?A|TBD|NO ADDRESS|NOT AVAILABLE|VACANT|GUILFORD)$/.test(
+          clean(v),
+        ),
+    ) ||
+    p.physicalAddressZip === '00000' ||
+    (p.physicalAddressPlus && !/^\d{4}$/.test(p.physicalAddressPlus)) ||
     !/^\d{5}$/.test(p.physicalAddressZip) ||
     p.isPending ||
     p.nonMappedParcels?.length
   )
     throw Error('Unverified Guilford parcel')
-  const locality = [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ')
-  if (clean(p.propertyAddress2).replace(/-\d{4}$/, '') !== clean(locality))
-    throw Error('Conflicting locality')
+  const locality =
+    [p.physicalAddressCity, p.physicalAddressState, p.physicalAddressZip].join(' ') +
+    (p.physicalAddressPlus ? '-' + p.physicalAddressPlus : '')
+  if (clean(p.propertyAddress2) !== clean(locality)) throw Error('Conflicting locality')
   const street = [
     p.physicalAddressStreetNumber,
     p.physicalAddressDirectionPrefix,
@@ -63,6 +79,8 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
   if (
     clean(street) !== clean(p.propertyAddress1) ||
     clean(street) !== clean(p.locationAddress) ||
+    clean(street) !== clean(p.formattedPhysicalAddress) ||
+    p.buildings.some((b) => b.address && clean(b.address) !== clean(street)) ||
     (p.physicalAddressStreetMisc && !/^(?:UNIT |APT |#)[A-Z0-9-]+$/.test(p.physicalAddressStreetMisc))
   )
     throw Error('Conflicting or incomplete street or unit')
@@ -98,6 +116,7 @@ async function property({ p, id, entity, link }) {
   if (b) {
     if (b.units > 0 && !/DUPLEX|TRIPLEX/.test(b.description)) data.number_of_units = b.units
     if (/^[12]\d{3}$/.test(b.yearBuilt)) data.property_structure_built_year = Number(b.yearBuilt)
+    if (/^[12]\d{3}$/.test(b.effectiveYear)) data.property_effective_built_year = Number(b.effectiveYear)
     if (Number(b.percentComplete) === 100) data.build_status = 'Improved'
     if (/TOWNHOME/.test(b.description)) data.structure_form = 'TownhouseRowhouse'
   }
@@ -136,6 +155,7 @@ function transfers(p) {
     const t = byDeed.get(key)
     if (t.date !== date || (t.price && row.salePrice > 0 && t.price !== row.salePrice))
       throw Error('Inconsistent deed')
+    if (row.deedType !== t.row.deedType) throw Error('Inconsistent recorded deed type')
     if (row.salePrice > 0) t.price = row.salePrice
     for (const name of (row.ownerName || '').split('/')) if (name.trim()) t.owners.add(clean(name))
   }
@@ -147,6 +167,7 @@ function transfers(p) {
     if (!date || date <= '1900-01-01' || !(price > 0)) continue
     const same = [...byDeed.values()].filter((t) => t.date === date)
     if (same.some((t) => t.price === price)) continue
+    if (same.length === 1 && same[0].price) throw Error('Conflicting transfer prices')
     if (same.length === 1 && !same[0].price) same[0].price = price
     else byDeed.set(date + ':' + price, { date, price, row: {}, owners: new Set() })
   }
