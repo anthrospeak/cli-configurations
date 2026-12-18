@@ -1,3 +1,43 @@
+function clean(value) {
+  return String(value ?? '').trim() || null
+}
+
+function parseAddress(line, city, postal, unit) {
+  const town = clean(city)?.toUpperCase()
+  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
+  const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
+  let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
+  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
+  const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
+  if (secondary && separate && secondary[1] !== separate) throw Error('Conflicting unit identifiers')
+  const identifier = separate ?? secondary?.[1] ?? null
+  if (secondary) street = street.slice(0, secondary.index)
+  if ((town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) || (clean(postal) && !zip) ||
+      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
+      /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
+      (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
+    throw Error('Invalid or incomplete San Diego situs')
+  const tokens = street.split(' ')
+  const number = tokens.shift()
+  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const post = tokens.length > 1 && direction.test(tokens.at(-1)) ? tokens.pop() : null
+  const expanded = { STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', BOULEVARD: 'Blvd', DRIVE: 'Dr', PLACE: 'Pl',
+    COURT: 'Ct', LANE: 'Ln', CIRCLE: 'Cir', HIGHWAY: 'Hwy', PARKWAY: 'Pkwy', TERRACE: 'Ter', TRAIL: 'Trl' }
+  const suffixes = 'St Ave Rd Blvd Way Dr Pl Ct Ln Cir Hwy Pkwy Ter Loop Trl Sq Aly Expy Plz Mall Walk Path'.split(' ')
+  const suffix = expanded[tokens.at(-1)] ?? suffixes.find(s => s.toUpperCase() === tokens.at(-1))
+  if (suffix) tokens.pop()
+  const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
+  const name = tokens.join(' ')
+  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+    throw Error('Missing or ambiguous street name')
+  return {
+    street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_name: name, street_suffix_type: suffix ?? null, route_number: null, unit_identifier: identifier,
+    city_name: town ?? null, county_name: 'San Diego', state_code: 'CA', country_code: 'US',
+    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
+  }
+}
+
 function permitType(record) {
   const scope = record.primary_scope_code || ''
   if (/photovoltaic|solar/i.test(scope)) return 'Solar'
@@ -6,48 +46,45 @@ function permitType(record) {
   if (/plumbing/i.test(scope)) return 'Plumbing'
   if (/electrical/i.test(scope)) return 'Electrical'
   if (/demolition/i.test(scope)) return 'Demolition'
-  if (/^residential/i.test(record.record_category)) return 'ResidentialConstruction'
-  if (/^commercial/i.test(record.record_category)) return 'CommercialConstruction'
-  return 'GeneralBuilding'
+  return null
 }
 
-function address(row) {
-  const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(row.situs_zip?.trim())
-  const direction = (value) => (/^(N|NE|E|SE|S|SW|W|NW)$/.test(value) ? value : null)
-  const street = row.situs_street?.trim()
-  const city = row.situs_community?.trim() || ''
-  const suffix = row.situs_suffix?.trim()
-  const known =
-    /^(AVE|BLVD|CIR|CT|DR|HWY|LN|LOOP|PKWY|PL|RD|SQ|ST|TER|TRL|WAY|PLZ|PT|VW|WALK|PATH|ROW|CV|RUN|VIS|GLN)$/
-  return {
-    state_code: 'CA',
-    county_name: 'San Diego',
-    country_code: 'US',
-    city_name: /^[A-Z '\-]+$/.test(city) ? city : null,
-    street_number: row.situs_address > 0 ? String(row.situs_address) : null,
-    street_name: street && !/\b(?:N|NE|E|SE|S|SW|W|NW)\b/.test(street) ? street : null,
-    street_pre_directional_text: direction(row.situs_pre_dir),
-    street_post_directional_text: direction(row.situs_post_dir),
-    street_suffix_type: known.test(suffix) ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: row.situs_suite?.trim() || null,
-    route_number: null,
-    postal_code: zip?.[1] || null,
-    plus_four_postal_code: zip?.[2] || null,
-  }
+function requestFor(input, name) {
+  const hits = input.captures.captures.filter((c) => c.name === name)
+  if (hits.length !== 1 || hits[0].request.method !== 'GET' || !input.capture_documents[name])
+    throw Error('Missing or ambiguous source ' + name)
+  return hits[0].request
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const data = JSON.parse(await readCapture('parcel'))
-  const row = data.features?.[0]?.attributes
-  const request = (name) => input.captures.captures.find((c) => c.name === name).request
-  const where = request('parcel').multiValueQueryString.where[0]
+  const request = name => requestFor(input, name)
+  const permits = JSON.parse(await readCapture('permits'))
+  const permit = permits[0]
+  const lookup = request('permits')
   if (
-    !/^\d{10}$/.test(row?.apn) ||
-    data.features.length !== 1 ||
-    where !== `apn='${row.apn}'` ||
-    (input.parcel && input.parcel.parcel_identifier !== row.apn)
+    lookup.url !== 'https://data.sandiegocounty.gov/resource/red2-qccu.json' ||
+    !Array.isArray(permits) ||
+    permits.length !== 1 ||
+    !/^PDS[A-Z0-9-]+$/.test(permit.record_id) ||
+    lookup.multiValueQueryString.record_id?.join() !== permit.record_id ||
+    permit.record_type !== 'Building' ||
+    !/^\d{3}-\d{3}-\d{2}-\d{2}$/.test(permit.parcel_number) ||
+    (permit.state && permit.state !== 'CA')
   )
-    throw Error('Ambiguous or mismatched APN')
+    throw Error('Building record, parcel or site mismatch')
+  const date = (value) => {
+    if (
+      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value) ||
+      !Number.isFinite(Date.parse(value + 'Z')) ||
+      new Date(value + 'Z').toISOString().slice(0, 10) !== value.slice(0, 10) ||
+      Date.parse(value.slice(0, 10)) > Date.now()
+    )
+      throw Error('Invalid PDS date')
+    return value.slice(0, 10)
+  }
+  const opened = date(permit.open_date),
+    issued = permit.issued_date ? date(permit.issued_date) : null
+  if (issued && issued < opened) throw Error('Issue predates application')
 
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
@@ -57,38 +94,24 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('source_http_request_has_source_document', stem, input.capture_documents[name])
     return stem
   }
-  const parcelSource = await source('parcel')
-  await writeJson('normalized_address', address(row))
-  await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
-  const permits = JSON.parse(await readCapture('permits'))
-  const parcel = request('permits').multiValueQueryString.parcel_number[0]
-  if (parcel.replace(/-/g, '') !== row.apn || permits.length !== 1)
-    throw Error('Missing permits or parcel mismatch')
+  const siteAddress = parseAddress(permit.street_address, permit.city, permit.zip_code)
   const permitsSource = await source('permits')
-  await writeJson('parcel', { parcel_identifier: row.apn })
-  await link('parcel_has_source_http_request', 'parcel', parcelSource)
+  await writeJson('normalized_address', siteAddress)
+  await link('normalized_address_has_source_http_request', 'normalized_address', permitsSource)
+  await writeJson('parcel', { parcel_identifier: permit.parcel_number.replace(/-/g, '') })
+  await link('parcel_has_source_http_request', 'parcel', permitsSource)
   const statuses = {
     Completed: 'Completed',
     Issued: 'Permitted',
     Cancelled: 'Cancelled',
     Canceled: 'Cancelled',
     'On Hold': 'OnHold',
-    'In Review': 'Planned',
   }
-  const permit = permits[0]
-  const expected = request('permits').multiValueQueryString.record_id?.[0]
-  if (
-    permit.parcel_number !== parcel ||
-    permit.record_type !== 'Building' ||
-    !permit.record_id ||
-    (expected && expected !== permit.record_id)
-  )
-    throw Error('Building permit mismatch')
   const name = 'property_improvement'
   await writeJson(name, {
     permit_number: permit.record_id,
-    permit_issue_date: permit.issued_date?.slice(0, 10) || null,
-    application_received_date: permit.open_date?.slice(0, 10) || null,
+    permit_issue_date: issued,
+    application_received_date: opened,
     improvement_type: permitType(permit),
     improvement_status: statuses[permit.record_status] ?? null,
     contractor_type: null,

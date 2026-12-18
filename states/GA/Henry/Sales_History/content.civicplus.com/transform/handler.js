@@ -1,74 +1,27 @@
 const clean = value => String(value ?? '').replace(/\s+/g, ' ').trim()
 const suffixes = 'Aly Anx Arc Ave Bch Bg Bgs Blf Blfs Blvd Bnd Br Brg Brk Brks Btm Byp Byu Cir Cirs Clb Clf Clfs Cmn Cmns Cor Cors Cp Cpe Cres Crk Crse Crst Cswy Ct Ctr Ctrs Cts Curv Cv Cvs Cyn Dl Dm Dr Drs Dv Est Ests Expy Ext Exts Fall Fld Flds Fls Flt Flts Frd Frds Frg Frgs Frk Frks Frst Fry Ft Fwy Gdn Gdns Gln Glns Grn Grns Grv Grvs Gtwy Hbr Hbrs Hl Hls Holw Hts Hvn Hwy Inlt Is Isle Iss Jct Jcts Knl Knls Ky Kys Land Lck Lcks Ldg Lf Lgt Lgts Lk Lks Ln Lndg Loop Mall Mdw Mdws Mews Ml Mls Mnr Mnrs Msn Mt Mtn Mtns Mtwy Nck Opas Orch Oval Park Pass Path Pike Pkwy Pl Pln Plns Plz Pne Pnes Pr Prt Prts Psge Pt Pts Radl Ramp Rd Rdg Rdgs Rds Riv Rnch Row Rpd Rpds Rst Rte Rue Run Shl Shls Shr Shrs Skwy Smt Spg Spgs Spur Sq Sqs St Sta Stra Strm Sts Ter Tpke Trak Trce Trfy Trl Trlr Trwy Tunl Un Uns Upas Via Vis Vl Vlg Vlgs Vly Vlys Vw Vws Walk Wall Way Ways Wl Wls Xing Xrd Xrds'.split(' ')
-function street(text) {
-  const words = clean(text).toUpperCase().replace(/\./g, '').split(' ')
-  const aliases = { STREET: 'ST', ROAD: 'RD', DRIVE: 'DR', TRAIL: 'TRL', COVE: 'CV', COURT: 'CT',
-    LANE: 'LN', BOULEVARD: 'BLVD', AVENUE: 'AVE', CIRCLE: 'CIR', PARKWAY: 'PKWY', PLACE: 'PL' }
-  const last = words.length - 1
-  words[last] = aliases[words[last]] || words[last]
-  if (words.length > 3) words[1] = ({ N: 'NORTH', S: 'SOUTH', E: 'EAST', W: 'WEST' })[words[1]] || words[1]
-  return words.join(' ')
+
+function addressFor(number, name, type, unit = null, pre = null, post = null) {
+  const suffix = suffixes.find(x => x.toUpperCase() === type)
+  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+      /\b(?:UNK|UNKNOWN|UNKN|NO NAME|NONAME|NO STREET|UNASSIGNED|UNNAMED|UNAVAILABLE|VACANT|PENDING|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|N A|NA|TBA|UNDETERMINED|UNADDRESSED|UNDEFINED|LOT|UNIT|APT|SUITE|STE)\b/.test(name) ||
+      !/[A-Z]/.test(name) || /^(?:X+|T\.?B\.?D\.?|N\.?A\.?)$/.test(name) || !suffix)
+    throw Error('Missing or ambiguous Henry property address')
+  return {
+    street_number: number, street_name: name, street_suffix_type: suffix,
+    street_pre_directional_text: pre, street_post_directional_text: post, unit_identifier: unit,
+    city_name: null, postal_code: null, plus_four_postal_code: null, route_number: null,
+    county_name: 'Henry', state_code: 'GA', country_code: 'US',
+  }
 }
 
-async function context({ input, readCapture, writeJson, writeRelationship }) {
+async function evidence({ input, writeJson, writeRelationship }, capture) {
   const link = (type, from, to) => writeRelationship({ type, name: type + '_' + from + '_' + to, from, to })
-  const request = key => input.captures.captures.find(c => c.name === key)?.request
-  const sources = new Set()
-  async function cite(key, entity, type = entity) {
-    const name = 'source_http_request_' + key
-    if (!sources.has(key)) {
-      await writeJson(name, request(key))
-      if (input.capture_documents) await link('source_http_request_has_source_document', name, input.capture_documents[key])
-      sources.add(key)
-    }
-    await link(type + '_has_source_http_request', entity, name)
-  }
-  const data = JSON.parse(await readCapture('situs'))
-  const r = data.features?.[0]?.attributes
-  const id = r?.PARCEL_NO
-  if (typeof id !== 'string' || !/^[A-Z0-9-]{12}$/.test(id) || data.features.length !== 1 || data.exceededTransferLimit ||
-      request('situs').multiValueQueryString.where[0] !== "PARCEL_NO='" + id + "'" ||
-      (input.parcel && input.parcel.parcel_identifier !== id) || r.ST !== 'GA')
-    throw Error('Situs parcel mismatch')
-  const line = [r.HOUSE_NUMB, r.PRE_DIRECT, r.STREETNAME, r.POST_TYPE, r.POST_DIR].map(clean).filter(Boolean).join(' ')
-  const seeded = input.address?.unnormalized_address
-  if (seeded && street(seeded.split(',')[0]) !== street(line)) throw Error('Seed address conflict')
-  const suffix = suffixes.find(x => x.toUpperCase() === clean(r.POST_TYPE))
-  if (!r.HOUSE_NUMB || !r.STREETNAME || !r.POSTALCITY || !/^\d{5}$/.test(r.ZIP) || clean(r.UNIT) ||
-      street(line) !== street(r.FULLADDRES) || (clean(r.POST_TYPE) && !suffix))
-    throw Error('Unsupported or ambiguous Henry County address')
-  const address = {
-    street_number: clean(r.HOUSE_NUMB), street_name: clean(r.STREETNAME), street_suffix_type: suffix || null,
-    street_pre_directional_text: clean(r.PRE_DIRECT) || null, street_post_directional_text: clean(r.POST_DIR) || null,
-    route_number: null, unit_identifier: null, city_name: clean(r.POSTALCITY), county_name: 'Henry',
-    postal_code: clean(r.ZIP), plus_four_postal_code: null, state_code: 'GA', country_code: 'US',
-  }
-  await writeJson('normalized_address', address)
-  await cite('situs', 'normalized_address')
-  const property = {
-    parcel_identifier: id, property_type: 'LandParcel', subdivision: clean(r.SUBDIVISIO) || null,
-    property_legal_description_text: [r.LANDLOT_1 && 'Land Lot ' + clean(r.LANDLOT_1), clean(r.LANDDISTRI),
-      clean(r.SUBDIVISIO)].filter(Boolean).join(', ') || null,
-  }
-  if (clean(r.ZONING)) property.zoning = clean(r.ZONING)
-  async function saveProperty() {
-    await writeJson('property', property)
-    await link('property_has_address', 'property', 'normalized_address')
-    await cite('situs', 'property')
-  }
-  return { link, cite, id, r, address, line, property, saveProperty, request }
-}
-
-async function evidence({ writeJson }, { r, link, cite, request }, key, title) {
-  // Preserve the county's Georgia land lot, explicitly qualified by land district.
-  // It need not be the smaller subdivision lot or a PLSS section.
-  const lot = clean(r.LANDLOT_1) ? 'Land Lot ' + clean(r.LANDLOT_1) + ', ' + clean(r.LANDDISTRI) : null
-  await writeJson('location', { lot, township: null, range: null, section: null, block: null })
-  await link('property_has_location', 'property', 'location')
-  await cite('situs', 'location')
-  await writeJson('file', { original_url: request(key).url, name: title, file_format: 'pdf' })
-  await link('property_has_file', 'property', 'file')
-  await cite(key, 'file')
+  const cite = async (name, type = name) => link(type + '_has_source_http_request', name, 'source_http_request')
+  await writeJson('source_http_request', capture.request)
+  if (input.capture_documents)
+    await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents[capture.name])
+  return { link, cite }
 }
 
 // Henry publishes its annual sale table as a tagged PDF. The CLI has no zlib
@@ -202,51 +155,81 @@ function cell(tag) {
   return clean(value)
 }
 
-function transfers(bytes, { id, line, property }) {
+function transfers(bytes, id) {
   const content = table(bytes)
-  const needle = [...id].map(ch => (ch.charCodeAt(0) - 29).toString(16).toUpperCase().padStart(4, '0')).join('')
   const rows = []
-  let offset = 0
-  while ((offset = content.indexOf(needle, offset)) >= 0) {
-    const start = content.lastIndexOf('BDC', offset)
-    offset += needle.length
+  // Scan complete tags rather than assuming the parcel digits sit in a single
+  // glyph run. Some pages group several rows into a tag. Never guess offsets.
+  const tags = /\/(\w+) <<\/MCID \d+ >>BDC\s*([\s\S]*?)EMC/g
+  let tag
+  while ((tag = tags.exec(content))) {
+    if (tag[1] !== 'Link') continue
+    const parcel = cell(tag[2])
+    if (!parcel.split(' ').includes(id)) continue
+    if (parcel !== id) throw Error('Grouped parcel cells in Henry sales report')
     const fields = []
-    const tags = /BDC\s*([\s\S]*?)EMC/g
-    tags.lastIndex = start
-    while (fields.length < 11) {
-      const match = tags.exec(content)
-      if (!match) throw Error('Short assessor row')
-      fields.push(cell(match[1]))
+    for (let i = 0; i < 10; i++) {
+      const column = tags.exec(content)
+      if (column?.[1] !== 'TD') throw Error('Short assessor row')
+      fields.push(cell(column[2]))
     }
-    const [parcel, situs, date, price, qualification, reason, acres, use, district, year, heated] = fields
-    if (parcel !== id || street(situs) !== street(line)) throw Error('Assessor situs conflict')
-    const when = date.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
-    if (!when || when[3] !== '2025' || !/^\$[0-9,]+$/.test(price) || !/^(?:Un)?qualified$/i.test(qualification))
+    const [situs, date, price, qualification, , , use, , year, heated] = fields
+    const when = date.match(/^(\d{1,2})\/(\d{1,2})\/(2025)$/)
+    if (!when || !/^\$(?:\d+|\d{1,3}(?:,\d{3})+)$/.test(price) || !/^(?:Un)?qualified$/i.test(qualification))
       throw Error('Unexpected transfer columns')
-    rows.push({
-      date: when[3] + '-' + when[1].padStart(2, '0') + '-' + when[2].padStart(2, '0'),
-      price: Number(price.slice(1).replace(/,/g, '')), qualification, reason, acres, use, district,
-      year: Number(year), heated: Number(heated),
-    })
+    const iso = when[3] + '-' + when[1].padStart(2, '0') + '-' + when[2].padStart(2, '0')
+    if (new Date(iso).toISOString().slice(0, 10) !== iso) throw Error('Invalid sale date')
+    if (rows.length && rows[0].situs !== situs) throw Error('Conflicting sales addresses')
+    rows.push({ parcel, situs, date: iso, price: Number(price.slice(1).replace(/,/g, '')), use, year, heated })
   }
   if (!rows.length) throw Error('Parcel absent from Henry annual sales')
-  const current = rows.sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0)[0]
-  if (['Residential', 'Commercial', 'Industrial', 'Agricultural'].includes(current.use)) property.property_usage_type = current.use
-  if (current.year >= 1700 && current.year <= 2026) {
-    property.property_structure_built_year = current.year
-    property.build_status = 'Improved'
-  }
+  rows.sort((a, b) => b.date.localeCompare(a.date))
+  if (rows[0].date === rows[1]?.date) throw Error('Ambiguous latest transfer')
   return rows
 }
 
+function parseSitus(situs) {
+  const words = situs.toUpperCase().split(' ')
+  const number = words.shift()
+  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  let unit = null
+  if (/^(?:UNIT|APT|STE|SUITE|#)$/.test(words.at(-2))) {
+    unit = words.pop()
+    words.pop()
+    if (!/^(?=.*\d)[A-Z0-9-]+$/.test(unit) || /^0+$/.test(unit)) throw Error('Ambiguous sales unit')
+  }
+  const post = direction.test(words.at(-1)) ? words.pop() : null
+  const type = words.pop()
+  const pre = direction.test(words[0]) ? words.shift() : null
+  return addressFor(number, words.join(' '), type, unit, pre, post)
+}
+
 export async function handler(helpers) {
-  const ctx = await context(helpers)
-  const { link, cite, saveProperty } = ctx
-  const rows = transfers(helpers.readCaptureBytes('digest'), ctx)
-  await saveProperty()
-  await cite('digest', 'property')
-  await cite('digest', 'normalized_address')
-  await evidence(helpers, ctx, 'digest', 'Henry County 2025 Sales for 2026')
+  const { input, readCaptureBytes, writeJson } = helpers
+  const [capture, extra] = input.captures.captures
+  const key = capture?.name?.match(/^sales-([a-z0-9]{3}[a-z0-9-][0-9]{8})$/)
+  if (extra || !key || capture.request.url !== 'https://content.civicplus.com/api/assets/ga-henrycounty/c6bb7e03-7afa-47f0-b03e-4c5b2b2d5b44')
+    throw Error('Expected a single Henry sales report and parcel selector')
+  const rows = transfers(readCaptureBytes(capture.name), key[1].toUpperCase())
+  const current = rows[0]
+  const address = parseSitus(current.situs)
+  const property = { parcel_identifier: current.parcel, property_type: 'LandParcel', property_legal_description_text: null }
+  if (['Residential', 'Commercial', 'Industrial', 'Agricultural'].includes(current.use)) property.property_usage_type = current.use
+  if (/^\d{4}$/.test(current.year) && current.year >= 1700 && current.year <= 2026) {
+    property.property_structure_built_year = Number(current.year)
+    property.build_status = 'Improved'
+  }
+  if (/^[1-9]\d+$/.test(current.heated)) property.area_under_air = current.heated
+  const { link, cite } = await evidence(helpers, capture)
+  await writeJson('property', property)
+  await writeJson('normalized_address', address)
+  await writeJson('file', { original_url: capture.request.url, name: 'Henry County 2025 Sales for 2026', file_format: 'pdf' })
+  await link('property_has_address', 'property', 'normalized_address')
+  // Sales History requires a location link. The report supplies no PLSS or lot fields.
+  await writeJson('location', { township: null, range: null, section: null, block: null })
+  await link('property_has_location', 'property', 'location')
+  await link('property_has_file', 'property', 'file')
+  for (const name of ['property', 'normalized_address', 'file', 'location']) await cite(name)
   // Both direct relationships are singular. Earlier sales remain linked
   // to the same assessor source request and its embedded report.
   for (const [i, row] of rows.entries()) {
@@ -256,6 +239,6 @@ export async function handler(helpers) {
       await link('property_has_sales_history', 'property', name)
       await link('sales_history_has_file', name, 'file')
     }
-    await cite('digest', name, 'sales_history')
+    await cite(name, 'sales_history')
   }
 }
