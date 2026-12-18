@@ -1,8 +1,14 @@
 function parcelId(row) {
+  if (Object.keys(row).length !== 1 ||
+      (row.parcel && (Object.keys(row.parcel).length !== 1 || !row.parcel.parcel_identifier))) {
+    throw Error('Expected a single direct parcel selector')
+  }
   const raw = row.parcel_id ?? row.parcel?.parcel_identifier ?? row.request_identifier
-  if (typeof raw !== 'string') throw Error('Osceola parcel ID must be text')
+  if (typeof raw !== 'string' || !/^\d{6}[A-Z0-9]{12}$|^\d{2}-\d{2}-\d{2}-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$/i.test(raw.trim())) {
+    throw Error('Invalid Osceola parcel ID')
+  }
   const id = raw.trim().toUpperCase().replace(/-/g, '')
-  if (!/^\d{6}[A-Z0-9]{12}$/.test(id)) throw Error('Invalid Osceola parcel ID')
+  if (/^0+$/.test(id)) throw Error('Missing Osceola parcel ID')
   return id
 }
 
@@ -14,7 +20,9 @@ export async function fetch({ input, tools }) {
     multiValueQueryString: { $filter: ["strap eq '" + id + "'"] },
   })
   if (response.status !== 200) throw Error('ParcelMarket HTTP ' + response.status)
-  const rows = response.json().value
+  const parcel = response.json()
+  if (parcel['@odata.nextLink'] || !Array.isArray(parcel.value)) throw Error('Incomplete parcel result')
+  const rows = parcel.value
   if (rows?.length !== 1 || rows[0].strap.trim() !== id) throw Error('Expected one matching parcel')
   await tools.capture.save('parcel', response)
 

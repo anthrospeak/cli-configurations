@@ -1,164 +1,144 @@
-const statewide =
-  'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0/query'
-const county =
-  'https://gis.brevardfl.gov/gissrv/rest/services/Base_Map/Parcel_New_WKID2881/MapServer/5/query'
-const text = (v) =>
-  String(v ?? '')
-    .trim()
-    .replace(/\s+/g, ' ')
-function parcelId(value) {
-  if (typeof value !== 'string' || !/^\d{2}[ A-Z]?\d{4}-[A-Z0-9]+(?:-[A-Z0-9.*]+)+$/i.test(value.trim()))
-    throw Error('Expected Brevard parcel ID as text')
-  return value.trim().toUpperCase()
-}
-const stateQuery = (id) => "CO_NO=15 AND PARCEL_ID='" + id + "'"
-function single(data) {
-  if (data.error || data.exceededTransferLimit || data.features?.length !== 1)
-    throw Error('Expected one complete parcel result')
-  return data.features[0].attributes
-}
-function account(row, id) {
-  if (row.CO_NO !== 15 || row.PARCEL_ID !== id || !/^\d{7}$/.test(row.ALT_KEY))
-    throw Error('State parcel mismatch')
-  return row.ALT_KEY
-}
-function check(row, card, id) {
-  const key = account(row, id)
-  if (String(card.TaxAcct) !== key || String(card.PROPERTY_ID) !== key || text(card.PARCEL_ID) !== id)
-    throw Error('Appraiser account or parcel mismatch')
-  // The county GIS street fields omit post-directions. Retain those from the state roll.
-  const street = [card.STREET_NUMBER, card.STREET_DIRECTION_PREFIX, card.STREET_NAME, card.STREET_TYPE]
-    .map(text)
-    .filter(Boolean)
-    .join(' ')
-  const suffix = text(row.PHY_ADDR1).slice(street.length)
-  if (
-    !/^\d+[A-Z]?$/.test(text(card.STREET_NUMBER)) ||
-    !text(card.STREET_NAME) ||
-    text(row.PHY_ADDR1) !== street + suffix ||
-    !/^([ ](?:N|S|E|W|NE|NW|SE|SW))?$/.test(suffix) ||
-    !text(card.CITY) ||
-    text(card.CITY) !== text(row.PHY_CITY) ||
-    text(card.ZIP_CODE) !== text(row.PHY_ZIPCD) ||
-    !/^\d{5}$/.test(text(card.ZIP_CODE)) ||
-    text(row.PHY_ADDR2) ||
-    text(card.CONDO_NUMBER) ||
-    Number(card.CONDONUMBER) > 0
-  )
-    throw Error('Conflicting or ambiguous situs or unit')
-  return suffix.trim() || null
-}
-const clerk = 'https://vaclmweb1.brevardclerk.us/TributeWeb/'
-function cases($, key) {
-  const rows = []
-  if ($('a[href*="Page$"]').length || $('tr[caseid]').length >= 100)
-    throw Error('Incomplete Clerk results')
-  $('tr[caseid]').each((_, el) => {
-    const cells = $(el)
-      .find('td')
-      .toArray()
-      .map((td) => text($(td).text()))
-    const id = $(el).attr('caseid')
-    if (!/^\d+$/.test(id) || cells[4] !== key || !/^\d+$/.test(cells[1]))
-      throw Error('Unmatched Clerk search row')
-    rows.push({
-      id,
-      file: cells[1],
-      certificate: cells[2],
-      date: cells[5],
-      status: cells[6],
-      price: cells[8],
-    })
-  })
-  const count = text($('#lblReturnedRecords').text()).match(/^(\d+) Records Returned$/)
-  if (!count || Number(count[1]) !== rows.length || new Set(rows.map((r) => r.id)).size !== rows.length)
-    throw Error('Missing, truncated or duplicate Clerk results')
-  return rows
-}
-function attachment($, entry, row, label) {
-  const field = (name) =>
-    text(
-      $('td.detailfield')
-        .filter((_, el) => text($(el).text()) === name)
-        .next()
-        .text(),
-    )
-  if (
-    field('File Number') !== entry.file ||
-    field('Certificate') !== entry.certificate ||
-    field('Tax Account Number') !== row.ALT_KEY
-  )
-    throw Error('Clerk case mismatch')
-  const links = $('td')
-    .filter((_, el) => text($(el).text()) === label)
-    .closest('tr')
-    .find('a[document]')
-  if (!links.length) return null
-  const geo = field('Legal Description').split('GEO NUMBER').pop().trim().replace(/-\s+-/g, '-*-')
-  if (geo !== row.PARCEL_ID || links.length !== 1) throw Error('Ambiguous case parcel or attachment')
-  const doc = links.attr('document')
-  if (!/^\d+$/.test(doc) || links.attr('href') !== 'ShowPDF.aspx?D=' + doc + '&B=1')
-    throw Error('Unexpected document link')
-  return doc
-}
-async function get(tools, url, query) {
-  const res = await tools.http.request({
-    method: 'GET',
-    url,
-    multiValueQueryString: Object.fromEntries(Object.entries(query).map(([k, v]) => [k, [v]])),
-  })
-  if (res.status !== 200) throw Error('Brevard HTTP ' + res.status)
-  return res
-}
-export async function fetch({ input, tools }) {
-  const id = parcelId(input.parcel_id ?? input.parcel?.parcel_identifier ?? input.request_identifier)
-  if (input.parcel?.parcel_identifier != null && parcelId(input.parcel.parcel_identifier) !== id)
-    throw Error('Conflicting parcel identifiers')
-  const query = { returnGeometry: 'false', outFields: '*', f: 'json' }
-  const state = await get(tools, statewide, { ...query, where: stateQuery(id) })
-  const row = single(state.json())
-  const key = account(row, id)
-  if (input.account_id != null && input.account_id !== key) throw Error('Conflicting tax account')
-  if (input.situs != null && text(input.situs).toUpperCase() !== text(row.PHY_ADDR1))
-    throw Error('Conflicting situs street')
-  const local = await get(tools, county, { ...query, where: 'TaxAcct=' + key })
-  check(row, single(local.json()), id)
-  await tools.capture.save('roll', state)
-  await tools.capture.save('card', local)
-  // Public archive, exact account search. No login or click-through.
-  const url = clerk + 'SearchCases.aspx'
-  const form = tools.cheerio.load((await tools.http.get(url)).text())
-  const fields = {}
-  form('input[type=hidden][name]').each((_, el) => {
-    fields[form(el).attr('name')] = form(el).attr('value') || ''
-  })
-  if (!fields.__VIEWSTATE || !fields.__EVENTVALIDATION) throw Error('Missing public search form')
-  Object.assign(fields, {
-    hidSearchType: '2',
-    txtValue: key,
-    ddBeginEndWildcard: '3',
-    ddStatus: '0',
-    txtPageSize: '100',
-    butSearch: 'Search Records',
-  })
-  const index = await tools.http.request({
-    url,
+const base = 'https://vaclmweb1.brevardclerk.us/AcclaimWeb/'
+async function post(tools, path, fields) {
+  const response = await tools.http.request({
+    url: base + path,
     method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      'X-Requested-With': 'XMLHttpRequest',
+    },
     body: Object.entries(fields)
       .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
       .join('&'),
   })
-  if (index.status !== 200) throw Error('Clerk search HTTP ' + index.status)
-  const entries = cases(tools.cheerio.load(index.text()), key)
-  await tools.capture.save('index', index)
-  for (const item of entries) {
-    const detail = await get(tools, clerk + 'casedetail.aspx', { CID: item.id })
-    const doc = attachment(tools.cheerio.load(detail.text()), item, row, 'TITLE SEARCH/O&E')
-    if (!doc) continue
-    const pdf = await get(tools, clerk + 'ShowPDF.aspx', { D: doc, B: '1' })
-    if (pdf.body.subarray(0, 5).toString() !== '%PDF-') throw Error('Expected public Clerk PDF')
-    await tools.capture.save('case' + item.id, detail)
-    await tools.capture.save('pdf' + item.id, pdf)
+  if (
+    response.status !== 200 &&
+    !(
+      path === 'search/Disclaimer' &&
+      response.status === 302 &&
+      response.headers.location?.endsWith('/AcclaimWeb/search/SearchTypeName')
+    )
+  )
+    throw Error('Acclaim HTTP ' + response.status)
+  return response
+}
+async function consent(tools, params) {
+  if (params?.acceptDisclaimer !== true || Object.keys(params).length !== 1)
+    throw Error('Confirm the Acclaim public records disclaimer with acceptDisclaimer')
+  const home = await tools.http.get(base)
+  if (
+    !home.text().includes('I accept the conditions above.') ||
+    !home.text().includes('/AcclaimWeb/search/Disclaimer')
+  )
+    throw Error('Review current Acclaim disclaimer')
+  await post(tools, 'search/Disclaimer', { Disclaimer: 'true' })
+}
+function iso(value) {
+  const [m, d, y] = value.split('/')
+  return [y, m.padStart(2, '0'), d.padStart(2, '0')].join('-')
+}
+function detail($) {
+  $('script,style').remove()
+  const t = $('body').text().replace(/\s+/g, ' ')
+  const record = t.match(
+    /Record Date:\s*(\d+\/\d+\/\d{4})\s+Book Type:\s*OR - Official Records\s+Book \/ Page:\s*(\d+\/\d+)\s+Clerk File Number:\s*(\d+)\b/,
+  )
+  if (
+    !record ||
+    !/Doc Type:\s*M - MORTGAGE\s+From Party:/.test(t) ||
+    $('#hdnInstrumentNumber').val() !== record[3]
+  )
+    throw Error('Missing recorded mortgage details')
+  return {
+    request_identifier: $('#hdnTransactionItemId').val(),
+    instrument: record[3],
+    book_page: record[2],
+    recorded: iso(record[1]),
   }
+}
+export async function list({ from, to, tools, params }) {
+  await consent(tools, params)
+  const page = await tools.http.get(base + 'search/SearchTypeDocType')
+  if (!page.text().includes('"MORTGAGE (M)","Value":"106"')) throw Error('Unknown mortgage type')
+  const rows = []
+  for (let ms = Date.parse(from); ms <= Date.parse(to); ms += 86400000) {
+    const day = new Date(ms)
+    const date = [day.getUTCMonth() + 1, day.getUTCDate(), day.getUTCFullYear()].join('/')
+    const search = await post(tools, 'search/SearchTypeDocType?Length=6', {
+      DocTypes: '106',
+      DocTypesDisplay: '106',
+      'DocTypesDisplay-input': 'MORTGAGE (M)',
+      RecordDateFrom: date,
+      RecordDateTo: date,
+      DateRangeList: ' ',
+    })
+    const form = tools.cheerio.load(search.text())
+    if (
+      form('#RecordDateFrom').val() !== date ||
+      form('#RecordDateTo').val() !== date ||
+      form('#DocTypesDisplay-input').val() !== 'MORTGAGE (M)' ||
+      form('#formErrors').text().trim()
+    )
+      throw Error('Acclaim did not confirm the search')
+    const recorded = iso(form('#RecordDateFrom').val())
+    const grid = await post(tools, 'Search/GridResults?Length=6', {
+      page: 1,
+      size: 500,
+      orderBy: '',
+      groupBy: '',
+      filter: '',
+    })
+    const { data, total } = grid.json()
+    if (!Array.isArray(data) || total !== data.length || total >= 500)
+      throw Error('Incomplete daily mortgage search')
+    // A confirmed empty day has a zero grid and no results heading.
+    if (
+      total &&
+      !search
+        .text()
+        .includes('From Record Date: ' + date + ', To Record Date: ' + date + ', Doc Type: M')
+    )
+      throw Error('Wrong daily mortgage grid')
+    for (const entry of data) {
+      if (
+        entry.DocTypeDescription !== 'MORTGAGE' ||
+        entry.BookType !== 'OR' ||
+        !Number.isSafeInteger(entry.TransactionItemId) ||
+        !/^\d{10}$/.test(entry.InstrumentNumber) ||
+        !/^\d+\/\d+$/.test(entry.BookPage)
+      )
+        throw Error('Unexpected mortgage search result')
+      rows.push({
+        request_identifier: String(entry.TransactionItemId),
+        instrument: entry.InstrumentNumber,
+        book_page: entry.BookPage,
+        recorded,
+      })
+    }
+  }
+  if (new Set(rows.map((row) => row.instrument)).size !== rows.length)
+    throw Error('Duplicate instrument')
+  return { rows, portal_total: rows.length }
+}
+export async function fetch({ input, params, tools }) {
+  if (
+    Object.keys(input).sort().join() !== 'book_page,instrument,recorded,request_identifier' ||
+    Object.values(input).some((x) => typeof x !== 'string') ||
+    !/^\d+$/.test(input.request_identifier) ||
+    !/^\d{10}$/.test(input.instrument) ||
+    !/^\d+\/\d+$/.test(input.book_page) ||
+    !/^\d{4}-\d\d-\d\d$/.test(input.recorded)
+  )
+    throw Error('Expected an unchanged Acclaim mortgage listing')
+  await consent(tools, params)
+  const id = input.request_identifier
+  const page = await tools.http.get(base + 'Details/documentdetails/' + id + '/0/0/0')
+  const row = detail(tools.cheerio.load(page.text()))
+  if (Object.keys(input).some((k) => input[k] !== row[k]))
+    throw Error('Mortgage not found or listing conflicts with recorded instrument')
+  const document = await tools.http.get(base + 'Image/DocumentPdfAllPages/' + id)
+  if (document.status !== 200 || document.body.subarray(0, 5).toString() !== '%PDF-')
+    throw Error('No public recorded mortgage scan')
+  await tools.capture.save('detail', page)
+  await tools.capture.save('instrument', document)
 }

@@ -1,106 +1,214 @@
 import { load } from 'cheerio'
-const statewide =
-  'https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0/query'
-const county =
-  'https://gis.brevardfl.gov/gissrv/rest/services/Base_Map/Parcel_New_WKID2881/MapServer/5/query'
-const text = (v) =>
-  String(v ?? '')
-    .trim()
-    .replace(/\s+/g, ' ')
-function parcelId(value) {
-  if (typeof value !== 'string' || !/^\d{2}[ A-Z]?\d{4}-[A-Z0-9]+(?:-[A-Z0-9.*]+)+$/i.test(value.trim()))
-    throw Error('Expected Brevard parcel ID as text')
-  return value.trim().toUpperCase()
+const base = 'https://vaclmweb1.brevardclerk.us/AcclaimWeb/'
+function iso(value) {
+  const [m, d, y] = value.split('/')
+  return [y, m.padStart(2, '0'), d.padStart(2, '0')].join('-')
 }
-const stateQuery = (id) => "CO_NO=15 AND PARCEL_ID='" + id + "'"
-function single(data) {
-  if (data.error || data.exceededTransferLimit || data.features?.length !== 1)
-    throw Error('Expected one complete parcel result')
-  return data.features[0].attributes
-}
-function account(row, id) {
-  if (row.CO_NO !== 15 || row.PARCEL_ID !== id || !/^\d{7}$/.test(row.ALT_KEY))
-    throw Error('State parcel mismatch')
-  return row.ALT_KEY
-}
-function check(row, card, id) {
-  const key = account(row, id)
-  if (String(card.TaxAcct) !== key || String(card.PROPERTY_ID) !== key || text(card.PARCEL_ID) !== id)
-    throw Error('Appraiser account or parcel mismatch')
-  // The county GIS street fields omit post-directions. Retain those from the state roll.
-  const street = [card.STREET_NUMBER, card.STREET_DIRECTION_PREFIX, card.STREET_NAME, card.STREET_TYPE]
-    .map(text)
-    .filter(Boolean)
-    .join(' ')
-  const suffix = text(row.PHY_ADDR1).slice(street.length)
-  if (
-    !/^\d+[A-Z]?$/.test(text(card.STREET_NUMBER)) ||
-    !text(card.STREET_NAME) ||
-    text(row.PHY_ADDR1) !== street + suffix ||
-    !/^([ ](?:N|S|E|W|NE|NW|SE|SW))?$/.test(suffix) ||
-    !text(card.CITY) ||
-    text(card.CITY) !== text(row.PHY_CITY) ||
-    text(card.ZIP_CODE) !== text(row.PHY_ZIPCD) ||
-    !/^\d{5}$/.test(text(card.ZIP_CODE)) ||
-    text(row.PHY_ADDR2) ||
-    text(card.CONDO_NUMBER) ||
-    Number(card.CONDONUMBER) > 0
+function detail($) {
+  $('script,style').remove()
+  const t = $('body').text().replace(/\s+/g, ' ')
+  const record = t.match(
+    /Record Date:\s*(\d+\/\d+\/\d{4})\s+Book Type:\s*OR - Official Records\s+Book \/ Page:\s*(\d+\/\d+)\s+Clerk File Number:\s*(\d+)\b/,
   )
-    throw Error('Conflicting or ambiguous situs or unit')
-  return suffix.trim() || null
+  if (
+    !record ||
+    !/Doc Type:\s*M - MORTGAGE\s+From Party:/.test(t) ||
+    $('#hdnInstrumentNumber').val() !== record[3]
+  )
+    throw Error('Missing recorded mortgage details')
+  return {
+    request_identifier: $('#hdnTransactionItemId').val(),
+    instrument: record[3],
+    book_page: record[2],
+    recorded: iso(record[1]),
+  }
 }
-const clerk = 'https://vaclmweb1.brevardclerk.us/TributeWeb/'
-function cases($, key) {
-  const rows = []
-  if ($('a[href*="Page$"]').length || $('tr[caseid]').length >= 100)
-    throw Error('Incomplete Clerk results')
-  $('tr[caseid]').each((_, el) => {
-    const cells = $(el)
-      .find('td')
-      .toArray()
-      .map((td) => text($(td).text()))
-    const id = $(el).attr('caseid')
-    if (!/^\d+$/.test(id) || cells[4] !== key || !/^\d+$/.test(cells[1]))
-      throw Error('Unmatched Clerk search row')
-    rows.push({
-      id,
-      file: cells[1],
-      certificate: cells[2],
-      date: cells[5],
-      status: cells[6],
-      price: cells[8],
-    })
-  })
-  const count = text($('#lblReturnedRecords').text()).match(/^(\d+) Records Returned$/)
-  if (!count || Number(count[1]) !== rows.length || new Set(rows.map((r) => r.id)).size !== rows.length)
-    throw Error('Missing, truncated or duplicate Clerk results')
-  return rows
+const flat = (value) => value.replace(/\s+/g, ' ').trim()
+function unique(values, label, optional = false) {
+  const found = [...new Set(values.filter((v) => v != null))]
+  if (found.length > 1 || (!optional && !found.length))
+    throw Error('Missing or conflicting ' + label)
+  return found[0] ?? null
 }
-function attachment($, entry, row, label) {
-  const field = (name) =>
-    text(
-      $('td.detailfield')
-        .filter((_, el) => text($(el).text()) === name)
-        .next()
-        .text(),
+function date(value) {
+  const [, month, day, year] = value.match(/^([A-Za-z]+) (\d{1,2}), (\d{4})$/) || []
+  const m =
+    'JANUARY FEBRUARY MARCH APRIL MAY JUNE JULY AUGUST SEPTEMBER OCTOBER NOVEMBER DECEMBER'
+      .split(' ')
+      .indexOf(month?.toUpperCase()) + 1
+  const result = [year, String(m).padStart(2, '0'), day?.padStart(2, '0')].join('-')
+  if (!m || new Date(result).toISOString().slice(0, 10) !== result) throw Error('Invalid loan date')
+  return result
+}
+// Validate the printed dollar amount against the spelled-out obligation, including cents.
+function words(n) {
+  const ones =
+    'ZERO ONE TWO THREE FOUR FIVE SIX SEVEN EIGHT NINE TEN ELEVEN TWELVE THIRTEEN FOURTEEN FIFTEEN SIXTEEN SEVENTEEN EIGHTEEN NINETEEN'.split(
+      ' ',
     )
-  if (
-    field('File Number') !== entry.file ||
-    field('Certificate') !== entry.certificate ||
-    field('Tax Account Number') !== row.ALT_KEY
+  if (n < 20) return ones[n]
+  for (const [scale, unit] of [
+    [1000000, 'MILLION'],
+    [1000, 'THOUSAND'],
+    [100, 'HUNDRED'],
+  ]) {
+    if (n >= scale) return words(Math.floor(n / scale)) + unit + (n % scale ? words(n % scale) : '')
+  }
+  return (
+    'ZERO TEN TWENTY THIRTY FORTY FIFTY SIXTY SEVENTY EIGHTY NINETY'.split(' ')[
+      Math.floor(n / 10)
+    ] + (n % 10 ? ones[n % 10] : '')
   )
-    throw Error('Clerk case mismatch')
-  const links = $('td')
-    .filter((_, el) => text($(el).text()) === label)
-    .closest('tr')
-    .find('a[document]')
-  if (!links.length) return null
-  const geo = field('Legal Description').split('GEO NUMBER').pop().trim().replace(/-\s+-/g, '-*-')
-  if (geo !== row.PARCEL_ID || links.length !== 1) throw Error('Ambiguous case parcel or attachment')
-  const doc = links.attr('document')
-  if (!/^\d+$/.test(doc) || links.attr('href') !== 'ShowPDF.aspx?D=' + doc + '&B=1')
-    throw Error('Unexpected document link')
-  return doc
+}
+function principal(readings, consideration) {
+  const amounts = [],
+    written = []
+  for (const t of readings) {
+    if (
+      /credit (?:line|limit)|line of credit|open.end mortgage|reverse mortgage|maximum principal|future advance mortgage|modification of mortgage/i.test(
+        t,
+      )
+    )
+      throw Error('Credit or non-original instrument')
+    const clauses = [
+      ...t.matchAll(/Note evidences the legal obligation (.{1,800}?)Riders["'®]? means/gi),
+    ]
+    if (clauses.length > 1) throw Error('Multiple note clauses')
+    for (const m of clauses) {
+      const numbers = [...m[1].matchAll(/\$\s*([\d, ]+\.\s*\d{2})\b/g)]
+      if (numbers.length !== 1) throw Error('Unclear principal')
+      const amount = Number(numbers[0][1].replace(/[, ]/g, ''))
+      if (!(amount > 0 && amount < 1e9)) throw Error('Invalid principal')
+      amounts.push(amount)
+      const spelled = m[1].match(/\bLender ([A-Z -]+) AND (NO|\d\d)\/100/i)
+      if (spelled)
+        written.push(
+          spelled[1].toUpperCase().replace(/[ -]/g, '') +
+            (spelled[2].toUpperCase() === 'NO' ? '00' : spelled[2]),
+        )
+    }
+  }
+  const amount = unique(amounts, 'principal')
+  if (
+    unique(written, 'written principal') !==
+      words(Math.floor(amount)) + amount.toFixed(2).slice(-2) ||
+    amount !== consideration
+  )
+    throw Error('Principal conflicts with written amount or recording')
+  return amount
+}
+function collateral(readings) {
+  const sites = []
+  for (const t of readings) {
+    const blocks = [
+      ...t.matchAll(/which currently has the address of (.{1,170}?)\s*\(["'* ]*Property Address/gi),
+    ]
+    if (blocks.length > 1) throw Error('Multiple collateral addresses')
+    if (!blocks.length) continue
+    const raw = flat(
+      blocks[0][1]
+        .replace(/\s*\[Stree[t!]([\])])/gi, ',')
+        .replace(/\[City[\])]/gi, '')
+        .replace(/,\s*,/g, ',')
+        .replace(/\s*›/g, ',')
+        .replace(/,\s*(?=,)/g, ''),
+    )
+    const m = raw.match(
+      /^([1-9]\d*[A-Z]?) (?:(N|E|S|W|NE|NW|SE|SW) )?([A-Z0-9 .'-]+?) ([A-Z]{2,10})(?: (N|E|S|W|NE|NW|SE|SW))?(?: (?:UNIT |APT |# ?)([\w-]+))?, ([A-Z .'-]+?),? Florida (3[234]\d{3})(?:-(\d{4}))?$/i,
+    )
+    if (
+      !m ||
+      /\b(?:UNIT|APT|STE|UNKNOWN|VACANT|REDACTED|EXEMPT|NONE|NO ADDRESS|NO SITUS|CONFIDENTIAL|UNAVAILABLE|TBD|UNASSIGNED|NULL|NA)\b/i.test(
+        [m[3], m[7], m[6]].join(' '),
+      ) ||
+      /^[0-9]+$/.test(m[3]) ||
+      /^[0-]+$/.test(m[6] || '')
+    )
+      throw Error('Ambiguous property address')
+    // Ignore a reading with digits embedded in an alphabetic word.
+    if (/[a-z]\d/i.test(m[3])) continue
+    const suffix = m[4].toUpperCase()
+    const abbr =
+      {
+        DRIVE: 'DR',
+        CIRCLE: 'CIR',
+        AVENUE: 'AVE',
+        STREET: 'ST',
+        ROAD: 'RD',
+        LANE: 'LN',
+        BOULEVARD: 'BLVD',
+        COURT: 'CT',
+        TERRACE: 'TER',
+        PLACE: 'PL',
+      }[suffix] || suffix
+    const address = {
+      street_number: m[1],
+      street_pre_directional_text: m[2]?.toUpperCase() || null,
+      street_name: m[3].toUpperCase(),
+      street_suffix_type: abbr[0] + abbr.slice(1).toLowerCase(),
+      street_post_directional_text: m[5]?.toUpperCase() || null,
+      unit_identifier: m[6]?.toUpperCase() || null,
+      city_name: m[7].toUpperCase(),
+      state_code: 'FL',
+      country_code: 'US',
+      county_name: 'Brevard',
+      postal_code: m[8],
+      plus_four_postal_code: m[9] || null,
+      route_number: null,
+    }
+    sites.push({ address, raw })
+  }
+  unique(
+    sites.map((s) => JSON.stringify(s.address)),
+    'collateral',
+  )
+  return sites[0]
+}
+function parties($, readings) {
+  const names = $('.detailLabel')
+    .filter((_, el) => flat($(el).text()) === 'From Party:')
+    .next('.listDocDetails')
+    .find('span')
+    .map((_, el) => flat($(el).text()))
+    .get()
+  const clean = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '')
+  const definitions = readings
+    .map(
+      (t) =>
+        t.match(
+          /\bBorrower["'*®]? is (.{2,360}?) (?:currently residing|with (?:an )?address of|Borrower is the mortgagor)/i,
+        )?.[1],
+    )
+    .filter(Boolean)
+    .map(clean)
+  if (!names.length || !definitions.length) return []
+  // Require the whole indexed business name in the definition of Borrower.
+  // A lender, MERS, preparer or a party mentioned only in the index is insufficient.
+  if (
+    names.length === 1 &&
+    /\b(?:LLC|INC|CORP|LP|LLP)\.?$/i.test(names[0]) &&
+    definitions.every((t) => t === clean(names[0]))
+  ) {
+    return [{ name: names[0], sunbiz_document_number: null }]
+  }
+  if (names.some((name) => /\b(?:LLC|INC|CORP|TRUST|LLP|LP|TRUSTEE)\b/i.test(name))) return []
+  const result = []
+  for (const name of names) {
+    const m = name.match(/^([A-Z '-]+),([A-Z'-]+)(?: ([A-Z .'-]+))?$/)
+    if (!m || !definitions.every((t) => t.includes(clean(m[2] + (m[3] || '') + m[1])))) return []
+    const proper = (s) => s.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase())
+    result.push({
+      first_name: proper(m[2]),
+      middle_name: m[3] ? proper(m[3]) : null,
+      last_name: proper(m[1]),
+      birth_date: null,
+      prefix_name: null,
+      suffix_name: null,
+      us_citizenship_status: null,
+      veteran_status: null,
+    })
+  }
+  return result
 }
 export async function handler({
   input,
@@ -110,194 +218,135 @@ export async function handler({
   writeJson,
   writeRelationship,
 }) {
+  const $ = load(await readCapture('detail'))
+  const row = detail($)
+  const id = row.request_identifier
   const requests = new Map(input.captures.captures.map((c) => [c.name, c.request]))
-  const row = single(JSON.parse(await readCapture('roll')))
-  const card = single(JSON.parse(await readCapture('card')))
-  const id = parcelId(row.PARCEL_ID)
-  const post = check(row, card, id)
-  const key = row.ALT_KEY
-  function verify(name, url, query) {
-    const req = requests.get(name)
-    if (
-      req?.url !== url ||
-      req.method !== 'GET' ||
-      Object.entries(query).some(
-        ([k, v]) =>
-          req.multiValueQueryString?.[k]?.length !== 1 || req.multiValueQueryString[k][0] !== v,
-      )
+  if (
+    input.captures.captures.length !== 2 ||
+    input.captures.request_identifier !== id ||
+    !/^\d+$/.test(id) ||
+    requests.get('detail')?.url !== base + 'Details/documentdetails/' + id + '/0/0/0' ||
+    requests.get('instrument')?.url !== base + 'Image/DocumentPdfAllPages/' + id ||
+    [...requests.values()].some((r) => r.method !== 'GET')
+  )
+    throw Error('Wrong instrument request')
+  const meta = flat($('body').text())
+  const total = Number(meta.match(/Number Of Pages:\s*(\d+)/i)?.[1])
+  const consideration = Number(
+    meta.match(/Consideration:\s*\$([\d,]+\.\d\d)/)?.[1]?.replaceAll(',', ''),
+  )
+  const pages = ocr(readCaptureBytes('instrument'), { pages: 4, engines: true })
+  if (!pages.length || pages.length !== Math.min(total, 4)) throw Error('Missing mortgage pages')
+  const readings = ['vision', 'livetext', 'tesseract']
+    .filter((k) => pages.every((p) => p[k]?.trim()))
+    .map((k) => flat(pages.map((p) => p[k]).join(' ')))
+  if (
+    !readings.length ||
+    !readings.some(
+      (t) =>
+        /\bMORTGAGE\b/.test(t) &&
+        /TRANSFER OF RIGHTS IN THE PROPERTY/i.test(t) &&
+        /Brevard County/i.test(t),
     )
-      throw Error('Capture routing mismatch: ' + name)
+  )
+    throw Error('Missing original mortgage')
+  const matches = (re) => readings.flatMap((t) => [...t.matchAll(re)])
+  const stamps = matches(/CFN (\d+),? OR BK (\d+) Page (\d+),? Recorded (\d+\/\d+\/\d{4})/gi)
+  if (
+    !stamps.length ||
+    stamps.some(
+      (m) =>
+        m[1] !== row.instrument ||
+        m[2] + '/' + m[3] !== row.book_page ||
+        iso(m[4]) !== row.recorded,
+    )
+  )
+    throw Error('Unmatched recording stamp')
+  const amount = principal(readings, consideration)
+  const site = collateral(readings)
+  const lender = unique(
+    matches(/\bLender["'®]? is (.{2,110}?)\.? Lender is (?:a|an) /gi).map((m) => m[1]),
+    'lender',
+  )
+  const note = unique(
+    matches(/promissory note dated ([a-z]+ \d{1,2}, \d{4})/gi).map((m) => date(m[1])),
+    'note date',
+  )
+  const end = unique(
+    matches(/not later than ([a-z]+ \d{1,2}, \d{4})/gi).map((m) => date(m[1])),
+    'maturity',
+    true,
+  )
+  if (note > row.recorded || (end && end <= note)) throw Error('Inconsistent mortgage dates')
+  const min = unique(
+    matches(/\bMIN:? (\d{7}-?\d{10}-?\d)(?!\d)/gi).map((m) => m[1].replaceAll('-', '')),
+    'MIN',
+    true,
+  )
+  const parcel = unique(
+    matches(/\b(?:PIN|A\.?P\.?N\.?)\s*#?: (\d\d-\d\d-\d\d-[A-Z0-9]+(?:-[A-Z0-9.*]+)+)/gi).map(
+      (m) => m[1],
+    ),
+    'parcel',
+    true,
+  )
+  const borrowers = parties($, readings)
+  const riders = readings.map((t) => t.match(/check box.{1,370}?Security Instrument/i)?.[0] || '')
+  const checked = (label) =>
+    riders.some((t) => new RegExp('(?:^| )\\[?[x×]\\]? ' + label, 'i').test(t))
+  const loan = {
+    loan_identifier: '12009:' + row.instrument,
+    loan_amount: amount,
+    note_amount: amount,
+    note_date: note,
+    end_date: end,
+    recording_date: row.recorded,
+    lender_name: lender,
+    borrower_count: borrowers.length || null,
+    property_address_as_written: site.raw,
+    mers_mortgage_identification_number: min,
+    planned_unit_development_rider_indicator: checked('Planned Unit Development Rider') || null,
+    condominium_rider_indicator: checked('Condominium Rider') || null,
+    prepayment_penalty_indicator:
+      checked('Other') && riders.some((t) => /Prepayment Penalty/i.test(t)) ? true : null,
+    interest_rate_type: checked('Adjustable Rate Rider') ? 'Adjustable' : null,
+    occupancy: checked('Second Home Rider') ? 'SecondHome' : null,
+    mortgage_type: checked('V\\.A\\. Rider') ? 'Va' : null,
+    loan_term_months: null,
+    loan_closing_date: null,
+    loan_purpose_type: null,
+    trustee_name: null,
+    note_rate_percent: null,
+    lien_priority_type: null,
   }
-  verify('roll', statewide, { where: stateQuery(id) })
-  verify('card', county, { where: 'TaxAcct=' + key })
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to + '_' + type })
-  const sources = async (name, refs) => {
-    for (const ref of refs)
-      await link(
-        name.replace(/_\d+$/, '') + '_has_source_http_request',
-        name,
-        'source_http_request_' + ref,
-      )
+  for (const [key, req] of requests) {
+    const name = 'source_http_request_' + key
+    await writeJson(name, req)
+    await link('source_http_request_has_source_document', name, input.capture_documents[key])
   }
-  async function emit(name, data, refs = ['card', 'roll']) {
+  async function emit(name, data, detailSource = false) {
     await writeJson(name, data)
-    await sources(name, refs)
+    const type = name.replace(/_\d+$/, '') + '_has_source_http_request'
+    await link(type, name, 'source_http_request_instrument')
+    if (detailSource) await link(type, name, 'source_http_request_detail')
   }
-  for (const [name, req] of requests) {
-    const source = 'source_http_request_' + name
-    await writeJson(source, req)
-    await link('source_http_request_has_source_document', source, input.capture_documents[name])
+  await emit('loan', loan, true)
+  await emit('normalized_address', site.address)
+  await link('loan_has_address', 'loan', 'normalized_address')
+  const [book, page] = row.book_page.split('/')
+  await emit('deed', { deed_type: 'Mortgage', instrument_number: row.instrument, book, page }, true)
+  await link('loan_has_deed', 'loan', 'deed')
+  if (parcel) {
+    await emit('parcel', { parcel_identifier: parcel })
+    await link('parcel_has_loan', 'parcel', 'loan')
   }
-  function streetType(type) {
-    const word = text(type)
-    const full = {
-      DRIVE: 'DR',
-      STREET: 'ST',
-      AVENUE: 'AVE',
-      ROAD: 'RD',
-      BOULEVARD: 'BLVD',
-      COURT: 'CT',
-      CIRCLE: 'CIR',
-      LANE: 'LN',
-      PLACE: 'PL',
-      TERRACE: 'TER',
-      PARKWAY: 'PKWY',
-      TRAIL: 'TRL',
-      HIGHWAY: 'HWY',
-    }
-    const abbr = full[word] || word
-    return abbr ? abbr[0] + abbr.slice(1).toLowerCase() : null
-  }
-  const address = {
-    street_number: text(card.STREET_NUMBER),
-    street_pre_directional_text: text(card.STREET_DIRECTION_PREFIX) || null,
-    street_name: text(card.STREET_NAME),
-    street_suffix_type: streetType(card.STREET_TYPE),
-    street_post_directional_text: post,
-    unit_identifier: null,
-    city_name: text(card.CITY),
-    county_name: 'Brevard',
-    state_code: 'FL',
-    postal_code: text(card.ZIP_CODE),
-    plus_four_postal_code: null,
-    route_number: null,
-    country_code: 'US',
-  }
-  await emit('normalized_address', address)
-  await emit('parcel', { parcel_identifier: id })
-  const index = requests.get('index')
-  if (
-    index.url !== clerk + 'SearchCases.aspx' ||
-    index.method !== 'POST' ||
-    !index.body.split('&').includes('txtValue=' + key)
-  )
-    throw Error('Wrong index query')
-  const reports = []
-  for (const item of cases(load(await readCapture('index')), key)) {
-    if (!requests.has('case' + item.id)) continue
-    const caseName = 'case' + item.id,
-      pdfName = 'pdf' + item.id
-    verify(caseName, clerk + 'casedetail.aspx', { CID: item.id })
-    const doc = attachment(load(await readCapture(caseName)), item, row, 'TITLE SEARCH/O&E')
-    verify(pdfName, clerk + 'ShowPDF.aspx', { D: doc, B: '1' })
-    const pages = ocr(readCaptureBytes(pdfName), { pages: 25, engines: true }).map(
-      (p) => p.livetext || p.tesseract || p.vision || '',
-    )
-    if (!pages.length || pages.length >= 25) throw Error('Unverified page count')
-    reports.push({ item, doc, pages, refs: ['index', caseName, pdfName] })
-  }
-  const loans = new Map()
-  for (const { item, pages, refs } of reports) {
-    const report = pages.join('\n').replace(/[ \t]+/g, ' ')
-    const flat = text(report)
-    const site = [row.PHY_ADDR1, row.PHY_CITY, 'FL', row.PHY_ZIPCD].map(text).join(' ')
-    const pin = flat.match(/PARCEL IDENTIFICATION NUMBER:\s*([A-Z0-9*.-]+)/i)?.[1]
-    const printed = id.replace(/^(\d\d)[ ](\d\d)(\d\d)-/, '$1-$2-$3-')
-    if (
-      !/COUNTY, STATE: BREVARD, FL/i.test(flat) ||
-      flat.match(/ACCOUNT #\s*(\d+)/)?.[1] !== key ||
-      flat.match(/TAX DEED APPLICATION #\s*(\d+)/)?.[1] !== item.file ||
-      pin !== printed ||
-      flat.match(/PROPERTY ADDRESS: (.*?) OWNER OF RECORD/i)?.[1] !== site ||
-      flat.match(/PROPERTY INFORMATION REPORT ORDER DATE/gi)?.length !== 1
-    )
-      throw Error('Title report parcel, account, application or situs mismatch')
-    if (/unable to (?:verify|determine) the property|may not affect|does not encumber/i.test(flat))
-      throw Error('Uncertain mortgage collateral')
-    const add = (book, page, holder) => {
-      const loanId = '12009:' + book + '/' + page
-      if (!loans.has(loanId)) loans.set(loanId, { book, page, holder, refs: new Set() })
-      const loan = loans.get(loanId)
-      if (holder && loan.holder && holder !== loan.holder) throw Error('Conflicting report holders')
-      for (const ref of refs) loan.refs.add(ref)
-    }
-    // Read original mortgages only. Assignments, satisfactions, judgments and
-    // modifications have their own OR numbers and are never new loans.
-    if (!flat.includes('LEGAL DESCRIPTION: ' + text(card.LEGAL_DESC) + ' '))
-      throw Error('Conflicting legal description')
-    const section = report.match(
-      /MORTGAGE HOLDER OF RECORD:([\s\S]*?)LIENHOLDERS AND OTHER INTERESTED PARTIES/i,
-    )?.[1]
-    if (!section) throw Error('No isolated holder section')
-    const cites = [...section.matchAll(/\bOR:\s*(\d+),\s*Page:\s*(\d+)(?=\s|$)/gi)]
-    if (cites.length !== (section.match(/\bOR:/gi) || []).length)
-      throw Error('Unclear holder recording number')
-    for (const [i, cite] of cites.entries()) {
-      const after = text(section.slice(cite.index + cite[0].length, cites[i + 1]?.index))
-      if (/\(Per Assignment of Mortgage\b/i.test(after)) continue
-      if (!/\(Per Mortgage[.)]/i.test(after)) throw Error('Ambiguous mortgage reference')
-      const before = section.slice(0, cite.index).trim().split('\n').at(-1)
-      const holder = /^[A-Z][A-Z0-9 .,&'/-]+$/.test(before) ? before : null
-      add(cite[1], cite[2], holder)
-    }
-    const other = report.split(/OTHER INSTRUMENTS ASSOCIATED WITH PROPERTY BUT NO NOTICE REQUIRED:/i)[1]
-    if (!other) throw Error('Incomplete property information report')
-    const originals = other.match(/^\s*Mortgage OR:/gim) || []
-    if (
-      originals.length !==
-      [...other.matchAll(/^\s*Mortgage OR:\s*(\d+),\s*Page:\s*(\d+)(?=\s|$)/gim)].length
-    )
-      throw Error('Unclear mortgage recording number')
-    for (const m of other.matchAll(/^\s*Mortgage OR:\s*(\d+),\s*Page:\s*(\d+)(?=\s|$)/gim))
-      add(m[1], m[2], null)
-  }
-  if (!loans.size) throw Error('No unambiguous recorded mortgage in public title reports')
-  let i = 0
-  for (const [loan_identifier, { book, page, holder, refs }] of loans) {
-    const loan = 'loan_' + i,
-      deed = 'deed_' + i++
-    await emit(
-      loan,
-      {
-        loan_identifier,
-        lender_name: holder,
-        borrower_count: null,
-        end_date: null,
-        lien_priority_type: null,
-        loan_amount: null,
-        loan_closing_date: null,
-        loan_purpose_type: null,
-        mortgage_type: null,
-        note_amount: null,
-        note_date: null,
-        note_rate_percent: null,
-        occupancy: null,
-        prepayment_penalty_indicator: null,
-        recording_date: null,
-        mers_mortgage_identification_number: null,
-        loan_term_months: null,
-        interest_rate_type: null,
-        trustee_name: null,
-        property_address_as_written: null,
-        condominium_rider_indicator: null,
-        planned_unit_development_rider_indicator: null,
-      },
-      [...refs, 'card', 'roll'],
-    )
-    await emit(deed, { deed_type: 'Mortgage', book, page }, [...refs])
-    await link('loan_has_deed', loan, deed)
-    await link('parcel_has_loan', 'parcel', loan)
-    await link('loan_has_address', loan, 'normalized_address')
+  for (const [i, party] of borrowers.entries()) {
+    const type = party.name ? 'company' : 'person'
+    const name = type + '_' + i
+    await emit(name, party, true)
+    await link(type + '_has_loan', name, 'loan')
   }
 }

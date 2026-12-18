@@ -1,10 +1,11 @@
 // Official Polk Property Appraiser web map. Use its public ArcGIS proxy and map layers.
 function parcelId(row) {
-  const id = row.parcel_id ?? row.parcel?.parcel_identifier ?? row.request_identifier
-  if (typeof id !== 'string' || !/^\d{18}$/.test(id)) throw Error('Expected an 18-digit Polk parcel string')
-  if (row.county && !/^Polk( County)?$/i.test(row.county)) throw Error('Wrong county')
+  const id = row.parcel_id ?? row.request_identifier
+  if (Object.keys(row).length !== 1 || typeof id !== 'string' || !/^\d{18}$/.test(id) || /^0+$/.test(id))
+    throw Error('Expected only a direct 18-digit Polk parcel selector')
   return id
 }
+
 
 async function query(tools, layer, field, id, columns) {
   const url = 'https://map.polkflpa.gov/proxy.ashx?https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/' +

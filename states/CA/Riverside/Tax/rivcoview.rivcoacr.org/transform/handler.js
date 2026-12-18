@@ -1,35 +1,40 @@
-async function situs(readCapture, id) {
-  const { features } = JSON.parse(await readCapture('situs'))
-  if (features?.length !== 1 || features[0].attributes.apn !== id)
-    throw Error('Mismatched situs parcel')
-  const a = features[0].attributes
-  const clean = (value) =>
-    String(value ?? '')
-      .trim()
-      .toUpperCase() || null
-  const direction = (value) =>
-    /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(clean(value)) ? clean(value) : null
-  const zip = clean(a.zip_code)?.match(/^(\d{5})(?:-?(\d{4}))?$/)
-  const suffix = clean(a.street_type)
-  const types =
-    'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row'.split(
-      ' ',
-    )
-  const city = clean(a.city)
+function clean(value) {
+  return String(value ?? '').trim() || null
+}
+
+function parseAddress(line, city, postal, unit) {
+  const town = clean(city)?.toUpperCase()
+  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
+  const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
+  let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
+  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
+  const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
+  if (secondary && separate && secondary[1] !== separate) throw Error('Conflicting unit identifiers')
+  const identifier = separate ?? secondary?.[1] ?? null
+  if (secondary) street = street.slice(0, secondary.index)
+  if ((town && (!/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town))) || (clean(postal) && !zip) ||
+      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
+      /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
+      (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
+    throw Error('Invalid or incomplete Riverside situs')
+  const tokens = street.split(' ')
+  const number = tokens.shift()
+  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const post = tokens.length > 1 && direction.test(tokens.at(-1)) ? tokens.pop() : null
+  const expanded = { STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', BOULEVARD: 'Blvd', DRIVE: 'Dr', PLACE: 'Pl',
+    COURT: 'Ct', LANE: 'Ln', CIRCLE: 'Cir', HIGHWAY: 'Hwy', PARKWAY: 'Pkwy', TERRACE: 'Ter', TRAIL: 'Trl' }
+  const suffixes = 'St Ave Rd Blvd Way Dr Pl Ct Ln Cir Hwy Pkwy Ter Loop Trl Sq Aly Expy Plz Mall Walk Path'.split(' ')
+  const suffix = expanded[tokens.at(-1)] ?? suffixes.find(s => s.toUpperCase() === tokens.at(-1))
+  if (suffix) tokens.pop()
+  const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
+  const name = tokens.join(' ')
+  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+    throw Error('Missing or ambiguous street name')
   return {
-    street_number: clean(a.street_number),
-    street_pre_directional_text: direction(a.street_predirection),
-    street_name: clean(a.street_name),
-    street_suffix_type: types.find((type) => type.toUpperCase() === suffix) ?? null,
-    street_post_directional_text: direction(a.street_suffix),
-    unit_identifier: clean(a.unit_number),
-    route_number: null,
-    city_name: city && /^[A-Z '-]+$/.test(city) ? city : null,
-    county_name: 'Riverside',
-    state_code: 'CA',
-    country_code: 'US',
-    postal_code: zip?.[1] ?? null,
-    plus_four_postal_code: zip?.[2] ?? null,
+    street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
+    street_name: name, street_suffix_type: suffix ?? null, route_number: null, unit_identifier: identifier,
+    city_name: town ?? null, county_name: 'Riverside', state_code: 'CA', country_code: 'US',
+    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
   }
 }
 
@@ -37,24 +42,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const rows = JSON.parse(await readCapture('assessment'))
   const request = input.captures.captures.find((entry) => entry.name === 'assessment')?.request
   const id = rows[0]?.Account
-  if (rows.length !== 1 || !/^\d{9}$/.test(id) || !request?.body?.endsWith('&value=' + id))
+  if (
+    rows.length !== 1 ||
+    !/^\d{9}$/.test(id) ||
+    request?.method !== 'POST' ||
+    request.url !== 'https://rivcoview.rivcoacr.org/data/ajaxcalls/db/getData.php' ||
+    request.body !== 'qtype=assessment_info&field=mv_Location%3APIN&value=' + id
+  )
     throw Error('Assessment and requested Riverside APN do not match')
 
   const row = rows[0]
   const link = (type, from, to) => writeRelationship({ type, name: from + '_has_' + to, from, to })
   await writeJson('source_http_request', request)
-  const site = input.captures.captures.find((entry) => entry.name === 'situs')
-  await writeJson('source_http_request_situs', site.request)
   if (input.capture_documents) {
     await link(
       'source_http_request_has_source_document',
       'source_http_request',
       input.capture_documents['assessment'],
-    )
-    await link(
-      'source_http_request_has_source_document',
-      'source_http_request_situs',
-      input.capture_documents.situs,
     )
   }
 
@@ -65,7 +69,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       legal,
     )
   const buildings = Array.isArray(row.imprv) ? row.imprv : []
-  const building = buildings.length === 1 ? buildings[0] : null
+  // A separately assessed residential garage is not a second dwelling.
+  const candidates = buildings.filter(
+    (b) =>
+      !Array.isArray(b.details) ||
+      !b.details.some(
+        (item) => item.label === 'Building Type' && item.value === 'Residential Garage',
+      ),
+  )
+  const building = candidates.length === 1 ? candidates[0] : null
   const detail = (label) => {
     if (!Array.isArray(building?.details)) return null
     const matches = building.details.filter((item) => item.label === label)
@@ -94,11 +106,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', property)
   await link('property_has_source_http_request', 'property', 'source_http_request')
 
-  await writeJson('normalized_address', await situs(readCapture, id))
+  await writeJson('normalized_address', parseAddress(row.address))
   await link(
     'normalized_address_has_source_http_request',
     'normalized_address',
-    'source_http_request_situs',
+    'source_http_request',
   )
   await link('property_has_address', 'property', 'normalized_address')
   const lat = Number(row.lat)
