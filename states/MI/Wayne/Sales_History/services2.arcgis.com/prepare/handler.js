@@ -1,0 +1,35 @@
+const endpoint =
+  'https://services2.arcgis.com/qvkbeam7Wirps6zC/arcgis/rest/services/assessor_property_sales_view/FeatureServer/0/query';
+const key = 'parcel_id';
+export async function fetch({ input, params, tools }) {
+  const id = input?.parcel_id;
+  if (
+    Object.keys(params || {}).length ||
+    Object.keys(input || {}).join() !== 'parcel_id' ||
+    typeof id !== 'string' ||
+    !/^(?=.*[1-9])[0-9][A-Za-z0-9.-]{4,34}$/.test(id)
+  )
+    throw Error('Expected only a parcel_id string');
+  const response = await tools.http.request({
+    url: endpoint,
+    method: 'GET',
+    multiValueQueryString: {
+      where: [key + "='" + id + "'"],
+      outFields: ['*'],
+      outSR: ['4326'],
+      returnGeometry: ['true'],
+      f: ['json'],
+    },
+  });
+  if (response.status !== 200) throw Error('Parcel service HTTP ' + response.status);
+  const d = response.json();
+  if (
+    d.error ||
+    d.exceededTransferLimit ||
+    !Array.isArray(d.features) ||
+    !d.features.length ||
+    d.features.some((f) => f.attributes?.[key] !== id)
+  )
+    throw Error('Missing, truncated or conflicting parcel response');
+  await tools.capture.save('record', response);
+}
