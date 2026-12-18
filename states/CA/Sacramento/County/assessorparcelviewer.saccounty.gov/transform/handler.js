@@ -3,24 +3,67 @@ function clean(value) {
 }
 
 function address(line, city, postal, unit) {
-  const tokens = String(line ?? '').trim().toUpperCase().split(/\s+/)
-  const number = /^\d+[A-Z]?$/.test(tokens[0]) ? tokens.shift() : null
+  const town = clean(city)?.toUpperCase()
+  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(postal))
+  const invalid = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNNAMED|NONE|NULL|TBD|TBA|N\/A|NO ADDRESS|NO SITUS|NO STREET|NOT ASSIGNED|NOT PROVIDED|NOT APPLICABLE|UNSPECIFIED|N A|NOT AVAILABLE|VACANT|PLACEHOLDER|DUMMY|INVALID)\b/
+  let street = String(line ?? '').toUpperCase().trim().replace(/\./g, '').replace(/\s+/g, ' ')
+  const secondary = /,?\s+(?:NO\s*#|#|(?:APT|UNIT|STE|SUITE|SPACE)\s+#?)\s*([A-Z0-9-]+)$/.exec(street)
+  const separate = clean(unit)?.toUpperCase().replace(/^(?:APT |UNIT |STE |SUITE |SPACE |#)\s*/, '')
+  if (secondary && separate && secondary[1] !== separate) throw Error('Conflicting unit identifiers')
+  const identifier = separate ?? secondary?.[1] ?? null
+  if (secondary) street = street.slice(0, secondary.index)
+  if (!town || !/^[A-Z][A-Z '-]*$/.test(town) || invalid.test(town) || !zip || !/^9[56]/.test(zip[1]) ||
+      !/^[1-9]\d*[A-Z]? [A-Z0-9 '-]+$/.test(street) || invalid.test(street) ||
+      /\b(?:APT|UNIT|SUITE|STE|SPACE)\b/.test(street) ||
+      (identifier != null && (/^0+$/.test(identifier) || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(identifier) || invalid.test(identifier))))
+    throw Error('Invalid or incomplete Sacramento situs')
+  const tokens = street.split(' ')
+  const number = tokens.shift()
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
   const post = tokens.length > 1 && direction.test(tokens.at(-1)) ? tokens.pop() : null
+  const expanded = { STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', BOULEVARD: 'Blvd', DRIVE: 'Dr', PLACE: 'Pl',
+    COURT: 'Ct', LANE: 'Ln', CIRCLE: 'Cir', HIGHWAY: 'Hwy', PARKWAY: 'Pkwy', TERRACE: 'Ter', TRAIL: 'Trl' }
   const suffixes = 'St Ave Rd Blvd Way Dr Pl Ct Ln Cir Hwy Pkwy Ter Loop Trl Sq Aly Expy Plz Mall Walk Path'.split(' ')
-  const suffix = tokens.length > 1 ? suffixes.find(s => s.toUpperCase() === tokens.at(-1)) : null
+  const suffix = expanded[tokens.at(-1)] ?? suffixes.find(s => s.toUpperCase() === tokens.at(-1))
   if (suffix) tokens.pop()
   const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null
-  const zip = clean(postal)?.match(/^(\d{5})(?:-?(\d{4}))?$/)
-  const town = clean(city)?.toUpperCase()
+  const name = tokens.join(' ')
+  if (!/[A-Z]/.test(name) || tokens.some(s => direction.test(s)) || /\b(?:ST|AVE|RD|BLVD|WAY|DR|CT|LN) \d/.test(name))
+    throw Error('Missing or ambiguous street name')
   return {
     street_number: number, street_pre_directional_text: pre, street_post_directional_text: post,
-    street_name: tokens.some(s => direction.test(s)) ? null : clean(tokens.join(' ')),
-    street_suffix_type: suffix ?? null, route_number: null, unit_identifier: clean(unit),
-    city_name: town && /^[A-Z '-]+$/.test(town) ? town : null,
-    county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
-    postal_code: zip?.[1] ?? null, plus_four_postal_code: zip?.[2] ?? null,
+    street_name: name, street_suffix_type: suffix ?? null, route_number: null, unit_identifier: identifier,
+    city_name: town, county_name: 'Sacramento', state_code: 'CA', country_code: 'US',
+    postal_code: zip[1], plus_four_postal_code: zip[2] ?? null,
   }
+}
+
+function situs(parcel, request) {
+  if (typeof parcel?.APN !== 'string' || !/^\d{14}$/.test(parcel.APN) || /^0+$/.test(parcel.APN) ||
+      request?.url !== 'https://assessorparcelviewer.saccounty.gov/GISWebService/api/gisapps/parcels/public/' + parcel.APN ||
+      request.method !== 'GET' || (parcel.APN_DASH && parcel.APN_DASH.replace(/-/g, '') !== parcel.APN))
+    throw Error('Assessor parcel mismatch')
+  const site = address(parcel.SitusAddress1, parcel.City, parcel.SitusZip, parcel.Unit)
+  if (clean(parcel.FullAddress)) {
+    const full = address(parcel.FullAddress, parcel.City, parcel.SitusZip, parcel.Unit)
+    if (Object.keys(site).some(key => full[key] !== site[key])) throw Error('Conflicting assessor street or unit')
+  }
+  const locality = clean(parcel.SitusAddress2)?.toUpperCase()
+  const cityZip = /^([A-Z '-]+),?\s+CA\s+(\d{5})(?:-?(\d{4}))?$/.exec(locality)
+  if (locality && (!cityZip || cityZip[1].trim() !== site.city_name || cityZip[2] !== site.postal_code ||
+      (cityZip[3] && site.plus_four_postal_code && cityZip[3] !== site.plus_four_postal_code)))
+    throw Error('Conflicting assessor city or ZIP')
+  return site
+}
+
+function transferDate(parcel) {
+  const description = String(parcel.DocumentTypeDescription ?? '').toUpperCase().trim()
+  const types = description.split(/\s*\/\s*/)
+  if (!types.every(type => /^(?:GRANT|CORP\.?|CORPORATION|JNT TEN|JOINT TENANCY|QUIT ?CLAIM|TRUSTEE'?S?|GIFT|TAX) DEED$/.test(type))) return null
+  const date = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.exec(parcel.DocumentDate)?.[1]
+  if (!date || !Number.isFinite(Date.parse(parcel.DocumentDate)) || new Date(date).toISOString().slice(0, 10) !== date ||
+      (/^\d{8}$/.test(parcel.DocumentBook) && parcel.DocumentBook !== date.replace(/-/g, ''))) return null
+  return date
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
@@ -34,27 +77,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   const parcel = JSON.parse(await readCapture('parcel'))
   const id = parcel?.APN
-  const base = 'https://assessorparcelviewer.saccounty.gov/GISWebService/api/gisapps/parcels/'
-  if (!/^\d{14}$/.test(id) || requestFor('parcel')?.url !== base + 'public/' + id) {
-    throw Error('Assessor parcel mismatch')
-  }
+  const site = situs(parcel, requestFor('parcel'))
+  if (parcel.GISType !== 'Parcels') throw Error('Expected an assessor parcel record')
   await writeJson('property', {
     parcel_identifier: id, property_type: 'LandParcel',
     property_legal_description_text: clean(parcel.LongLegalDescription),
     subdivision: clean(parcel.SubdivisionName),
   })
-  await writeJson('normalized_address', address(parcel.SitusAddress1, parcel.City, parcel.SitusZip, parcel.Unit))
+  await writeJson('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
 
-  // Use the midpoint of the parcel bounds as an approximate location.
-  const rings = parcel.Geometry?.polygons?.flatMap(p => p.rings) ?? []
-  const points = rings.flatMap(r => r.coordinates).filter(p => Number.isFinite(p.X) && Number.isFinite(p.Y))
   const location = { block: clean(parcel.Block), lot: clean(parcel.Lot), township: null, range: null, section: null }
-  if (points.length && points.every(p => Math.abs(p.X) <= 180 && Math.abs(p.Y) <= 90)) {
-    const midpoint = values => (Math.min(...values) + Math.max(...values)) / 2
-    location.latitude = midpoint(points.map(p => p.Y))
-    location.longitude = midpoint(points.map(p => p.X))
+  const center = parcel.Geometry?.centroid
+  if (Number.isFinite(center?.X) && Number.isFinite(center.Y) && Math.abs(center.X) <= 180 && Math.abs(center.Y) <= 90) {
+    location.latitude = center.Y
+    location.longitude = center.X
   }
+  if (!location.block && !location.lot && location.latitude == null) throw Error('Missing assessor location')
   await writeJson('location', location)
   await link('property_has_location', 'property', 'location')
   const propertyEntities = ['property', 'normalized_address', 'location']
@@ -74,7 +113,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     propertyEntities.push('lot')
   }
   // A single polygon cannot represent holes or disjoint parcel components.
-  if (rings.length === 1 && points.length >= 3 && location.latitude != null) {
+  const rings = parcel.Geometry?.polygons?.flatMap(p => p.rings) ?? []
+  const points = rings[0]?.coordinates ?? []
+  if (rings.length === 1 && points.length >= 3 && points.every(p =>
+      Number.isFinite(p.X) && Number.isFinite(p.Y) && Math.abs(p.X) <= 180 && Math.abs(p.Y) <= 90)) {
     await writeJson('geometry', { polygon: points.map(p => ({ latitude: p.Y, longitude: p.X })) })
     await link('parcel_has_geometry', 'parcel', 'geometry')
     propertyEntities.push('geometry')
@@ -82,10 +124,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // The assessor describes the most recent transfer, separately from the
   // recorder's trust deed. A slash-delimited family is not an exact subtype.
   const description = clean(parcel.DocumentTypeDescription)?.toUpperCase()
-  const date = clean(parcel.DocumentDate)?.slice(0, 10)
-  if (/^(?:GRANT DEED|QUIT ?CLAIM DEED|TRUSTEE'?S? DEED|GIFT DEED|TAX DEED)\b/.test(description) &&
-      /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) &&
-      new Date(date).toISOString().slice(0, 10) === date) {
+  const date = transferDate(parcel)
+  if (date) {
     await writeJson('sales_history', { ownership_transfer_date: date })
     await link('property_has_sales_history', 'property', 'sales_history')
     propertyEntities.push('sales_history')
@@ -109,7 +149,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   // This parcel snapshot identifies a roll and district, but has no bill.
   const jurisdiction = clean(parcel.TaxJurisdiction)
-  if (jurisdiction && /^\d{4}$/.test(parcel.LastRollYear) && parcel.TaxRollStatus === 'ACTIVE') {
+  if (jurisdiction && /^(?:19|20)\d{2}$/.test(parcel.LastRollYear) && parcel.TaxRollStatus === 'ACTIVE') {
     await writeJson('tax', {
       tax_year: Number(parcel.LastRollYear), property_building_amount: null,
       monthly_tax_amount: null, period_start_date: null, period_end_date: null,

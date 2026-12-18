@@ -1,28 +1,173 @@
+var SUFFIX_CODES = new Set(
+  'Aly Anx Arc Ave Bch Bg Bgs Blf Blfs Blvd Bnd Br Brg Brk Brks Btm Byp Byu Cir Cirs Clb Clf Clfs Cmn Cmns Cor Cors Cp Cpe Cres Crk Crse Crst Cswy Ct Ctr Ctrs Cts Curv Cv Cvs Cyn Dl Dm Dr Drs Dv Est Ests Expy Ext Exts Fall Fld Flds Fls Flt Flts Frd Frds Frg Frgs Frk Frks Frst Fry Ft Fwy Gdn Gdns Gln Glns Grn Grns Grv Grvs Gtwy Hbr Hbrs Hl Hls Holw Hts Hvn Hwy Inlt Is Isle Iss Jct Jcts Knl Knls Ky Kys Land Lck Lcks Ldg Lf Lgt Lgts Lk Lks Ln Lndg Loop Mall Mdw Mdws Mews Ml Mls Mnr Mnrs Msn Mt Mtn Mtns Mtwy Nck Opas Orch Oval Park Pass Path Pike Pkwy Pl Pln Plns Plz Pne Pnes Pr Prt Prts Psge Pt Pts Radl Ramp Rd Rdg Rdgs Rds Riv Rnch Row Rpd Rpds Rst Rte Rue Run Shl Shls Shr Shrs Skwy Smt Spg Spgs Spur Sq Sqs St Sta Stra Strm Sts Ter Tpke Trak Trce Trfy Trl Trlr Trwy Tunl Un Uns Upas Via Vis Vl Vlg Vlgs Vly Vlys Vw Vws Walk Wall Way Ways Wl Wls Xing Xrd Xrds'.split(
+    ' ',
+  ),
+);
+var SUFFIX_WORDS = {
+  ALLEY: 'Aly',
+  AV: 'Ave',
+  AVE: 'Ave',
+  AVENUE: 'Ave',
+  BEND: 'Bnd',
+  BLUFF: 'Blf',
+  BOULEVARD: 'Blvd',
+  BRANCH: 'Br',
+  BRIDGE: 'Brg',
+  BROOK: 'Brk',
+  BYPASS: 'Byp',
+  CANYON: 'Cyn',
+  CAUSEWAY: 'Cswy',
+  CENTER: 'Ctr',
+  CIRCLE: 'Cir',
+  CLIFF: 'Clf',
+  CLUB: 'Clb',
+  COMMON: 'Cmn',
+  CORNER: 'Cor',
+  COURSE: 'Crse',
+  COURT: 'Ct',
+  COURTS: 'Cts',
+  COVE: 'Cv',
+  CREEK: 'Crk',
+  CRESCENT: 'Cres',
+  CREST: 'Crst',
+  CROSSING: 'Xing',
+  CROSSROAD: 'Xrd',
+  CURVE: 'Curv',
+  DALE: 'Dl',
+  DRIVE: 'Dr',
+  ESTATE: 'Est',
+  ESTATES: 'Ests',
+  EXPRESSWAY: 'Expy',
+  EXTENSION: 'Ext',
+  FALLS: 'Fls',
+  FERRY: 'Fry',
+  FIELD: 'Fld',
+  FIELDS: 'Flds',
+  FLAT: 'Flt',
+  FLATS: 'Flts',
+  FOREST: 'Frst',
+  FORGE: 'Frg',
+  FORK: 'Frk',
+  FORT: 'Ft',
+  FREEWAY: 'Fwy',
+  GARDEN: 'Gdn',
+  GARDENS: 'Gdns',
+  GATEWAY: 'Gtwy',
+  GLEN: 'Gln',
+  GREEN: 'Grn',
+  GROVE: 'Grv',
+  HARBOR: 'Hbr',
+  HAVEN: 'Hvn',
+  HEIGHTS: 'Hts',
+  HIGHWAY: 'Hwy',
+  HILL: 'Hl',
+  HILLS: 'Hls',
+  HOLLOW: 'Holw',
+  INLET: 'Inlt',
+  ISLAND: 'Is',
+  JUNCTION: 'Jct',
+  KEY: 'Ky',
+  KNOLL: 'Knl',
+  LAKE: 'Lk',
+  LAKES: 'Lks',
+  LANDING: 'Lndg',
+  LANE: 'Ln',
+  LODGE: 'Ldg',
+  MANOR: 'Mnr',
+  MEADOW: 'Mdw',
+  MEADOWS: 'Mdws',
+  MILL: 'Ml',
+  MOUNT: 'Mt',
+  MOUNTAIN: 'Mtn',
+  ORCHARD: 'Orch',
+  PARKWAY: 'Pkwy',
+  PASSAGE: 'Psge',
+  PINES: 'Pnes',
+  PLACE: 'Pl',
+  PLAIN: 'Pln',
+  PLAINS: 'Plns',
+  PLAZA: 'Plz',
+  POINT: 'Pt',
+  POINTE: 'Pt',
+  PORT: 'Prt',
+  PRAIRIE: 'Pr',
+  RANCH: 'Rnch',
+  RAPIDS: 'Rpds',
+  REST: 'Rst',
+  RIDGE: 'Rdg',
+  RIVER: 'Riv',
+  ROAD: 'Rd',
+  ROUTE: 'Rte',
+  SHOAL: 'Shl',
+  SHORE: 'Shr',
+  SHORES: 'Shrs',
+  SKYWAY: 'Skwy',
+  SPRING: 'Spg',
+  SPRINGS: 'Spgs',
+  SQUARE: 'Sq',
+  STATION: 'Sta',
+  STREAM: 'Strm',
+  STREET: 'St',
+  SUMMIT: 'Smt',
+  TERRACE: 'Ter',
+  TRACE: 'Trce',
+  TRAIL: 'Trl',
+  TRAILER: 'Trlr',
+  TUNNEL: 'Tunl',
+  TURNPIKE: 'Tpke',
+  VALLEY: 'Vly',
+  VIEW: 'Vw',
+  VILLAGE: 'Vlg',
+  VILLE: 'Vl',
+  VISTA: 'Vis',
+  WY: 'Way',
+  BLV: 'Blvd',
+};
+var suffixOf = (word) => {
+  const w = word.replace(/\.$/, '').toUpperCase();
+  const code = w.charAt(0) + w.slice(1).toLowerCase();
+  return SUFFIX_WORDS[w] ?? (SUFFIX_CODES.has(code) ? code : null);
+};
+// Parse only situs/collateral fields. Keep directionals, units and ZIP+4 distinct.
 function address(row) {
-  const fields = row.Full_Address?.trim().toUpperCase().split(/\s*,\s*/)
-  if (!fields || fields.length < 3) throw Error('Missing permit address')
-  const zip = fields.pop().match(/^FL\s+(\d{5})(?:-(\d{4}))?$/)
-  // Use the appraiser's spelling so the permit and parcel share an address.
-  const city = fields.pop().replace(/\./g, '').replace(/^ST CLOUD$/, 'SAINT CLOUD')
-  const parts = fields.shift().split(/\s+/)
-  const number = /^\d+[A-Z]?$/.test(parts[0]) ? parts.shift() : null
-  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
-  const prefix = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
-  const suffixes = {
-    ST: 'St', AVE: 'Ave', BLVD: 'Blvd', CT: 'Ct', CIR: 'Cir', RD: 'Rd', DR: 'Dr',
-    LN: 'Ln', WAY: 'Way', PKWY: 'Pkwy', PL: 'Pl', HWY: 'Hwy', TRL: 'Trl',
-    TER: 'Ter', LOOP: 'Loop', PT: 'Pt', RUN: 'Run', SQ: 'Sq', CV: 'Cv',
+  const street = row.SitusStreet?.trim().toUpperCase().replace(/\./g, '').replace(/\s+/g, ' ') || ''
+  const city = row.situsCity?.trim().toUpperCase().replace(/\./g, '').replace(/\s+/g, ' ').replace(/^ST CLOUD$/, 'SAINT CLOUD')
+  const zip = /^(3\d{4})(?:-?(\d{4}))?$/.exec(String(row.situsZip || '').trim())
+  const parts = street.replace(/\s*#\s*/g, ' # ').trim().split(/\s+/)
+  const number = parts.shift()
+  if (!/^[1-9]\d*[A-Z]?$/.test(number) || !zip || !city || !/^[A-Z][A-Z '-]+$/.test(city) ||
+      /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|TBD|NONE|NULL|UNADDRESSED)\b/.test(street + ' ' + city)) {
+    throw Error('Missing or invalid property address')
   }
-  const unit = fields.join(' ').replace(/^(?:#|UNIT |APT |STE )/, '') || null
-  const post = parts.length > 1 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
-  const suffix = parts.length > 1 ? suffixes[parts[parts.length - 1]] : null
+  const dirs = { NORTH:'N', SOUTH:'S', EAST:'E', WEST:'W', NORTHEAST:'NE', NORTHWEST:'NW', SOUTHEAST:'SE', SOUTHWEST:'SW' }
+  const dir = s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s) ? s : dirs[s]
+  let unit = null
+  const marker = parts.findIndex(s => /^(?:APT|APARTMENT|UNIT|STE|SUITE|#|LOT|BLDG|NO)$/.test(s))
+  if (marker >= 0) {
+    const tail = parts.splice(marker)
+    tail.shift()
+    if (tail[0] === '#') tail.shift()
+    if (tail.length !== 1 || !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(tail[0])) throw Error('Ambiguous unit')
+    unit = tail[0]
+  } else if (parts.length > 2 && suffixOf(parts.at(-2)) && !dir(parts.at(-1)) &&
+             /^(?:[A-Z]|[A-Z]?\d+[A-Z]?(?:-\w+)?)$/.test(parts.at(-1))) {
+    unit = parts.pop()
+  }
+  const post = parts.length > 2 && dir(parts.at(-1)) ? dir(parts.pop()) : null
+  const suffix = parts.length > 1 ? suffixOf(parts.at(-1)) : null
   if (suffix) parts.pop()
+  const pre = parts.length > 1 && dir(parts[0]) ? dir(parts.shift()) : null
+  const name = parts.join(' ')
+  if (!/[A-Z]/.test(name) || !/^[A-Z0-9 '-]+$/.test(name) || parts.some(s => /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(s)) ||
+      /^(?:NA|N A|NO ADDRESS|NOT ASSIGNED|VACANT|UNNAMED)$/.test(name) ||
+      (!suffix && parts.length > 1 && suffixOf(parts.at(-2)) && !/^(?:HWY|HIGHWAY|ROUTE|RTE|ROAD|RD)$/.test(parts.at(-2)))) {
+    throw Error('Missing or ambiguous property street')
+  }
   return {
-    street_number: number, street_name: parts.some(s => direction.test(s)) ? null : parts.join(' ') || null,
-    street_pre_directional_text: prefix, street_post_directional_text: post,
-    street_suffix_type: suffix || null, unit_identifier: unit, route_number: null,
-    city_name: city && /^[A-Z '-]+$/.test(city) ? city : null,
-    postal_code: zip?.[1] || null, plus_four_postal_code: zip?.[2] || null,
+    street_number: number, street_name: name,
+    street_pre_directional_text: pre, street_post_directional_text: post,
+    street_suffix_type: suffix, unit_identifier: unit, route_number: null,
+    city_name: city, postal_code: zip[1], plus_four_postal_code: zip[2] || null,
     county_name: 'Osceola', state_code: 'FL', country_code: 'US',
   }
 }
@@ -36,27 +181,14 @@ function permitType(row) {
     'Screen Room': 'ScreenEnclosure', Shutters: 'ShutterAwning', Awning: 'ShutterAwning',
     'Mobile Home': 'MobileHomeRV', RV: 'MobileHomeRV',
   }
-  if (types[row.SubType]) return types[row.SubType]
+  if (Object.hasOwn(types, row.SubType)) return types[row.SubType]
   if (/^Solar\b/.test(row.SubType)) return 'Solar'
   if (/^(Above Ground )?(Pool|Spa|Pool and Spa)$/.test(row.SubType)) return 'PoolSpaInstallation'
-  if (row.Permit_For === 'Residential') return 'ResidentialConstruction'
-  if (row.Permit_For === 'Commercial') return 'CommercialConstruction'
-  return 'GeneralBuilding'
-}
-
-function proposedSpace(space_type, index) {
-  // Describes the proposed finished residential space, not a completion finding.
-  return {
-    space_type, space_type_index: String(index), is_finished: true, is_exterior: false,
-    flooring_material_type: null, size_square_feet: null, has_windows: null,
-    window_design_type: null, window_material_type: null, window_treatment_type: null,
-    furnished: null, paint_condition: null, flooring_wear: null, clutter_level: null,
-    visible_damage: null, countertop_material: null, cabinet_style: null,
-    fixture_finish_quality: null, design_style: null, natural_light_quality: null,
-    decor_elements: null, pool_type: null, pool_equipment: null, spa_type: null,
-    safety_features: null, view_type: null, lighting_features: null, condition_issues: null,
-    pool_condition: null, pool_surface_type: null, pool_water_quality: null,
+  if (/^(?:New|Single Family|Townhouse|Multi Family|Building|Alteration)$/.test(row.SubType)) {
+    if (row.Permit_For === 'Residential') return 'ResidentialConstruction'
+    if (row.Permit_For === 'Commercial') return 'CommercialConstruction'
   }
+  return null
 }
 
 function structure(stories) {
@@ -83,23 +215,40 @@ function structure(stories) {
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const result = JSON.parse(await readCapture('permit'))
-  if (result.features?.length !== 1) throw Error('Expected one permit')
+  if (result.error || result.exceededTransferLimit || !Array.isArray(result.features) ||
+      result.features.length !== 1) throw Error('Expected one permit')
   const row = result.features[0].attributes
-  const request = input.captures.captures.find(c => c.name === 'permit').request
-  const where = "Parcel = '" + row.Parcel + "' AND Record_ID = '" + row.Record_ID + "'"
-  if (where !== request.multiValueQueryString.where[0]) throw Error('Permit does not match request')
+  const captures = input.captures.captures.filter(c => c.name === 'permit')
+  const request = captures[0]?.request
+  const layer = row.Record_ID?.[0] === 'A' ? 'A_Permits/FeatureServer/7' : 'P_Permits/FeatureServer/6'
+  const url = 'https://services6.arcgis.com/9zKHLCgIwu2HFA5O/arcgis/rest/services/New_Construction_' + layer + '/query'
+  const where = "Record_ID = '" + row.Record_ID + "'"
+  if (captures.length !== 1 || request?.method !== 'GET' || request.url !== url ||
+      JSON.stringify(request.multiValueQueryString.where) !== JSON.stringify([where]) ||
+      !/^[AP]\d+-\d+$/.test(row.Record_ID) || (input.captures.request_identifier &&
+      input.captures.request_identifier !== row.Record_ID) ||
+      !/^\d{6}[A-Z0-9]{12}$/.test(row.Parcel) || /^0+$/.test(row.Parcel) ||
+      !Number.isSafeInteger(row.File_Date) || row.File_Date <= 0) throw Error('Invalid permit evidence')
+  const filed = new Date(row.File_Date).toISOString().slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(filed)) throw Error('Invalid permit filing date')
+  const fields = row.Full_Address?.trim().toUpperCase().split(/\s*,\s*/)
+  const zip = /^FL\s+(\d{5}(?:-\d{4})?)$/.exec(fields?.pop())
+  const city = fields?.pop()
+  if (!zip || !city || !fields[0] || fields.length > 2 || (fields.length === 2 &&
+      !/^(?:#|UNIT\b|APT\b|STE\b|SUITE\b|BLDG\b|LOT\b)/.test(fields[1]))) throw Error('Invalid permit site')
+  const site = address({ SitusStreet: fields.join(' '), situsCity: city, situsZip: zip[1] })
+  // Match_addr is geocoder output. Full_Address is the filed street and unit.
   await writeJson('source_http_request', request)
   await writeJson('parcel', { parcel_identifier: row.Parcel })
-  await writeJson('normalized_address', address(row))
+  await writeJson('normalized_address', site)
   const dwelling = row.Permit_For === 'Residential' && ['Single Family', 'Townhouse'].includes(row.SubType)
-    && /\/New_Construction_[AP]_Permits\//.test(request.url)
   await writeJson('property_improvement', {
     permit_number: row.Record_ID,
-    application_received_date: new Date(row.File_Date).toISOString().slice(0, 10),
+    application_received_date: filed,
     improvement_type: permitType(row),
     improvement_status: row.Record_Status === 'Issued' ? 'Permitted' : null,
-    improvement_action: dwelling ? 'New' : ['New', 'Addition', 'Alteration'].includes(row.SubType) ? row.SubType : null,
-    is_disaster_recovery: row.Hurricane_Related === 'Yes' ? true : row.Hurricane_Related === 'No' && !row.Disaster_Name ? false : null,
+    improvement_action: ['New', 'Addition', 'Alteration'].includes(row.SubType) ? row.SubType : null,
+    is_disaster_recovery: row.Hurricane_Related === 'Yes' ? true : null,
     completion_date: null, contractor_type: null,
   })
   await writeRelationship({
@@ -126,22 +275,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
   }
   if (dwelling) {
-    async function add(type, name, data, primary = true) {
-      await writeJson(name, data)
-      if (primary) {
-        await writeRelationship({
-          type: 'property_improvement_has_' + type, name: 'rel_' + name, from: 'property_improvement', to: name,
-        })
-      }
-      await writeRelationship({
-        type: type + '_has_source_http_request', name: 'rel_source_' + name, from: name, to: 'source_http_request',
-      })
-    }
     const townhouse = row.SubType === 'Townhouse'
     await writeJson('property', {
       parcel_identifier: row.Parcel, property_legal_description_text: null,
       property_type: townhouse ? 'Townhouse' : 'SingleFamily', property_usage_type: 'Residential',
-      ...(townhouse ? { structure_form: 'TownhouseRowhouse' } : {}),
       // Townhouse counts can cover the entire block, not the individual parcel.
       ...(!townhouse && row.NumberofUnits === 1 ? { number_of_units: 1 } : {}),
     })
@@ -152,29 +289,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       type: 'property_has_source_http_request', name: 'rel_source_property', from: 'property', to: 'source_http_request',
     })
     const stories = Number(row.Stories)
-    if (Number.isFinite(stories) && stories > 0) await add('structure', 'structure', structure(stories))
-    const area = Number(row.TotalSquareFootage)
-    const building = proposedSpace('Building', 1)
-    const number = /\b(?:BLDG|BUILDING)\s*#\s*(\d+)\b/i.exec(row.Description || '')
-    if (number) building.building_number = Number(number[1])
-    if (Number.isSafeInteger(area) && area > 0) building.total_area_sq_ft = area
-    if (building.total_area_sq_ft || building.building_number) await add('layout', 'layout', building)
-    // Only one direct layout link is legal. The targeted permit source identifies each room.
-    const baths = Number(row.Bathrooms)
-    const validBaths = Number.isInteger(baths * 2) && baths > 0
-    const rooms = [
-      ['Bedroom', Number(row.Bedrooms)],
-      ['Full Bathroom', validBaths ? Math.floor(baths) : 0],
-      ['Half Bathroom / Powder Room', validBaths && baths % 1 === 0.5 ? 1 : 0],
-    ]
-    for (const [type, count] of rooms) {
-      if (!Number.isInteger(count) || count < 1 || count > 100) continue
-      for (let i = 1; i <= count; i++) {
-        const room = proposedSpace(type, i)
-        if (building.building_number) room.building_number = building.building_number
-        await add('layout', 'layout_' + type.split(' ')[0].toLowerCase() + '_' + i, room, false)
-      }
+    if (Number.isFinite(stories) && stories > 0) {
+      await writeJson('structure', structure(stories))
+      await writeRelationship({
+        type: 'property_improvement_has_structure', name: 'rel_structure', from: 'property_improvement', to: 'structure',
+      })
+      await writeRelationship({
+        type: 'structure_has_source_http_request', name: 'rel_source_structure', from: 'structure', to: 'source_http_request',
+      })
     }
+    // Filing data does not establish the required layout finish/interior flags.
   }
   if (input.capture_documents) {
     await writeRelationship({

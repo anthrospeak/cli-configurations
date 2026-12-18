@@ -25,72 +25,35 @@ function street(s) {
     .replace(/\b[A-Z]+$/, (w) => words[w] || w)
 }
 export async function fetch({ input, tools }) {
-  const ids = [
-    input.parcel_id,
-    input.parcel?.parcel_identifier,
-    input.parcel?.parcel_id,
-    input.request_identifier,
-    input.property_seed?.parcel_id,
-    input.parcel?.request_identifier,
-  ]
-    .filter((x) => x != null)
-    .map(parcelId)
-  if (
-    new Set(ids).size !== 1 ||
-    (input.county && !/^Richland( County)?$/i.test(input.county)) ||
-    (input.state_code && input.state_code !== 'SC')
-  )
-    throw Error('Missing or conflicting parcel')
-  const id = ids[0]
+  if (!input || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'parcel_id'))
+    throw Error('Expected only parcel_id')
+  const id = parcelId(input.parcel_id)
   const gis = await tools.http.get('https://richlandmaps.com/apps/api/GetParcelData.php?taxId=' + id)
   if (gis.status !== 200) throw Error('Richland GIS HTTP ' + gis.status)
   const $ = tools.cheerio.load(gis.text(), { xmlMode: true })
-  const field = (k) =>
-    $('Parcel > ' + k)
-      .text()
-      .trim()
+  if ($('Parcel').length !== 1) throw Error('Expected one GIS parcel')
+  const field = (k) => {
+    const el = $('Parcel > ' + k)
+    if (el.length > 1) throw Error('Ambiguous GIS field ' + k)
+    return el.text().trim()
+  }
   const site = street(field('Address'))
   if (field('TMS') !== id || field('OptedOut') !== '0' || !site || !field('Address_Nu'))
     throw Error('Missing, restricted or mismatched parcel')
   const slug = clean(field('Zillow_Addr')).match(/^(\d+[A-Z]?)-(.+?)-([A-Z '\-]+)-SC-(\d{5})$/)
-  if (!slug || street(slug[1] + ' ' + slug[2]) !== site) throw Error('GIS situs mismatch')
-  // Check both the normalized and legacy full-address seed formats.
-  for (const seed of [input.normalized_address, input.address, input.unnormalized_address]) {
-    if (!seed) continue
-    if (
-      seed.unit_identifier ||
-      (seed.state_code && clean(seed.state_code) !== 'SC') ||
-      (seed.county_jurisdiction && !/^RICHLAND( COUNTY)?$/.test(clean(seed.county_jurisdiction))) ||
-      (seed.city_name && clean(seed.city_name) !== slug[3]) ||
-      (seed.postal_code && String(seed.postal_code) !== slug[4])
-    )
-      throw Error('Conflicting seed locality or unit')
-    if (seed.street_number != null && String(seed.street_number) !== slug[1])
-      throw Error('Conflicting seed house number')
-    if (
-      seed.street_name &&
-      street(
-        [
-          slug[1],
-          seed.street_pre_directional_text,
-          seed.street_name,
-          seed.street_suffix_type,
-          seed.street_post_directional_text,
-        ]
-          .filter(Boolean)
-          .join(' '),
-      ) !== site
-    )
-      throw Error('Conflicting seed street')
-    const full = typeof seed === 'string' ? seed : seed.full_address
-    if (full) {
-      let line = clean(full.replace(/,/g, ' '))
-        .replace(/ SOUTH CAROLINA\b/, ' SC')
-        .replace(/ \d{5}-\d{4}$/, (m) => m.slice(0, 6))
-      for (const part of [slug[4], 'SC', slug[3]])
-        if (line.endsWith(' ' + part)) line = line.slice(0, -part.length - 1)
-      if (street(line) !== site) throw Error('Conflicting full address')
-    }
-  }
+  if (
+    !slug ||
+    slug[1] !== field('Address_Nu') ||
+    !Number.parseInt(slug[1], 10) ||
+    !field('Address_Na') ||
+    street(slug[1] + ' ' + slug[2]) !== site ||
+    street([field('Address_Nu'), field('Address_Di'), field('Address_Na')].join(' ')) !== site ||
+    /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(
+      site + ' ' + slug[3],
+    ) ||
+    !/[A-Z]/.test(slug[3]) ||
+    /^(00000|99999)$/.test(slug[4])
+  )
+    throw Error('Missing or inconsistent GIS situs')
   await tools.capture.save('parcel', gis)
 }

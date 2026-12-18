@@ -1,9 +1,12 @@
-// APNs are identifiers. Keep leading zeros and reject incomplete parcel numbers.
-function apnOf(row) {
-  const id = row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier
-  if (typeof id !== 'string' || !/^(?:\d{10}|\d{3}-\d{3}-\d{2}-\d{2})$/.test(id)) {
-    throw Error('Expected a ten-digit San Diego APN')
-  }
+function apnOf(input) {
+  const id = input.parcel_id ?? input.request_identifier
+  if (
+    Object.keys(input).length !== 1 ||
+    typeof id !== 'string' ||
+    !/^(?:\d{10}|\d{3}-\d{3}-\d{2}-\d{2})$/.test(id) ||
+    /^0[-0]+$/.test(id)
+  )
+    throw Error('Expected only a ten-digit San Diego APN')
   return id.replace(/-/g, '')
 }
 

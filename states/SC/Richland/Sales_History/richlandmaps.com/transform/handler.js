@@ -32,6 +32,8 @@ function address(line, city, state, zip) {
   if (
     !/^\d+[A-Z]?$/.test(number) ||
     !parts.length ||
+    !/[A-Z]/.test(parts.join(' ')) ||
+    !/^[A-Z0-9 '\-]+$/.test(parts.join(' ')) ||
     /\b(?:APT|STE|UNIT|SUITE)\b|#/.test(line) ||
     !/^[A-Z '\-]+$/.test(city) ||
     !/^\d{5}(-\d{4})?$/.test(zip)
@@ -55,8 +57,7 @@ function address(line, city, state, zip) {
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const request = (name) => input.captures.captures.find((c) => c.name === name).request
-  const link = (type, from, to) =>
-    writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   async function source(name) {
     const key = 'source_http_request_' + name.replace(/-/g, '_')
     await writeJson(key, request(name))
@@ -68,36 +69,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link(type + '_has_source_http_request', key, src)
   }
   const $ = load(await readCapture('parcel'), { xmlMode: true })
-  const field = (k) =>
-    $('Parcel > ' + k)
-      .text()
-      .trim()
+  if ($('Parcel').length !== 1) throw Error('Expected one GIS parcel')
+  const field = (k) => {
+    const el = $('Parcel > ' + k)
+    if (el.length > 1) throw Error('Ambiguous GIS field ' + k)
+    return el.text().trim()
+  }
   const id = field('TMS'),
     site = street(field('Address'))
   const req = request('parcel')
   if (
     !/^R\d{5}-\d\d-\d\d[A-Z]?$/.test(id) ||
     field('OptedOut') !== '0' ||
+    req.method !== 'GET' ||
     req.url !== 'https://richlandmaps.com/apps/api/GetParcelData.php' ||
     req.multiValueQueryString.taxId.join() !== id
   )
     throw Error('Parcel or request mismatch')
-  for (const value of [
-    input.parcel?.parcel_identifier,
-    input.parcel?.parcel_id,
-    input.captures.request_identifier,
-  ]) {
-    if (
-      value != null &&
-      (typeof value !== 'string' ||
-        value.trim().toUpperCase().replace(/^R/, '').replace(/-/g, '') !== id.slice(1).replace(/-/g, ''))
-    )
-      throw Error('Seed mismatch')
-  }
   // GIS supplies the city/ZIP in its situs slug. Never borrow mailing locality.
   const slug = clean(field('Zillow_Addr')).match(/^(\d+[A-Z]?)-(.+?)-([A-Z '\-]+)-SC-(\d{5})$/)
   if (
     !slug ||
+    slug[1] !== field('Address_Nu') ||
+    !Number.parseInt(slug[1], 10) ||
+    !field('Address_Na') ||
+    /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(
+      site + ' ' + slug[3],
+    ) ||
+    !/^[A-Z][A-Z '\-]*$/.test(slug[3]) ||
+    /\b(?:NA|UNNAMED|NOT ASSIGNED|NO NAME|NO SITUS|REDACTED|WITHHELD|ADDRESS UNKNOWN)\b/.test(
+      site + ' ' + slug[3],
+    ) ||
+    /^(00000|99999)$/.test(slug[4]) ||
     street(slug[1] + ' ' + slug[2]) !== site ||
     street([field('Address_Nu'), field('Address_Di'), field('Address_Na')].join(' ')) !== site
   )
@@ -116,11 +119,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: 'LandParcel',
     property_legal_description_text: legal,
   }
-  if (year >= 1000 && year <= 9999) {
+  if (Number.isInteger(year) && year >= 1000 && year < 9999) {
     property.property_structure_built_year = year
     property.build_status = 'Improved'
   }
-  if (Number(field('Bldg1_Beds')) > 0) property.property_usage_type = 'Residential'
   const sub = legal?.match(/#SU:?\s*([^#]+)(?:#|$)/)?.[1].trim()
   if (sub) property.subdivision = sub
   const zoning = [field('Zoning_Pri'), field('Zoning_Sec')].filter(Boolean).join(', ')
@@ -145,9 +147,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_file', 'property', 'file')
   // MarkSeries is not chronological. Preserve each transfer, including
   // nominal amounts. A zero with no qualification supplies only a date.
-  const sales = field('MarkSeries')
-    .split('‡')
-    .filter(Boolean)
+  const series = field('MarkSeries')
+  const sales = (series ? series.split('‡') : [])
     .map((text) => {
       const fields = text.split('†')
       const [date, price, code] = fields
@@ -163,6 +164,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       return item
     })
     .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date))
+  const lastDate = field('Last_Sale_')
+  const lastPrice = field('Last_Sale1').replace(/[$,]/g, '')
+  if (lastDate && lastDate !== 'NA') {
+    if (!sales.length) throw Error('Missing transfer series for reported sale')
+    const date = new Date(lastDate + ' UTC').toISOString().slice(0, 10)
+    if (
+      date !== sales[0].ownership_transfer_date ||
+      !sales.some(
+        (sale) =>
+          sale.ownership_transfer_date === date &&
+          (!lastPrice || lastPrice === 'NA' || (sale.purchase_price_amount ?? 0) === Number(lastPrice)),
+      )
+    )
+      throw Error('Latest sale conflicts with GIS transfer series')
+  }
   if (!sales.length) throw Error('No transfer history')
   for (const [i, sale] of sales.entries()) {
     const key = 'sales_history_' + (i + 1)

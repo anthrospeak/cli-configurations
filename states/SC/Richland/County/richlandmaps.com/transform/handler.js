@@ -32,6 +32,8 @@ function address(line, city, state, zip) {
   if (
     !/^\d+[A-Z]?$/.test(number) ||
     !parts.length ||
+    !/[A-Z]/.test(parts.join(' ')) ||
+    !/^[A-Z0-9 '\-]+$/.test(parts.join(' ')) ||
     /\b(?:APT|STE|UNIT|SUITE)\b|#/.test(line) ||
     !/^[A-Z '\-]+$/.test(city) ||
     !/^\d{5}(-\d{4})?$/.test(zip)
@@ -55,8 +57,7 @@ function address(line, city, state, zip) {
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const request = (name) => input.captures.captures.find((c) => c.name === name).request
-  const link = (type, from, to) =>
-    writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
   async function source(name) {
     const key = 'source_http_request_' + name.replace(/-/g, '_')
     await writeJson(key, request(name))
@@ -68,36 +69,38 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link(type + '_has_source_http_request', key, src)
   }
   const $ = load(await readCapture('parcel'), { xmlMode: true })
-  const field = (k) =>
-    $('Parcel > ' + k)
-      .text()
-      .trim()
+  if ($('Parcel').length !== 1) throw Error('Expected one GIS parcel')
+  const field = (k) => {
+    const el = $('Parcel > ' + k)
+    if (el.length > 1) throw Error('Ambiguous GIS field ' + k)
+    return el.text().trim()
+  }
   const id = field('TMS'),
     site = street(field('Address'))
   const req = request('parcel')
   if (
     !/^R\d{5}-\d\d-\d\d[A-Z]?$/.test(id) ||
     field('OptedOut') !== '0' ||
+    req.method !== 'GET' ||
     req.url !== 'https://richlandmaps.com/apps/api/GetParcelData.php' ||
     req.multiValueQueryString.taxId.join() !== id
   )
     throw Error('Parcel or request mismatch')
-  for (const value of [
-    input.parcel?.parcel_identifier,
-    input.parcel?.parcel_id,
-    input.captures.request_identifier,
-  ]) {
-    if (
-      value != null &&
-      (typeof value !== 'string' ||
-        value.trim().toUpperCase().replace(/^R/, '').replace(/-/g, '') !== id.slice(1).replace(/-/g, ''))
-    )
-      throw Error('Seed mismatch')
-  }
   // GIS supplies the city/ZIP in its situs slug. Never borrow mailing locality.
   const slug = clean(field('Zillow_Addr')).match(/^(\d+[A-Z]?)-(.+?)-([A-Z '\-]+)-SC-(\d{5})$/)
   if (
     !slug ||
+    slug[1] !== field('Address_Nu') ||
+    !Number.parseInt(slug[1], 10) ||
+    !field('Address_Na') ||
+    /\b(UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|VACANT|NO ADDRESS|N\/A|NOT AVAILABLE)\b/.test(
+      site + ' ' + slug[3],
+    ) ||
+    !/^[A-Z][A-Z '\-]*$/.test(slug[3]) ||
+    /\b(?:NA|UNNAMED|NOT ASSIGNED|NO NAME|NO SITUS|REDACTED|WITHHELD|ADDRESS UNKNOWN)\b/.test(
+      site + ' ' + slug[3],
+    ) ||
+    /^(00000|99999)$/.test(slug[4]) ||
     street(slug[1] + ' ' + slug[2]) !== site ||
     street([field('Address_Nu'), field('Address_Di'), field('Address_Na')].join(' ')) !== site
   )
@@ -116,17 +119,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: 'LandParcel',
     property_legal_description_text: legal,
   }
-  if (year >= 1000 && year <= 9999) {
+  if (Number.isInteger(year) && year >= 1000 && year < 9999) {
     property.property_structure_built_year = year
     property.build_status = 'Improved'
   }
-  if (Number(field('Bldg1_Beds')) > 0) property.property_usage_type = 'Residential'
   const sub = legal?.match(/#SU:?\s*([^#]+)(?:#|$)/)?.[1].trim()
   if (sub) property.subdivision = sub
   const zoning = [field('Zoning_Pri'), field('Zoning_Sec')].filter(Boolean).join(', ')
   if (zoning) property.zoning = zoning
-  await emit('property', 'property', property, parcelSource)
-  await link('property_has_address', 'property', 'normalized_address')
   const location = {
     lot: legal?.match(/^LOT\s+([\w-]+)/i)?.[1] ?? null,
     block: legal?.match(/\bBLOCK\s+([\w-]+)/i)?.[1] ?? null,
@@ -138,18 +138,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const rows = JSON.parse(await readCapture('layer')).data
   const row = rows?.[0]
   if (
+    layerReq.method !== 'GET' ||
     layerReq.url !== 'https://richlandmaps.com/apps/api/layers/GetParcels.php' ||
     layerReq.multiValueQueryString.where.join() !== 'tms=' + id ||
     rows.length !== 1 ||
     row.TMS !== id ||
     street(row.Situs) !== site ||
     row.optedout !== 'false' ||
-    row.gid !== field('GID')
+    !field('GID') ||
+    row.gid !== field('GID') ||
+    Number(row.Acreage) !== Number(field('Acreage')) ||
+    row.Primary_Zoning !== field('Zoning_Pri') ||
+    row.Secondary_Zoning !== field('Zoning_Sec')
   )
     throw Error('Parcel layer mismatch')
   const layerSource = await source('layer')
-  await emit('parcel', 'parcel', { parcel_identifier: id }, parcelSource)
-  await link('parcel_has_source_http_request', 'parcel', layerSource)
   const built = Number(row.Year_Built),
     heated = Number(row.Heated_SqFt),
     total = Number(row.Total_SqFt)
@@ -162,53 +165,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     baths !== Number(field('Bldg1_Bath'))
   )
     throw Error('Building conflict')
-  async function layouts(parent) {
-    const spaces = []
-    function add(space_type, index, extra = {}) {
-      const defaults = {}
-      for (const k of 'flooring_material_type size_square_feet has_windows window_design_type window_material_type window_treatment_type furnished paint_condition flooring_wear clutter_level visible_damage countertop_material cabinet_style fixture_finish_quality design_style natural_light_quality decor_elements pool_type pool_equipment spa_type safety_features view_type lighting_features condition_issues pool_condition pool_surface_type pool_water_quality'.split(
-        ' ',
-      ))
-        defaults[k] = null
-      spaces.push({
-        ...defaults,
-        space_type,
-        space_type_index: String(index),
-        is_exterior: false,
-        is_finished: true,
-        building_number: 1,
-        ...extra,
-      })
-    }
-    // Heated residential space supports an interior layout. The GIS does
-    // not report floor counts, construction materials, or room dimensions.
-    if (
-      !(
-        built >= 1000 &&
-        built <= 9999 &&
-        heated > 0 &&
-        total >= heated &&
-        Number.isInteger(beds) &&
-        beds > 0 &&
-        beds <= 100 &&
-        baths >= 0 &&
-        baths <= 100 &&
-        Number.isInteger(baths * 2)
-      )
-    )
-      throw Error('Insufficient residential building detail')
-    add('Building', 1, { built_year: built, total_area_sq_ft: total, heated_area_sq_ft: heated })
-    for (let i = 1; i <= beds; i++) add('Bedroom', i)
-    for (let i = 1; i <= baths; i++) add('Full Bathroom', i)
-    if (baths % 1 === 0.5) add('Half Bathroom / Powder Room', 1)
-    for (const [i, space] of spaces.entries()) {
-      const key = 'layout_' + (i + 1)
-      await emit('layout', key, space, layerSource)
-      if (parent === 'property' || i === 0) await link(parent + '_has_layout', parent, key)
-    }
-  }
+  // Layout requires a definite finish status for every space. The GIS only
+  // reports aggregate rooms and areas, so retain the areas on the property.
+  if (!Number.isFinite(total) || total < heated || heated < 0) throw Error('Invalid building areas')
+  if (total > 0) property.total_area = String(total)
+  if (heated > 0) property.area_under_air = String(heated)
+  await emit('property', 'property', property, parcelSource)
+  await link('property_has_source_http_request', 'property', layerSource)
+  await link('property_has_address', 'property', 'normalized_address')
+  await emit('parcel', 'parcel', { parcel_identifier: id }, parcelSource)
+  await link('parcel_has_source_http_request', 'parcel', layerSource)
   await link('property_has_parcel', 'property', 'parcel')
   const center = row.centroid_geom?.match(/^POINT\(\s*(-?[\d.]+)\s+(-?[\d.]+)\s*\)$/)
+  if (row.centroid_geom && !center) throw Error('Invalid parcel center')
   if (center) {
     location.longitude = Number(center[1])
     location.latitude = Number(center[2])
@@ -217,6 +186,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_location', 'property', 'location')
   if (center) await link('location_has_source_http_request', 'location', layerSource)
   const ring = row.wkt_geom?.match(/^POLYGON\s*\(\(([^()]+)\)\)$/)
+  if (row.wkt_geom && !ring) throw Error('Unsupported parcel boundary')
   if (ring) {
     const polygon = ring[1].split(',').map((pair) => {
       const [longitude, latitude] = pair.trim().split(/\s+/).map(Number)
@@ -248,14 +218,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await emit('lot', 'lot', lot, parcelSource)
     await link('property_has_lot', 'property', 'lot')
   }
-  if (built && beds > 0 && heated > 0) await layouts('property')
-  // The ownership edge is deprecated. Keep the named party and mailing
-  // address tied to the GIS source, without assuming a purchase or sale.
+  // GIS identifies the current owner, not the buyer of a specific transfer.
   const owner = clean(field('Owner_Name')).replace(/\s+\/JTWRS$/, '')
   const company = /\b(LLC|INC|CORP|CORPORATION|LP|LTD|COMPANY)\b/.test(owner)
   const person = owner.match(/^([A-Z'-]+) ([A-Z'-]+)(?: ([A-Z'-]+))?$/)
   const title = (s) => s.toLowerCase().replace(/\b[a-z]/g, (x) => x.toUpperCase())
-  if (company || (person && !/\b(TRUST|HEIRS|ESTATE|ETAL|ET AL|JR|SR|II|III)\b/.test(owner))) {
+  if (
+    !/[&/]|\b(UNKNOWN|NONE|REDACTED|WITHHELD|AND|OR|ETAL|ET AL)\b/.test(owner) &&
+    (company || (person && !/\b(TRUST|HEIRS|ESTATE|JR|SR|II|III)\b/.test(owner)))
+  ) {
     const type = company ? 'company' : 'person'
     await emit(
       type,
@@ -274,12 +245,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           },
       parcelSource,
     )
+    await link(type + '_has_property', type, 'property')
     const mail = clean([field('Owner_Addr'), field('Owner_Ad_1')].filter(Boolean).join(' '))
     const base = mail.match(/^(\d+[A-Z]? .+?)(?: (?:STE |UNIT |APT |#\s*)([\w-]+))?$/)
     const zip = field('Owner_Zip'),
       state = field('Owner_Stat'),
       city = clean(field('Owner_City'))
-    if (base && /^[A-Z]{2}$/.test(state) && /^[A-Z '\-]+$/.test(city) && /^\d{5}(-\d{4})?$/.test(zip)) {
+    if (
+      base &&
+      !/\b(UNKNOWN|UNASSIGNED|TBD|NONE|REDACTED)\b/.test(mail + ' ' + city) &&
+      !/^(00000|99999)/.test(zip) &&
+      /^[A-Z]{2}$/.test(state) &&
+      /^[A-Z '\-]+$/.test(city) &&
+      /^\d{5}(-\d{4})?$/.test(zip)
+    ) {
       let key = 'normalized_address'
       if (
         street(base[1]) !== site ||
@@ -295,5 +274,82 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       }
       await link(type + '_has_mailing_address', type, key)
     }
+  }
+
+  // These are snapshot valuations, with no assessment year in the GIS response.
+  const assessment = {
+    tax_year: null,
+    property_building_amount: null,
+    monthly_tax_amount: null,
+    period_start_date: null,
+    period_end_date: null,
+  }
+  let valued = false
+  for (const [key, tag] of Object.entries({
+    property_building_amount: 'Building_V',
+    property_land_amount: 'Land_Value',
+    property_market_value_amount: 'Market_Val',
+    property_taxable_value_amount: 'Taxable_Va',
+  })) {
+    const value = field(tag).replace(/,/g, '')
+    if (!value || value === 'NA') continue
+    if (!/^\d+(?:\.\d+)?$/.test(value)) throw Error('Invalid GIS value ' + tag)
+    assessment[key] = Number(value)
+    valued = true
+  }
+  if (valued) {
+    await emit('tax', 'tax', assessment, parcelSource)
+    await link('property_has_tax', 'property', 'tax')
+  }
+
+  // MarkSeries is not chronological. Preserve each transfer, including
+  // nominal amounts. A zero with no qualification supplies only a date.
+  const series = field('MarkSeries')
+  const sales = (series ? series.split('‡') : [])
+    .map((text) => {
+      const fields = text.split('†')
+      const [date, price, code] = fields
+      const parts = date.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
+      if (fields.length !== 3 || !parts || !/^\d+(?:\.\d+)?$/.test(price))
+        throw Error('Unexpected GIS transfer')
+      const iso = [parts[3], parts[1].padStart(2, '0'), parts[2].padStart(2, '0')].join('-')
+      if (new Date(iso + 'T00:00:00Z').toISOString().slice(0, 10) !== iso)
+        throw Error('Invalid transfer date')
+      const item = { ownership_transfer_date: iso }
+      if (Number(price) > 0) item.purchase_price_amount = Number(price)
+      if (code === 'Q') item.sale_type = 'TypicallyMotivated'
+      return item
+    })
+    .sort((a, b) => b.ownership_transfer_date.localeCompare(a.ownership_transfer_date))
+  const lastDate = field('Last_Sale_')
+  const lastPrice = field('Last_Sale1').replace(/[$,]/g, '')
+  if (lastDate && lastDate !== 'NA') {
+    if (!sales.length) throw Error('Missing transfer series for reported sale')
+    const date = new Date(lastDate + ' UTC').toISOString().slice(0, 10)
+    if (
+      date !== sales[0].ownership_transfer_date ||
+      !sales.some(
+        (sale) =>
+          sale.ownership_transfer_date === date &&
+          (!lastPrice || lastPrice === 'NA' || (sale.purchase_price_amount ?? 0) === Number(lastPrice)),
+      )
+    )
+      throw Error('Latest sale conflicts with GIS transfer series')
+  }
+
+  if (
+    sales.length &&
+    !sales.some(
+      (sale) =>
+        sale.ownership_transfer_date.replace(/-/g, '') === row.Sale_Date &&
+        sale.ownership_transfer_date === sales[0].ownership_transfer_date &&
+        (sale.purchase_price_amount ?? 0) === Number(row.Sale_Price),
+    )
+  )
+    throw Error('Latest sale conflicts with parcel layer')
+  for (const [i, sale] of sales.entries()) {
+    const key = 'sales_history_' + (i + 1)
+    await emit('sales_history', key, sale, parcelSource)
+    await link('property_has_sales_history', 'property', key)
   }
 }
