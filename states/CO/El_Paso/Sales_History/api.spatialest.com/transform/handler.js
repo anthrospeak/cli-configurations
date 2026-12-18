@@ -21,9 +21,27 @@ function situs(card) {
     unit_identifier: null,
     route_number: null,
   };
-  if (addresses.length !== 1) return address;
-  const parts = addresses[0].trim().toUpperCase().split(/\s+/);
-  if (!/^\d+[A-Z]?$/.test(parts[0])) return address;
+  const details = card.parcel.sections[0][0];
+  if (details.length !== 1 || details[0].id !== card.id || card.active !== true)
+    throw Error('Ambiguous assessor schedule');
+  const clean = (v) => v.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (addresses.length !== 1 || typeof addresses[0] !== 'string')
+    throw Error('Expected one assessor situs');
+  let street = clean(addresses[0]);
+  const listed = details[0].address_list;
+  if (listed != null) {
+    const sites = Array.isArray(listed) ? listed : JSON.parse(listed);
+    if (sites.length !== 1 || clean(sites[0]) !== street) throw Error('Conflicting assessor situs');
+  }
+  const unit = street.match(/ (?:#\s*|(?:UNIT|APT|STE|SUITE)\s+#?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/);
+  if (unit) {
+    address.unit_identifier = unit[1];
+    street = street.slice(0, unit.index);
+  }
+  if (/[#,;/]|\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|UNASSIGNED|TBD)\b/.test(street))
+    throw Error('Ambiguous street or unit');
+  const parts = street.split(' ');
+  if (!/^[1-9]\d*[A-Z]?$/.test(parts[0])) throw Error('Missing situs number');
   address.street_number = parts.shift();
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
   if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
@@ -36,7 +54,9 @@ function situs(card) {
     address.street_suffix_type = suffix;
     parts.pop();
   }
-  if (parts.length && !parts.some((s) => direction.test(s))) address.street_name = parts.join(' ');
+  if (!parts.length || parts.some((s) => direction.test(s)) || !/[A-Z]/.test(parts.join(' ')))
+    throw Error('Missing or ambiguous situs street');
+  address.street_name = parts.join(' ');
   return address;
 }
 
@@ -49,7 +69,7 @@ function location(card, legal) {
     section: null,
   };
   // Use the assessor center only when both coordinates agree with the parcel
-  // extent. Retain the extent midpoint fallback for cards without a center.
+  // extent. An extent midpoint need not lie within a parcel.
   const points = Array.from((card.parcel.bounds || '').matchAll(/(-\d+\.\d+)\s+(\d+\.\d+)/g));
   if (points.length) {
     const extent = (i) => {
@@ -61,8 +81,10 @@ function location(card, legal) {
     const x = Number(card.ctx);
     const y = Number(card.cty);
     const inside = x >= west && x <= east && y >= south && y <= north;
-    location.longitude = inside ? x : (west + east) / 2;
-    location.latitude = inside ? y : (south + north) / 2;
+    if (inside) {
+      location.longitude = x;
+      location.latitude = y;
+    }
   }
   return location;
 }
@@ -74,14 +96,17 @@ function sales(table, id) {
   if (columns.some((i) => i < 0)) throw Error('Unexpected sales columns');
   return table.body
     .map((item) => {
-      if (item.subdata.find((c) => c.title === 'Schedule No')?.value !== id)
-        throw Error('Sale parcel mismatch');
+      const schedules = item.subdata.filter((c) => c.title === 'Schedule No');
+      if (schedules.length !== 1 || schedules[0].value !== id) throw Error('Sale parcel mismatch');
       const [date, amount, type, reception] = columns.map((i) => item.row[i]);
       const detail = item.subdata.find((c) => c.title === 'Reception')?.value;
       if (/^\d+$/.test(String(detail)) && String(detail) !== String(reception))
         throw Error('Conflicting reception numbers');
       const parts = date?.match(/^(\d\d)\/(\d\d)\/(\d{4})$/);
       if (!parts) throw Error('Missing sale date');
+      const iso = parts[3] + '-' + parts[1] + '-' + parts[2];
+      if (new Date(iso + 'T00:00:00Z').toISOString().slice(0, 10) !== iso)
+        throw Error('Invalid sale date');
       const key = /^\d+$/.test(String(reception))
         ? String(reception)
         : 'date-' + parts[3] + parts[1] + parts[2];
@@ -112,6 +137,7 @@ function parcelProperty(card) {
   if (plat) property.subdivision = plat[1];
   if (details.zone?.trim()) property.zoning = details.zone.trim();
   const buildings = sections[2]?.[0] ?? [];
+  if (buildings.some((b) => b.id != null && b.id !== id)) throw Error('Building schedule mismatch');
   if (buildings.length === 1) {
     const { YearBlt, UnitCount, ResStyle } = buildings[0];
     if (Number.isInteger(YearBlt) && YearBlt >= 1000) {
@@ -138,6 +164,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const request = input.captures.captures.find((c) => c.name === 'card').request;
   const id = card.id;
   if (
+    input.captures.captures.filter((c) => c.name === 'card').length !== 1 ||
     !card.active ||
     !/^\d{10}$/.test(id) ||
     card.parcel.header.par !== id ||
@@ -146,8 +173,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     (input.parcel && input.parcel.parcel_identifier !== id)
   )
     throw Error('Parcel mismatch');
+  const site = situs(card);
   const property = parcelProperty(card);
-  await writeJson('source_http_request', request);
   const captures = input.captures.captures.filter((c) => c.name.startsWith('sales-'));
   if (captures.length !== 1) throw Error('Expected one sales selection');
   const [capture] = captures;
@@ -158,13 +185,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const matches = rows.filter((row) => 'sales-' + row.key === capture.name);
   if (matches.length !== 1) throw Error('Sale reception mismatch');
   const sale = matches[0];
-  if (input.sale_key != null && input.sale_key !== sale.key) throw Error('Sale selection mismatch');
-  await writeJson('source_http_request_sales', capture.request);
-  await writeJson('property', property);
-  // The capture name encodes the selected transfer, which need not be the most recent.
-  // Only it can have a property and file link. All rows share the table request.
+  if (sale !== rows[0]) throw Error('Expected latest transfer');
+  const transfers = [];
   const seen = new Map();
-  let index = 0;
   for (const row of rows) {
     // Dates without a reception number can legitimately recur. Only a
     // requested date must select one unique row.
@@ -174,11 +197,20 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       continue;
     }
     seen.set(row.key, row);
+    transfers.push(row);
+  }
+  await writeJson('source_http_request_sales', capture.request);
+  await writeJson('source_http_request', request);
+  await writeJson('property', property);
+  // Only the latest unique transfer can be selected by this parcel-only workflow.
+  // Only it can have a property and file link. All rows share the table request.
+  let index = 0;
+  for (const row of transfers) {
     const entity = { ownership_transfer_date: row.date };
-    const price = String(row.amount).replace(/[$,]/g, '').trim();
+    const price = String(row.amount).trim();
     // A multi-parcel price is not the consideration for this parcel alone.
-    if (/^\d+(\.\d+)?$/.test(price) && row.type !== 'Multiple Properties')
-      entity.purchase_price_amount = Number(price);
+    if (/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(\.\d+)?$/.test(price) && !/multiple prop/i.test(row.type))
+      entity.purchase_price_amount = Number(price.replace(/[$,]/g, ''));
     if (row.type === 'Arms-Length Sale') entity.sale_type = 'TypicallyMotivated';
     if (row.type === 'REO or Sale After Foreclosure') entity.sale_type = 'ReoPostForeclosureSale';
     const name = row === sale ? 'sales_history' : 'sales_history_' + ++index;
@@ -220,7 +252,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     from: 'file',
     to: 'source_http_request_sales',
   });
-  await writeJson('normalized_address', situs(card));
+  await writeJson('normalized_address', site);
   await writeJson('location', location(card, property.property_legal_description_text));
   for (const [key, to] of [
     ['address', 'normalized_address'],

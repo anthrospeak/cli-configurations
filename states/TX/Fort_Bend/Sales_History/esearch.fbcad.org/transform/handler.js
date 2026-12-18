@@ -5,13 +5,16 @@ const numeric = s => {
   const value = (s || '').replace(/[$,]/g, '')
   return /^-?\d+(?:\.\d+)?$/.test(value) ? Number(value) : null
 }
-const blanks = names => Object.fromEntries(names.split(' ').map(k => [k, null]))
 
 function addressOf(raw) {
   const line = tidy(raw).toUpperCase()
-  const match = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?(.+?) (DR|BLVD|LN|ST|RD|CT|WAY|CIR|TRL|PKWY|PL|AVE|TER|PASS|LOOP|PARK|CV|XING|RUN|SQ|BND|PT|PATH|GROVE|VW|GLN|TRCE|HWY|WALK|COVE|BAY|FALLS|RIDGE|CRK)(?: ([NS][EW]?|[EW]))?(?: (?:#|APT |UNIT |STE )([A-Z0-9-]+))?, ([A-Z '-]+), TX (\d{5})(?:-(\d{4}))?$/.exec(line)
-  if (!match || /\b(?:APT|UNIT|STE)\b|#/.test(match[3])) throw Error('Unhandled Fort Bend situs or unit')
+  const match = /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9][A-Z0-9 .'-]*?) (DR|BLVD|LN|ST|RD|CT|WAY|CIR|TRL|PKWY|PL|AVE|TER|PASS|LOOP|PARK|CV|XING|RUN|SQ|BND|PT|PATH|GROVE|VW|GLN|TRCE|HWY|WALK|COVE|BAY|FALLS|RIDGE|CRK)(?: ([NS][EW]?|[EW]))?(?: (?:# ?|APT |UNIT |STE |SUITE )([A-Z0-9-]+))?, ([A-Z '-]+), TX (\d{5})(?:-(\d{4}))?$/.exec(line)
+  if (!match || /\b(?:APT|UNIT|STE|SUITE)\b|#/.test(match[3])) throw Error('Unhandled Fort Bend situs or unit')
   const [, number, pre, street, suffix, post, unit, city, zip, plus] = match
+  const placeholder = /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNNAMED|UNDISCLOSED|UNDETERMINED|INVALID|NONE|NULL|TBD|PENDING|VACANT|CONFIDENTIAL|REDACTED|PRIVATE ADDRESS|NO (?:SITUS|ADDRESS)|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE))\b|^X+$/
+  if (!parseInt(number, 10) || !/[A-Z]/.test(street) || !/^[A-Z]/.test(city) ||
+      [street, city, unit || ''].some(value => placeholder.test(value)) || /^(00000|99999)$/.test(zip))
+    throw Error('Missing or placeholder Fort Bend situs')
   const abbr = ({ GROVE: 'GRV', COVE: 'CV', FALLS: 'FLS', RIDGE: 'RDG' })[suffix] || suffix
   return {
     country_code: 'US', state_code: 'TX', county_name: 'Fort Bend', city_name: city,
@@ -21,15 +24,31 @@ function addressOf(raw) {
   }
 }
 
-export async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
-  const $ = cheerio.load(await readCapture('appraisal'))
-  const field = key => tidy($('[id$="_View_td' + key + '"]').text())
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const html = await readCapture('appraisal')
+  const $ = cheerio.load(html)
+  const field = key => {
+    const cell = $('[id$="_View_td' + key + '"]')
+    if (cell.length > 1) throw Error('Ambiguous CAD field ' + key)
+    return tidy(cell.text())
+  }
   const cells = row => $(row).children('td').toArray().map(td => tidy($(td).text()))
   const rows = key => $('[id$="_View_' + key + '"] tr').toArray().map(cells).filter(r => r.length)
   const id = field('PropertyID')
+  // The payment controls repeat the same parcel and situs in inline
+  // JavaScript. Check for conflicts without executing the page.
+  for (const [, value] of html.matchAll(/(?:PropertyQuickRefID:|"data-quickRefID",)\s*"([^"]*)"/g)) {
+    if (value !== id) throw Error('Conflicting Quick Ref ID on appraisal page')
+  }
+  for (const [, value] of html.matchAll(/(?:SitusAddress:|"data-situsAddress",)\s*"([^"]*)"/g)) {
+    if (tidy(value).toUpperCase() !== field('PropertyAddress').toUpperCase())
+      throw Error('Conflicting situs on appraisal page')
+  }
   const url = 'https://esearch.fbcad.org/Property-Detail/PropertyQuickRefID/' + id
-  const request = input.captures.captures.find(c => c.name === 'appraisal').request
-  if (!/^R\d+$/.test(id) || request.url !== url) throw Error('CAD request and returned parcel disagree')
+  const captures = input.captures.captures
+  if (captures.length !== 1 || captures[0].name !== 'appraisal') throw Error('Expected one CAD appraisal')
+  const request = captures[0].request
+  if (!/^R\d+$/.test(id) || request.method !== 'GET' || request.url !== url) throw Error('CAD request and returned parcel disagree')
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
   async function source(capture, name, req) {
     await writeJson(name, req)
@@ -45,6 +64,7 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   const situs = addressOf(field('PropertyAddress'))
   await entity('normalized_address', situs)
   const legal = field('GILegalDescription')
+  if (!legal) throw Error('Missing CAD legal description')
   const lot = legal.match(/\bLOT\s+([\w-]+)/i)?.[1] || null
   const block = legal.match(/\bBLOCK\s+([\w-]+)/i)?.[1] || null
   const segments = []
@@ -58,10 +78,15 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
     segments.push({ record, type, year: numeric(year), area: numeric(area), info,
       building: 1 + Number($(td).closest('[id^=tblSegments]').attr('id').slice(11)) })
   })
-  const main = segments.find(s => s.type === 'Main Area')
+  const mains = segments.filter(s => s.type === 'Main Area')
+  if (mains.length > 1 || $('.improvementTable').length > 1)
+    throw Error('Multiple CAD buildings need individual assessment')
+  const main = mains[0]
   const state = tidy($('.improvementTable').first().text())
   const town = /Townhome/i.test(main?.info.Class || '')
   const single = /A1\s*-\s*Residential Single Family Houses/i.test(state)
+  if (!main && !single && !town && !/vacant|land only/i.test(field('GIPropertyType')))
+    throw Error('Insufficient evidence for CAD property type')
   const prop = {
     parcel_identifier: id, property_legal_description_text: legal,
     property_type: town ? 'Townhouse' : single ? 'SingleFamily' : main ? 'Building' : 'LandParcel',
@@ -81,12 +106,17 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   // The instrument column also contains plat slides. Do not create sales from
   // those or from rows lacking a transfer date and any reported sale price.
   const transfers = []
+  const instruments = new Set()
   for (const [date, seller, buyer, instrument, volumePage] of rows('tblSalesHistoryData')) {
     if (!date || date === '-' || /^slide\b/i.test(instrument)) continue
     const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date)
     if (!parts) throw Error('Unexpected CAD deed date')
     const iso = parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0')
     if (new Date(iso).toISOString().slice(0, 10) !== iso) throw Error('Invalid CAD deed date')
+    if (instrument && instrument !== '-') {
+      if (instruments.has(instrument)) throw Error('Duplicate CAD deed instrument')
+      instruments.add(instrument)
+    }
     transfers.push({ iso, seller, buyer, instrument, volumePage })
   }
   transfers.sort((a, b) => b.iso.localeCompare(a.iso))

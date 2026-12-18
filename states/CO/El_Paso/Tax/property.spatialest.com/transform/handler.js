@@ -21,9 +21,27 @@ function situs(card) {
     unit_identifier: null,
     route_number: null,
   };
-  if (addresses.length !== 1) return address;
-  const parts = addresses[0].trim().toUpperCase().split(/\s+/);
-  if (!/^\d+[A-Z]?$/.test(parts[0])) return address;
+  const details = card.parcel.sections[0][0];
+  if (details.length !== 1 || details[0].id !== card.id || card.active !== true)
+    throw Error('Ambiguous assessor schedule');
+  const clean = (v) => v.trim().toUpperCase().replace(/\s+/g, ' ');
+  if (addresses.length !== 1 || typeof addresses[0] !== 'string')
+    throw Error('Expected one assessor situs');
+  let street = clean(addresses[0]);
+  const listed = details[0].address_list;
+  if (listed != null) {
+    const sites = Array.isArray(listed) ? listed : JSON.parse(listed);
+    if (sites.length !== 1 || clean(sites[0]) !== street) throw Error('Conflicting assessor situs');
+  }
+  const unit = street.match(/ (?:#\s*|(?:UNIT|APT|STE|SUITE)\s+#?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/);
+  if (unit) {
+    address.unit_identifier = unit[1];
+    street = street.slice(0, unit.index);
+  }
+  if (/[#,;/]|\b(?:UNIT|APT|STE|SUITE|BLDG|UNKNOWN|UNASSIGNED|TBD)\b/.test(street))
+    throw Error('Ambiguous street or unit');
+  const parts = street.split(' ');
+  if (!/^[1-9]\d*[A-Z]?$/.test(parts[0])) throw Error('Missing situs number');
   address.street_number = parts.shift();
   const direction = /^(N|S|E|W|NE|NW|SE|SW)$/;
   if (direction.test(parts[0])) address.street_pre_directional_text = parts.shift();
@@ -36,7 +54,9 @@ function situs(card) {
     address.street_suffix_type = suffix;
     parts.pop();
   }
-  if (parts.length && !parts.some((s) => direction.test(s))) address.street_name = parts.join(' ');
+  if (!parts.length || parts.some((s) => direction.test(s)) || !/[A-Z]/.test(parts.join(' ')))
+    throw Error('Missing or ambiguous situs street');
+  address.street_name = parts.join(' ');
   return address;
 }
 
@@ -49,7 +69,7 @@ function location(card, legal) {
     section: null,
   };
   // Use the assessor center only when both coordinates agree with the parcel
-  // extent. Retain the extent midpoint fallback for cards without a center.
+  // extent. An extent midpoint need not lie within a parcel.
   const points = Array.from((card.parcel.bounds || '').matchAll(/(-\d+\.\d+)\s+(\d+\.\d+)/g));
   if (points.length) {
     const extent = (i) => {
@@ -61,8 +81,10 @@ function location(card, legal) {
     const x = Number(card.ctx);
     const y = Number(card.cty);
     const inside = x >= west && x <= east && y >= south && y <= north;
-    location.longitude = inside ? x : (west + east) / 2;
-    location.latitude = inside ? y : (south + north) / 2;
+    if (inside) {
+      location.longitude = x;
+      location.latitude = y;
+    }
   }
   return location;
 }
@@ -89,6 +111,7 @@ function parcelProperty(card) {
   if (plat) property.subdivision = plat[1];
   if (details.zone?.trim()) property.zoning = details.zone.trim();
   const buildings = sections[2]?.[0] ?? [];
+  if (buildings.some((b) => b.id != null && b.id !== id)) throw Error('Building schedule mismatch');
   if (buildings.length === 1) {
     const { YearBlt, UnitCount, ResStyle } = buildings[0];
     if (Number.isInteger(YearBlt) && YearBlt >= 1000) {
@@ -126,6 +149,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const request = input.captures.captures.find((c) => c.name === 'card').request;
   const id = card.id;
   if (
+    input.captures.captures.filter((c) => c.name === 'card').length !== 1 ||
     !card.active ||
     !/^\d{10}$/.test(id) ||
     card.parcel.header.par !== id ||
@@ -135,14 +159,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   )
     throw Error('Parcel mismatch');
   const sections = card.parcel.sections;
+  const site = situs(card);
   const property = parcelProperty(card);
-  await writeJson('source_http_request', request);
   const values = sections[0][1][0];
   const levies = sections[4]?.[0];
   const first = levies?.[0];
   if (
+    sections[0][1].length !== 1 ||
     values.id !== id ||
     !Number.isInteger(first?.entityyear) ||
+    first.entityyear < 1000 ||
+    first.entityyear > 9999 ||
     !levies.every(
       (l) => l.par === id && l.entityyear === first.entityyear && l.parcellevy === first.parcellevy,
     )
@@ -150,9 +177,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Missing or inconsistent levy data');
   }
   function amount(value) {
-    const text = String(value).replace(/[$,]/g, '').trim();
-    if (!/^\d+(?:\.\d+)?$/.test(text)) throw Error('Unexpected assessor number');
-    return Number(text);
+    const text = String(value).trim();
+    if (!/^\$?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?$/.test(text))
+      throw Error('Unexpected assessor number');
+    return Number(text.replace(/[$,]/g, ''));
   }
   // School and other jurisdictions use different assessment bases. No bill is inferred.
   const tax = {
@@ -174,19 +202,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       authority_name: row.name.trim(),
       authority_category: category(row.name.trim()),
     }));
-  if (sections[0][0][0].TaxStatus === 'Taxable') {
-    tax.school_taxable_value_amount = amount(values.TotAssd_School);
-    tax.county_taxable_value_amount = amount(values.TotAssd_NonSchool);
-    if (authorities.some((a) => a.authority_category === 'Municipal'))
-      tax.city_taxable_value_amount = amount(values.TotAssd_NonSchool);
-    if (
-      authorities.some(
-        (a) =>
-          a.authority_category?.endsWith(' District') && a.authority_category !== 'School District',
-      )
-    )
-      tax.special_district_taxable_value_amount = amount(values.TotAssd_NonSchool);
-  }
+  // Assessed totals do not establish each district's taxable amount after exemptions.
+  await writeJson('source_http_request', request);
   await writeJson('property', property);
   await writeJson('tax', tax);
   // The group allows one direct authority link. Preserve each district's own source link.
@@ -228,7 +245,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       to: 'source_http_request',
     });
   }
-  await writeJson('normalized_address', situs(card));
+  await writeJson('normalized_address', site);
   await writeJson('location', location(card, property.property_legal_description_text));
   for (const [key, to] of [
     ['address', 'normalized_address'],
