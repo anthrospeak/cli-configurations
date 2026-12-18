@@ -1,0 +1,270 @@
+const url = 'https://gis.nccde.org/agsserver/rest/services/BaseMaps/Base_Layers/MapServer/0/query'
+const query = (id) => ({
+  where: ["PRCLID='" + id + "'"],
+  outFields: ['*'],
+  returnGeometry: ['true'],
+  outSR: ['4326'],
+  f: ['json'],
+})
+function record(data, id) {
+  const f = data.features?.[0],
+    a = f?.attributes
+  if (
+    data.error ||
+    data.exceededTransferLimit ||
+    data.features?.length !== 1 ||
+    a?.PRCLID !== id ||
+    a.PARCELNO !== id ||
+    a.SHORTPRCL !== id ||
+    a.EXPDATE != null ||
+    a.PRIMADDR !== 'Y' ||
+    a.PROPSTATE !== 'DE' ||
+    !a.ADDRESS?.trim() ||
+    !/[1-9]/.test(a.STNO)
+  )
+    throw Error('Expected one active parcel with matching identifiers and numbered primary address')
+  return f
+}
+const clean = (s) =>
+  String(s ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+const unknown =
+  /\b(?:UNK|UNKNOWN|INVALID|UNSPECIFIED|UNLISTED|NOT PROVIDED|TO BE DETERMINED|NOT KNOWN|UNAVAILABLE|UNASSIGNED|UNNAMED|UNDETERMINED|UNADDRESSED|UNDEFINED|NOT (?:AVAILABLE|APPLICABLE|ASSIGNED)|NO (?:STREET|ADDRESS|NAME)|WITHHELD|REDACTED|VARIOUS|MULTIPLE|PENDING|TBD|TBA|NONE|NULL|VACANT|TEST|N\/?A|P\.?\s*O\.? BOX)\b/
+const suffixes =
+  'Rd St Cir Dr Ln Ct Ave Pike Way Blvd Pl Pkwy Ter Sq Aly Hwy Trl Path Run Xing Walk Loop Mews Rdg Bnd Plz Pt Row Grn Vw Cv Ctr Gln Park Ext Tpke Hts Lndg'.split(
+    ' ',
+  )
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+function address(line, city = null, postal = null, state = 'DE') {
+  // Hansen may print the unit between house number and street.
+  const text = clean(line).replace(/^(\d+[A-Z]?) (APT|UNIT|STE|SUITE) ([A-Z0-9-]+) (.+)$/, '$1 $4 $2 $3')
+  const m = /^(.+?)(?:,? (?:APT |UNIT |SUITE |STE |# *)([A-Z0-9]+(?:-[A-Z0-9]+)*))?$/.exec(text)
+  if (!m || unknown.test(text) || /^0+$/.test(m[2])) throw Error('Missing or placeholder street or unit')
+  const words = m[1].split(' '),
+    number = words.shift()
+  const post = words.length > 2 && direction.test(words.at(-1)) ? words.pop() : null
+  const raw = words.pop()
+  const suffix =
+    suffixes.find((s) => s.toUpperCase() === raw) ??
+    {
+      DRIVE: 'Dr',
+      ROAD: 'Rd',
+      STREET: 'St',
+      AVENUE: 'Ave',
+      COURT: 'Ct',
+      LANE: 'Ln',
+      HIGHWAY: 'Hwy',
+      BOULEVARD: 'Blvd',
+    }[raw]
+  const pre = words.length > 1 && direction.test(words[0]) ? words.shift() : null
+  const zip = /^([0-9][0-9][0-9]\d\d)(?:-(\d{4})?)?$/.exec(postal)
+  if (
+    !/^\d+[A-Z]?$/.test(number) ||
+    !/[1-9]/.test(number) ||
+    !suffix ||
+    !words.length ||
+    words.some(
+      (w) => direction.test(w) || !/^[-A-Z0-9']+$/.test(w) || /^(?:APT|STE|SUITE|BLDG|UNIT|LOT)$/.test(w),
+    ) ||
+    !/[A-Z]/.test(words.join('')) ||
+    words.some((w) => /^0+$/.test(w)) ||
+    (city !== null && (!/^[A-Z][A-Z '-]+$/.test(city) || unknown.test(city))) ||
+    (postal !== null && (!zip || /^(00000|99999)$/.test(zip[1])))
+  )
+    throw Error('Unsupported or ambiguous address')
+  return {
+    country_code: 'US',
+    state_code: state,
+    county_name: 'New Castle',
+    city_name: city,
+    postal_code: zip?.[1] ?? null,
+    plus_four_postal_code: zip?.[2] ?? null,
+    street_number: number,
+    street_pre_directional_text: pre,
+    street_name: words.join(' '),
+    street_suffix_type: suffix,
+    street_post_directional_text: post,
+    unit_identifier: m[2] ?? null,
+    route_number: null,
+  }
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures,
+    req = captures[0]?.request,
+    q = req?.multiValueQueryString
+  if (
+    captures.length !== 1 ||
+    captures[0].name !== 'record' ||
+    req?.url !== url ||
+    req.method !== 'GET' ||
+    !q ||
+    req.body != null
+  )
+    throw Error('Unexpected New Castle GIS capture')
+  function verify(expected) {
+    if (
+      Object.keys(q).length !== Object.keys(expected).length ||
+      Object.entries(expected).some(([k, v]) => JSON.stringify(q[k]) !== JSON.stringify(v))
+    )
+      throw Error('Conflicting record selector')
+  }
+  const data = JSON.parse(await readCapture('record'))
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'relationship_' + type + '_' + from + '_' + to })
+  const source = 'source_http_request_record'
+  await writeJson(source, req)
+  if (input.capture_documents?.record)
+    await link('source_http_request_has_source_document', source, input.capture_documents.record)
+  async function entity(type, value, name = type) {
+    await writeJson(name, value)
+    await link(type + '_has_source_http_request', name, source)
+  }
+  const id = /^PRCLID='(\d{10})'$/.exec(q.where?.[0])?.[1]
+  if (!id) throw Error('Missing parcel query')
+  verify(query(id))
+  const f = record(data, id),
+    a = f.attributes
+  const site = address(a.ADDRESS, clean(a.PROPCITY), clean(a.PROPZIP))
+  if (
+    !/^19[78]\d\d$/.test(site.postal_code) ||
+    site.street_number !== clean(a.STNO) ||
+    site.street_name !== clean(a.STNAME) ||
+    site.street_suffix_type.toUpperCase() !== clean(a.SUFFIX) ||
+    clean(site.street_pre_directional_text) !== clean(a.PREDIR) ||
+    clean(site.street_post_directional_text) !== clean(a.POSTDIR)
+  )
+    throw Error('Parcel address disagrees with street fields')
+  const property = {
+    parcel_identifier: a.PRCLID,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
+  }
+  const usage = {
+    APARTMENT: 'Residential',
+    RESIDENTIAL: 'Residential',
+    COMMERCIAL: 'Commercial',
+    INDUSTRIAL: 'Industrial',
+    FARMLAND: 'Agricultural',
+    AGRICULTURAL: 'Agricultural',
+  }[clean(a.PROPCLASS)]
+  if (usage) property.property_usage_type = usage
+  if (clean(a.PROPCLASS) === 'APARTMENT') property.property_type = 'Apartment'
+  const value = (s) => (clean(s) && !unknown.test(clean(s)) && !/^0+$/.test(clean(s)) ? clean(s) : null)
+  if (value(a.SUBDIV)) property.subdivision = value(a.SUBDIV)
+  await entity('property', property)
+  await entity('parcel', { parcel_identifier: a.PRCLID })
+  await link('property_has_parcel', 'property', 'parcel')
+  await entity('normalized_address', site)
+  await link('property_has_address', 'property', 'normalized_address')
+
+  await entity('location', {
+    lot: value(a.LOT),
+    block: value(a.BLOCK),
+    township: null,
+    range: null,
+    section: null,
+  })
+  await link('property_has_location', 'property', 'location')
+  const acres = typeof a.LOTSZ === 'number' && a.LOTSZ > 0 ? Number(a.LOTSZ.toPrecision(12)) : null
+  // The schema calls frontage length and depth width, both in whole feet.
+  const feet = (n) => (Number.isInteger(n) && n > 0 ? n : null)
+  if (acres || feet(a.LOTFRONTAG) || feet(a.LOTDPTH)) {
+    await entity('lot', {
+      lot_size_acre: acres,
+      lot_type: !acres
+        ? null
+        : acres > 0.25
+          ? 'GreaterThanOneQuarterAcre'
+          : 'LessThanOrEqualToOneQuarterAcre',
+      lot_area_sqft: null,
+      lot_length_feet: feet(a.LOTFRONTAG),
+      lot_width_feet: feet(a.LOTDPTH),
+      landscaping_features: null,
+      view: null,
+      fencing_type: null,
+      fence_height: null,
+      fence_length: null,
+      driveway_material: null,
+      driveway_condition: null,
+      lot_condition_issues: null,
+    })
+    await link('property_has_lot', 'property', 'lot')
+  }
+  const rings = f.geometry?.rings
+  // A single polygon cannot encode holes or multiple disjoint parts.
+  if (rings?.length === 1) {
+    const ring = rings[0]
+    if (
+      data.spatialReference?.wkid !== 4326 ||
+      ring.length < 4 ||
+      JSON.stringify(ring[0]) !== JSON.stringify(ring.at(-1)) ||
+      ring.some(
+        ([x, y]) => !Number.isFinite(x) || !Number.isFinite(y) || x <= -76 || x >= -75 || y < 39 || y > 40,
+      )
+    )
+      throw Error('Invalid parcel boundary')
+    await entity('geometry', { polygon: ring.map(([longitude, latitude]) => ({ longitude, latitude })) })
+    await link('parcel_has_geometry', 'parcel', 'geometry')
+  }
+  const owner = value(a.CNTCTLAST)
+  if (!owner) return
+  let kind
+  if (/\b(?:LLC|INC|LP|LLP|CORP|CORPORATION|LTD)\.?$/.test(owner) && !owner.includes(' & ')) {
+    kind = 'company'
+    await entity(kind, { name: owner, sunbiz_document_number: null })
+  } else {
+    // CNTCTLAST prints surname first. A second partial name does not supply a surname.
+    const first = owner.split(' & ')[0].replace(/ TTEE$/, '')
+    const person =
+      /^([A-Z]{2,}) ([A-Z]{2,})(?: ((?!JR\b|SR\b|III?\b|IV\b)[A-Z]+))?(?: (JR|SR|II|III|IV))?$/.exec(first)
+    if (
+      !person ||
+      /\b(?:TRUST|TRUSTEE|TTEE|ESTATE|ET|AL|LLC|CORP|INC|COUNTY|CITY|STATE|CHURCH|ASSOCIATION|BANK|HOLDINGS|PROPERTIES|GROUP|COMPANY|SCHOOL|DISTRICT|AUTHORITY|OF|LAND|DEVELOPMENT|FAMILY|FOUNDATION|HOA|PARTNERSHIP|INVESTMENTS|REALTY)\b/.test(
+        first,
+      )
+    )
+      return
+    const title = (s) => (s ? s[0] + s.slice(1).toLowerCase() : null)
+    kind = 'person'
+    await entity(kind, {
+      last_name: title(person[1]),
+      first_name: title(person[2]),
+      middle_name: title(person[3]),
+      suffix_name: { JR: 'Jr.', SR: 'Sr.' }[person[4]] ?? person[4] ?? null,
+      prefix_name: null,
+      birth_date: null,
+      us_citizenship_status: null,
+      veteran_status: null,
+    })
+  }
+  await link(kind + '_has_property', kind, 'property')
+  // Mailing records are independent of the property address.
+  const line = clean(a.OWNADDR),
+    other = clean(a.OWNADDR2)
+  // A firm on the first line can be followed by its numeric delivery address.
+  const street = !other ? line : /\b(?:LLP|LLC|INC|CORP)\b/.test(line) && /^\d+ /.test(other) ? other : null
+  if (
+    street &&
+    a.OWNCITY &&
+    a.OWNZIP &&
+    /^[A-Z]{2}$/.test(clean(a.OWNSTATE)) &&
+    (!a.OWNCOUNTRY || /^(US|USA|UNITED STATES)$/.test(clean(a.OWNCOUNTRY)))
+  ) {
+    let mail
+    try {
+      mail = address(street, clean(a.OWNCITY), clean(a.OWNZIP), clean(a.OWNSTATE))
+    } catch {
+      return
+    }
+    let name = 'normalized_address'
+    if (JSON.stringify(mail) !== JSON.stringify(site)) {
+      delete mail.county_name
+      name = 'normalized_address_owner'
+      await entity('normalized_address', mail, name)
+    }
+    await link(kind + '_has_mailing_address', kind, name)
+  }
+}
