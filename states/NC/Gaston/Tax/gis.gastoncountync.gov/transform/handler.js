@@ -21,9 +21,26 @@ const suffixes = {
   TRAIL: 'Trl',
   LOOP: 'Loop',
   WAY: 'Way',
+  RUN: 'Run',
+  PATH: 'Path',
+  WALK: 'Walk',
+  CROSSING: 'Xing',
+  RIDGE: 'Rdg',
+  TRACE: 'Trce',
+  ALLEY: 'Aly',
+  SQUARE: 'Sq',
+  POINT: 'Pt',
+  EXTENSION: 'Ext',
+  COVE: 'Cv',
 }
 function address(street, city, state, zip, unit = '') {
-  const parts = clean(street).replace(/\./g, '').split(' ')
+  const line = clean(street).replace(/\./g, '')
+  const secondary = /^(.+) (?:SUITE |STE |APT |UNIT |#)\s*([A-Z0-9-]+)$/.exec(line)
+  if (secondary && clean(unit)) throw Error('Ambiguous secondary address')
+  const parts = (secondary ? secondary[1] : line).split(' ')
+  const unitId = secondary ? secondary[2] : clean(unit).replace(/^#/, '')
+  const placeholder =
+    /\b(?:UNK|UNKNOWN|NONE|NULL|UNASSIGNED|UNNAMED|TBD|NA|N\/A|NO ADDRESS|NO SITUS|NOT AVAILABLE|NOT ASSIGNED|VACANT)\b/
   const number = parts.shift()
   const direction = /^(?:N|S|W|E|NE|NW|SE|SW)$/
   const pre = direction.test(parts[0]) ? parts.shift() : null
@@ -31,10 +48,17 @@ function address(street, city, state, zip, unit = '') {
   const last = parts.pop()
   const suffix = suffixes[last] || Object.values(suffixes).find((x) => x.toUpperCase() === last)
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
+    !/^(?!0+[A-Z]?$)\d+[A-Z]?$/.test(number) ||
     !suffix ||
     !parts.length ||
-    !city ||
+    typeof city !== 'string' ||
+    !/^[A-Z][A-Z '.-]*$/.test(clean(city)) ||
+    placeholder.test(clean(city)) ||
+    placeholder.test(line) ||
+    !/^[A-Z0-9 '-]+$/.test(parts.join(' ')) ||
+    !/[A-Z0-9]/.test(parts.join(' ')) ||
+    (unitId && (!/^[A-Z0-9-]+$/.test(unitId) || placeholder.test(unitId))) ||
+    /^(?:00000|99999)/.test(zip) ||
     !/^[A-Z]{2}$/.test(state) ||
     !/^\d{5}(?:-?\d{4})?$/.test(zip) ||
     /\b(?:UNIT|APT|STE)\b|#/.test(parts.join(' '))
@@ -49,7 +73,7 @@ function address(street, city, state, zip, unit = '') {
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     route_number: null,
-    unit_identifier: clean(unit).replace(/^#/, '') || null,
+    unit_identifier: unitId || null,
     city_name: clean(city),
     state_code: state,
     postal_code: String(zip).slice(0, 5),
@@ -61,10 +85,13 @@ function readParcel(data, id) {
     throw Error('Expected one unambiguous Gaston parcel')
   const p = data.features[0].attributes
   if (
+    !p ||
     p.PIN !== id ||
     !/^\d{4}-\d{2}-\d{4}$/.test(id) ||
     p.AKPAR !== p.PID ||
-    !p.AKPAR ||
+    typeof p.AKPAR !== 'string' ||
+    !/^[0-9]+$/.test(p.AKPAR) ||
+    /^0+$/.test(p.AKPAR) ||
     p.STATE !== 'NC' ||
     clean(p.WHOLE_ADDRESS) !== clean(p.PHYSSTRADD)
   )
@@ -72,23 +99,30 @@ function readParcel(data, id) {
   const situs = { ...address(p.PHYSSTRADD, p.POSTAL, p.STATE, p.ZIP), county_name: 'Gaston' }
   return { p, situs }
 }
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const request = input.captures.captures.find((c) => c.name === 'parcel').request
+  const captures = input.captures.captures
+  if (captures.length !== 1 || captures[0].name !== 'parcel')
+    throw Error('Expected one parcel capture')
+  const request = captures[0].request
   const id = /^PIN='([0-9-]+)'$/.exec(request.multiValueQueryString?.where?.[0])?.[1]
   if (
+    request.method !== 'GET' ||
     request.url !== endpoint ||
+    request.multiValueQueryString?.where?.length !== 1 ||
     !id ||
     [input.captures.request_identifier, input.parcel?.parcel_identifier].some(
       (x) => x != null && x !== id,
     )
   )
     throw Error('Unexpected Gaston parcel request')
-  const { p, situs } = readParcel(JSON.parse(await readCapture('parcel')), id)
+  const data = JSON.parse(await readCapture('parcel'))
+  const { p, situs } = readParcel(data, id)
   let sequence = 0
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + ++sequence, from, to })
-  async function put(type, data, name = type, source = 'source_http_request') {
+  async function put(type, data, name = type) {
     await writeJson(name, data)
-    await link(type + '_has_source_http_request', name, source)
+    await link(type + '_has_source_http_request', name, 'source_http_request')
     return name
   }
   await writeJson('source_http_request', request)
@@ -103,7 +137,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: manufactured ? 'ManufacturedHome' : p.YEARBLT > 0 ? 'Building' : 'LandParcel',
   }
   if (p.VacantImpro === 'Improved') property.build_status = 'Improved'
+  if (p.VacantImpro === 'Vacant' && !p.YEARBLT) property.build_status = 'VacantLand'
   if (residential) property.property_usage_type = 'Residential'
+  if (p.DESC1_DESC === 'Residential 1 Family' && p.VacantImpro === 'Improved')
+    property.number_of_units = 1
   if (manufactured)
     property.structure_form = /MULT/i.test(p.DESC1_DESC)
       ? 'ManufacturedHousingMultiWide'
@@ -129,9 +166,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_file', 'property', 'file')
   if (
     !Number.isInteger(p.parcel_year) ||
-    ![p.FMV_IMPRV, p.FMV_LAND, p.FMV_TOTAL, p.TOTVAL].every(Number.isFinite)
+    p.parcel_year < 1000 ||
+    p.parcel_year > 9999 ||
+    p.FMV_TOTAL !== p.FMV_IMPRV + p.FMV_LAND ||
+    ![p.FMV_IMPRV, p.FMV_LAND, p.FMV_TOTAL, p.TOTVAL].every((v) => Number.isFinite(v) && v >= 0)
   )
-    throw Error('Missing tax roll values')
+    throw Error('Missing or inconsistent tax roll values')
   await put('tax', {
     tax_year: p.parcel_year,
     property_building_amount: p.FMV_IMPRV,
@@ -144,7 +184,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await link('property_has_tax', 'property', 'tax')
   await link('tax_has_file', 'tax', 'file')
-  if (p.TAX_DISTRI) {
+  if (clean(p.TAX_DISTRI)) {
     await put('tax_authority', {
       authority_name: p.TAX_DISTRI,
       authority_account_identifier: null,

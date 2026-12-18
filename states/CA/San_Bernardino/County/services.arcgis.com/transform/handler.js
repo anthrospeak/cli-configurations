@@ -9,23 +9,88 @@ function address(number, direction, name, suffix, city, zip) {
     'St Ave Blvd Cir Ct Dr Ln Pkwy Pl Rd Ter Trl Way Aly Hwy Sq Loop Path Pass Row Walk Cmn Cv Expy Trce Grv Vw Pt Run Vis Cres Plz Fwy Xing Rdg Gln Mtn'.split(
       ' ',
     )
+  const typeCode = suffixes.find((s) => s.toUpperCase() === type)
+  const dir = text(direction)?.toUpperCase() ?? null
+  const missing =
+    /^(?:UNKNOWN|UNASSIGNED|NONE|NULL|N\/?A|NOT AVAILABLE|VACANT|NO ADDRESS|UNNAMED|TBD|PRIVATE|ADDRESS NOT ASSIGNED)$|PROTECTED|GOV\.? CODE/
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(text(number) ?? '') ||
+    !street ||
+    !/[A-Z0-9]/.test(street) ||
+    missing.test(street) ||
+    /#|\b(?:APT|UNIT|SUITE|STE|E|N|NE|NW|S|SE|SW|W)\b/.test(street) ||
+    (dir && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(dir)) ||
+    (type && !typeCode) ||
+    !town ||
+    !/^[A-Z][A-Z '-]*$/.test(town) ||
+    missing.test(town) ||
+    !postal ||
+    !/^9[0-6]\d{3}$/.test(postal[1])
+  )
+    throw Error('Incomplete or unsupported property situs')
   return {
     street_number: text(number),
-    street_pre_directional_text: /^(N|S|E|W|NE|NW|SE|SW)$/.test(text(direction))
-      ? text(direction)
-      : null,
-    street_name: street && !/\b(E|N|NE|NW|S|SE|SW|W)\b/.test(street) ? street : null,
-    street_suffix_type: suffixes.find((s) => s.toUpperCase() === type) ?? null,
+    street_pre_directional_text: dir,
+    street_name: street,
+    street_suffix_type: typeCode ?? null,
     street_post_directional_text: null,
     unit_identifier: null,
     route_number: null,
-    city_name: town && /^[A-Z '-]+$/.test(town) ? town : null,
+    city_name: town,
     county_name: 'San Bernardino',
     state_code: 'CA',
     country_code: 'US',
-    postal_code: postal?.[1] ?? null,
+    postal_code: postal[1],
     plus_four_postal_code: postal?.[2] ?? null,
   }
+}
+
+const parcels =
+  'https://services.arcgis.com/aA3snZwJfFkVyDuP/arcgis/rest/services/Internal_SB_County_Parcels_ForPublicView/FeatureServer/0/query'
+
+function parcelEvidence(data, request) {
+  const p = data.features?.[0]?.attributes
+  const where = request.multiValueQueryString?.where
+  if (
+    request.method !== 'GET' ||
+    request.url !== parcels ||
+    data.exceededTransferLimit ||
+    data.features?.length !== 1 ||
+    typeof p?.APN !== 'string' ||
+    !/^\d{9}$/.test(p.APN) ||
+    where?.length !== 1 ||
+    where[0] !== "APN='" + p.APN + "'"
+  )
+    throw Error('Parcel mismatch')
+  const situs = address(
+    p.SITUS_NBR,
+    p.SITUS_PREDIR,
+    p.SITUS_NAME,
+    p.SITUS_TYPE,
+    p.SITUS_CITY,
+    p.SITUS_ZIP,
+  )
+  // The component fields have no separate unit. Reject extra text in the full situs.
+  const full = [
+    situs.street_number,
+    situs.street_pre_directional_text,
+    situs.street_name,
+    situs.street_suffix_type,
+    situs.city_name,
+    'CA',
+    text(p.SITUS_ZIP),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toUpperCase()
+  if (
+    text(p.SITUS_ADDRESS)?.toUpperCase().replace(/\s+/g, ' ') !== full ||
+    text(p.SITUS_UNIT) ||
+    text(p.SITUS_APT) ||
+    text(p.SITUS_POSTDIR)
+  )
+    throw Error('Parcel situs has conflicting or unparsed components')
+  return { situs, apn: p.APN, p, centroid: data.features[0].centroid }
 }
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
@@ -39,21 +104,23 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return key
   }
   const data = JSON.parse(await readCapture('parcel'))
-  const { attributes: p, centroid } = data.features[0]
-  const apn = p.APN
   const request = input.captures.captures.find((c) => c.name === 'parcel').request
+  const { apn, situs, p, centroid } = parcelEvidence(data, request)
   if (
-    data.features.length !== 1 ||
-    !/^\d{9}$/.test(apn) ||
-    request.multiValueQueryString.where[0] !== "APN='" + apn + "'"
+    !(
+      Number.isFinite(centroid?.x) &&
+      Number.isFinite(centroid?.y) &&
+      request.multiValueQueryString.outSR?.[0] === '4326' &&
+      centroid.x >= -180 &&
+      centroid.x < 0 &&
+      centroid.y > 0 &&
+      centroid.y <= 90
+    )
   )
-    throw Error('Parcel mismatch')
+    throw Error('Missing WGS84 parcel centroid')
   const parcelSource = await source('parcel')
   await writeJson('parcel', { parcel_identifier: apn })
-  await writeJson(
-    'normalized_address',
-    address(p.SITUS_NBR, p.SITUS_PREDIR, p.SITUS_NAME, p.SITUS_TYPE, p.SITUS_CITY, p.SITUS_ZIP),
-  )
+  await writeJson('normalized_address', situs)
   await link('parcel_has_source_http_request', 'parcel', parcelSource)
   await link('normalized_address_has_source_http_request', 'normalized_address', parcelSource)
   // ArcGIS drops the leading zero from the assessor's 0510 (SFR) code.
@@ -68,10 +135,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('property', {
     parcel_identifier: apn,
     property_type: 'LandParcel',
-    ...(residential && { property_usage_type: 'Residential', number_of_units: 1 }),
+    ...(residential && { property_usage_type: 'Residential' }),
     ...(residential && building > 0 && { build_status: 'Improved' }),
     property_legal_description_text: null,
   })
+  await link('property_has_source_http_request', 'property', parcelSource)
+  await link('property_has_address', 'property', 'normalized_address')
+  await link('property_has_parcel', 'property', 'parcel')
   await writeJson('location', {
     township: null,
     range: null,
@@ -80,16 +150,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     latitude: centroid?.y ?? null,
     longitude: centroid?.x ?? null,
   })
-  await link('property_has_source_http_request', 'property', parcelSource)
-  await link('property_has_address', 'property', 'normalized_address')
   await link('property_has_location', 'property', 'location')
-  await link('property_has_parcel', 'property', 'parcel')
   await link('location_has_source_http_request', 'location', parcelSource)
-  if (Number.isFinite(centroid?.x) && Number.isFinite(centroid?.y)) {
-    await writeJson('geometry', { latitude: centroid.y, longitude: centroid.x })
-    await link('parcel_has_geometry', 'parcel', 'geometry')
-    await link('geometry_has_source_http_request', 'geometry', parcelSource)
-  }
+
+  await writeJson('geometry', { latitude: centroid.y, longitude: centroid.x })
+  await link('parcel_has_geometry', 'parcel', 'geometry')
+  await link('geometry_has_source_http_request', 'geometry', parcelSource)
   // This layer is an undated assessment snapshot. BASE_YEAR is a valuation
   // base, not a roll year. Only sum components for real-property-only rows.
   if (land != null && building != null && amount(p.PERS_VALUE) === 0) {
@@ -103,8 +169,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       property_building_amount: building,
       property_assessed_value_amount: total,
       property_exemption_amount: exemption,
-      ...(exemption != null &&
-        exemption <= total && { property_taxable_value_amount: total - exemption }),
     })
     await link('property_has_tax', 'property', 'tax')
     await link('tax_has_source_http_request', 'tax', parcelSource)

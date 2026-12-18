@@ -1,15 +1,11 @@
 function parcelId(input) {
+  const keys = Object.keys(input);
+  if (keys.length !== 1 || !['parcel_id', 'request_identifier', 'parcel'].includes(keys[0]) ||
+      (keys[0] === 'parcel' && Object.keys(input.parcel ?? {}).join() !== 'parcel_identifier'))
+    throw Error('Expected only one direct parcel selector');
   const id = input.parcel_id ?? input.request_identifier ?? input.parcel?.parcel_identifier;
   if (typeof id !== 'string' || !/^\d{10}$/.test(id))
     throw Error('Expected a ten-digit El Paso schedule number');
-  if (
-    [input.request_identifier, input.parcel?.parcel_identifier].some(
-      (value) => value != null && value !== id,
-    )
-  ) {
-    throw Error('Conflicting parcel identifiers');
-  }
-  if (input.county && input.county !== 'El Paso') throw Error('Unexpected county');
   return id;
 }
 
@@ -32,7 +28,8 @@ async function captureCard({ input, tools }) {
   });
   if (response.status !== 200) throw Error('Assessor record HTTP ' + response.status);
   const card = response.json();
-  if (card.id !== id || card.parcel?.header?.par !== id || !card.active)
+  if (card.id !== id || card.parcel?.header?.par !== id || card.active !== true ||
+      card.parcel?.sections?.[0]?.[0]?.[0]?.id !== id)
     throw Error('Inactive or mismatched parcel');
   await tools.capture.save('card', response);
 }
@@ -44,11 +41,18 @@ function sales(table, id) {
   if (columns.some((i) => i < 0)) throw Error('Unexpected sales columns');
   return table.body
     .map((item) => {
-      if (item.subdata.find((c) => c.title === 'Schedule No')?.value !== id)
+      const schedules = item.subdata.filter(c => c.title === 'Schedule No');
+      if (schedules.length !== 1 || schedules[0].value !== id)
         throw Error('Sale parcel mismatch');
       const [date, amount, type, reception] = columns.map((i) => item.row[i]);
+      const detail = item.subdata.find((c) => c.title === 'Reception')?.value;
+      if (/^\d+$/.test(String(detail)) && String(detail) !== String(reception))
+        throw Error('Conflicting reception numbers');
       const parts = date?.match(/^(\d\d)\/(\d\d)\/(\d{4})$/);
       if (!parts) throw Error('Missing sale date');
+      const iso = parts[3] + '-' + parts[1] + '-' + parts[2];
+      if (new Date(iso + 'T00:00:00Z').toISOString().slice(0, 10) !== iso)
+        throw Error('Invalid sale date');
       const key = /^\d+$/.test(String(reception))
         ? String(reception)
         : 'date-' + parts[3] + parts[1] + parts[2];
@@ -68,7 +72,7 @@ async function history(id, tools) {
 export async function fetch({ input, tools }) {
   const id = parcelId(input);
   const { response, rows } = await history(id, tools);
-  const key = input.sale_key ?? rows[0]?.key;
+  const key = rows[0]?.key;
   if (rows.filter((row) => row.key === key).length !== 1)
     throw Error('Missing or ambiguous sale reception');
   await tools.capture.save('sales-' + key, response);

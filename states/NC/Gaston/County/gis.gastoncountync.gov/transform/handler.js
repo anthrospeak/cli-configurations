@@ -1,31 +1,3 @@
-const stateLayer =
-  'https://services.nconemap.gov/secure/rest/services/NC1Map_Parcels/FeatureServer/1/query'
-const stateWhere = (id) => "cntyname='Gaston' AND parno='" + id + "'"
-// A lagging OneMap snapshot sometimes retains a deed preceding the county's
-// latest transfer. Require the PIN, county number and complete situs to agree.
-function priorTransfer(data, p) {
-  const a = data.features?.[0]?.attributes
-  if (
-    data.exceededTransferLimit ||
-    data.features?.length !== 1 ||
-    a.parno !== p.PIN ||
-    a.altparno !== p.AKPAR ||
-    clean(a.siteadd) !== clean(p.PHYSSTRADD) ||
-    clean(a.sunit)
-  )
-    throw Error('OneMap parcel or situs mismatch')
-  if (!a.saledate) return null
-  const ref = /^Deed Book\/Page (\d+)\/(\d+)$/i.exec(a.sourceref)
-  const date = new Date(a.saledate).toISOString().slice(0, 10)
-  if (!ref || !p.SALEDATE) return null
-  const latest = new Date(p.SALEDATE).toISOString().slice(0, 10)
-  if (+ref[1] === +p.DEED_BOOK && +ref[2] === +p.DEED_PAGE) {
-    if (date !== latest) throw Error('Conflicting dates on one deed')
-    return null
-  }
-  if (date >= latest) throw Error('Ambiguous transfer order')
-  return { date, book: ref[1], page: ref[2] }
-}
 const endpoint =
   'https://gis.gastoncountync.gov/publicgis/rest/services/PublicGIS/Parcels/MapServer/11/query'
 const clean = (value) =>
@@ -49,9 +21,26 @@ const suffixes = {
   TRAIL: 'Trl',
   LOOP: 'Loop',
   WAY: 'Way',
+  RUN: 'Run',
+  PATH: 'Path',
+  WALK: 'Walk',
+  CROSSING: 'Xing',
+  RIDGE: 'Rdg',
+  TRACE: 'Trce',
+  ALLEY: 'Aly',
+  SQUARE: 'Sq',
+  POINT: 'Pt',
+  EXTENSION: 'Ext',
+  COVE: 'Cv',
 }
 function address(street, city, state, zip, unit = '') {
-  const parts = clean(street).replace(/\./g, '').split(' ')
+  const line = clean(street).replace(/\./g, '')
+  const secondary = /^(.+) (?:SUITE |STE |APT |UNIT |#)\s*([A-Z0-9-]+)$/.exec(line)
+  if (secondary && clean(unit)) throw Error('Ambiguous secondary address')
+  const parts = (secondary ? secondary[1] : line).split(' ')
+  const unitId = secondary ? secondary[2] : clean(unit).replace(/^#/, '')
+  const placeholder =
+    /\b(?:UNK|UNKNOWN|NONE|NULL|UNASSIGNED|UNNAMED|TBD|NA|N\/A|NO ADDRESS|NO SITUS|NOT AVAILABLE|NOT ASSIGNED|VACANT)\b/
   const number = parts.shift()
   const direction = /^(?:N|S|W|E|NE|NW|SE|SW)$/
   const pre = direction.test(parts[0]) ? parts.shift() : null
@@ -59,10 +48,17 @@ function address(street, city, state, zip, unit = '') {
   const last = parts.pop()
   const suffix = suffixes[last] || Object.values(suffixes).find((x) => x.toUpperCase() === last)
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
+    !/^(?!0+[A-Z]?$)\d+[A-Z]?$/.test(number) ||
     !suffix ||
     !parts.length ||
-    !city ||
+    typeof city !== 'string' ||
+    !/^[A-Z][A-Z '.-]*$/.test(clean(city)) ||
+    placeholder.test(clean(city)) ||
+    placeholder.test(line) ||
+    !/^[A-Z0-9 '-]+$/.test(parts.join(' ')) ||
+    !/[A-Z0-9]/.test(parts.join(' ')) ||
+    (unitId && (!/^[A-Z0-9-]+$/.test(unitId) || placeholder.test(unitId))) ||
+    /^(?:00000|99999)/.test(zip) ||
     !/^[A-Z]{2}$/.test(state) ||
     !/^\d{5}(?:-?\d{4})?$/.test(zip) ||
     /\b(?:UNIT|APT|STE)\b|#/.test(parts.join(' '))
@@ -77,7 +73,7 @@ function address(street, city, state, zip, unit = '') {
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     route_number: null,
-    unit_identifier: clean(unit).replace(/^#/, '') || null,
+    unit_identifier: unitId || null,
     city_name: clean(city),
     state_code: state,
     postal_code: String(zip).slice(0, 5),
@@ -89,10 +85,13 @@ function readParcel(data, id) {
     throw Error('Expected one unambiguous Gaston parcel')
   const p = data.features[0].attributes
   if (
+    !p ||
     p.PIN !== id ||
     !/^\d{4}-\d{2}-\d{4}$/.test(id) ||
     p.AKPAR !== p.PID ||
-    !p.AKPAR ||
+    typeof p.AKPAR !== 'string' ||
+    !/^[0-9]+$/.test(p.AKPAR) ||
+    /^0+$/.test(p.AKPAR) ||
     p.STATE !== 'NC' ||
     clean(p.WHOLE_ADDRESS) !== clean(p.PHYSSTRADD)
   )
@@ -100,23 +99,30 @@ function readParcel(data, id) {
   const situs = { ...address(p.PHYSSTRADD, p.POSTAL, p.STATE, p.ZIP), county_name: 'Gaston' }
   return { p, situs }
 }
+
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const request = input.captures.captures.find((c) => c.name === 'parcel').request
+  const captures = input.captures.captures
+  if (captures.length !== 1 || captures[0].name !== 'parcel')
+    throw Error('Expected one parcel capture')
+  const request = captures[0].request
   const id = /^PIN='([0-9-]+)'$/.exec(request.multiValueQueryString?.where?.[0])?.[1]
   if (
+    request.method !== 'GET' ||
     request.url !== endpoint ||
+    request.multiValueQueryString?.where?.length !== 1 ||
     !id ||
     [input.captures.request_identifier, input.parcel?.parcel_identifier].some(
       (x) => x != null && x !== id,
     )
   )
     throw Error('Unexpected Gaston parcel request')
-  const { p, situs } = readParcel(JSON.parse(await readCapture('parcel')), id)
+  const data = JSON.parse(await readCapture('parcel'))
+  const { p, situs } = readParcel(data, id)
   let sequence = 0
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + ++sequence, from, to })
-  async function put(type, data, name = type, source = 'source_http_request') {
+  async function put(type, data, name = type) {
     await writeJson(name, data)
-    await link(type + '_has_source_http_request', name, source)
+    await link(type + '_has_source_http_request', name, 'source_http_request')
     return name
   }
   await writeJson('source_http_request', request)
@@ -131,7 +137,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: manufactured ? 'ManufacturedHome' : p.YEARBLT > 0 ? 'Building' : 'LandParcel',
   }
   if (p.VacantImpro === 'Improved') property.build_status = 'Improved'
+  if (p.VacantImpro === 'Vacant' && !p.YEARBLT) property.build_status = 'VacantLand'
   if (residential) property.property_usage_type = 'Residential'
+  if (p.DESC1_DESC === 'Residential 1 Family' && p.VacantImpro === 'Improved')
+    property.number_of_units = 1
   if (manufactured)
     property.structure_form = /MULT/i.test(p.DESC1_DESC)
       ? 'ManufacturedHousingMultiWide'
@@ -152,6 +161,28 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_location', 'property', 'location')
   await put('parcel', { parcel_identifier: id })
   await link('property_has_parcel', 'property', 'parcel')
+  const rings = data.features[0].geometry?.rings
+  // The target holds a single exterior ring. Preserve holes and multipart geometry in the capture.
+  if (rings?.length === 1) {
+    const points = rings[0]
+    const first = points[0]
+    const last = points[points.length - 1]
+    if (
+      data.spatialReference?.wkid !== 4326 ||
+      points.length < 4 ||
+      first[0] !== last[0] ||
+      first[1] !== last[1] ||
+      points.some(
+        ([x, y]) =>
+          !Number.isFinite(x) || Math.abs(x) > 180 || !Number.isFinite(y) || Math.abs(y) > 90,
+      )
+    )
+      throw Error('Invalid parcel boundary')
+    await put('geometry', {
+      polygon: points.map(([longitude, latitude]) => ({ longitude, latitude })),
+    })
+    await link('parcel_has_geometry', 'parcel', 'geometry')
+  }
   const sqft = Math.round(p['Shape.STArea()'])
   const acres = p.DEEDAC > 0 ? p.DEEDAC : p.CALCAC
   if (acres > 0 || sqft > 0) {
@@ -186,11 +217,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       line = unit
       unit = ''
     }
-    const suite = /^(.+) (?:SUITE|STE|APT|UNIT|#)\s*(\S+)$/.exec(line)
-    if (suite && !unit) {
-      line = suite[1]
-      unit = suite[2]
-    }
     mail = address(
       line,
       p.CURR_CITY,
@@ -204,7 +230,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   let i = 0
   for (const raw of new Set([p.CURR_NAME1, p.CURR_NAME2])) {
     const name = clean(raw).replace(/(?: W\/ROS| &| LIFE ESTATE)$/, '')
-    if (!name) continue
+    if (!name || /\b(?:UNKNOWN|UNAVAILABLE|NONE|NULL|UNASSIGNED)\b/.test(name)) continue
     let type, data
     if (/\b(?:LLC|INC|CORP|LTD|LLP|LP|BANK|ASSOCIATION|COMPANY|CREDIT UNION)\b/.test(name)) {
       type = 'company'
@@ -239,9 +265,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (
     !Number.isInteger(p.parcel_year) ||
-    ![p.FMV_IMPRV, p.FMV_LAND, p.FMV_TOTAL, p.TOTVAL].every(Number.isFinite)
+    p.parcel_year < 1000 ||
+    p.parcel_year > 9999 ||
+    p.FMV_TOTAL !== p.FMV_IMPRV + p.FMV_LAND ||
+    ![p.FMV_IMPRV, p.FMV_LAND, p.FMV_TOTAL, p.TOTVAL].every((v) => Number.isFinite(v) && v >= 0)
   )
-    throw Error('Missing tax roll values')
+    throw Error('Missing or inconsistent tax roll values')
   await put('tax', {
     tax_year: p.parcel_year,
     property_building_amount: p.FMV_IMPRV,
@@ -253,8 +282,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     period_end_date: null,
   })
   await link('property_has_tax', 'property', 'tax')
+  if (clean(p.TAX_DISTRI)) {
+    await put('tax_jurisdiction', {
+      jurisdiction_name: p.TAX_DISTRI,
+      jurisdiction_type: / CITY$/.test(p.TAX_DISTRI) ? 'Municipal' : null,
+    })
+    await link('tax_has_tax_jurisdiction', 'tax', 'tax_jurisdiction')
+  }
+  if (!p.SALEDATE && (p.SALE_YEAR || p.SALE_MTH || p.SALE_DAY || p.SALESAMT > 0))
+    throw Error('Incomplete transfer date')
   if (p.SALEDATE) {
-    if (!p.SALEDATE) throw Error('No recorded transfer')
     const date = new Date(p.SALEDATE).toISOString().slice(0, 10)
     if (
       date !==
@@ -283,16 +320,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
   }
   if (p.YEARBLT > 0 && p.SQFT > 0 && p.VacantImpro === 'Improved') {
-    if (!(p.YEARBLT > 0 && p.SQFT > 0 && p.VacantImpro === 'Improved'))
-      throw Error('No documented construction')
-    await put('property_improvement', {
-      improvement_type: residential ? 'ResidentialConstruction' : 'GeneralBuilding',
-      improvement_status: 'Completed',
-      completion_date: null,
-      contractor_type: null,
-    })
-    await link('property_has_property_improvement', 'property', 'property_improvement')
-    // The roll gives the principal building's area and finished room counts, not individual room areas.
+    // Improved residential use and reported bedrooms or baths support a finished interior.
+    // SQFT describes the principal building. Room areas and basement finish are unspecified.
     const structure = {
       architectural_style_type: null,
       attachment_type: null,
@@ -344,6 +373,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       await put('structure', structure)
       await link('property_has_structure', 'property', 'structure')
     }
+    if (!residential || !(p.XBEDRM > 0 || p.XBATHS > 0)) return
     let index = 0
     async function spaces(type, count, detail = {}) {
       if (!Number.isInteger(count) || count < 0 || count > 100) throw Error('Unexpected room count')
@@ -396,23 +426,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await spaces('Bedroom', p.XBEDRM ?? 0)
     await spaces('Full Bathroom', p.XBATHS ?? 0)
     await spaces('Half Bathroom / Powder Room', p.XHBATHS ?? 0)
-  }
-  const source = input.captures.captures.find((c) => c.name === 'onemap')?.request
-  if (source?.url !== stateLayer || source.multiValueQueryString?.where?.[0] !== stateWhere(id))
-    throw Error('Wrong OneMap seed')
-  const earlier = priorTransfer(JSON.parse(await readCapture('onemap')), p)
-  const stateSource = 'source_http_request_onemap'
-  await writeJson(stateSource, source)
-  await link('property_has_source_http_request', 'property', stateSource)
-  if (earlier) {
-    const previous = await put(
-      'sales_history',
-      { ownership_transfer_date: earlier.date },
-      'sales_history_prior',
-      stateSource,
-    )
-    await link('property_has_sales_history', 'property', previous)
-    await put('deed', { book: earlier.book, page: earlier.page }, 'deed_prior', stateSource)
-    await link('sales_history_has_deed', previous, 'deed_prior')
   }
 }
