@@ -19,41 +19,80 @@ async function exhibits(tools, { matter_id, matter_guid }) {
   const rows = []
   $('#ctl00_ContentPlaceHolder1_lblAttachments2 a').each((_, a) => {
     const label = $(a).text().trim()
-    // Subordination exhibits can identify an earlier mortgage in their recitals.
-    if (!/\b(?:mortgage|mort|subordination)\b/i.test(label) || /release|satisfaction|assignment|draft|amendment|omb[. ]?review/i.test(label)) return
+    // Candidate original instruments only. Verify the recording stamp and grant in transform.
+    if (!/\b(?:mortgage|mort)\b/i.test(label) || /release|satisfaction|assignment|subordination|modification|draft|amendment|omb[. ]?review/i.test(label)) return
     const path = $(a).attr('href')
     const match = /^View\.ashx\?M=F&ID=(\d+)&GUID=([a-f0-9-]+)(?:&G=[a-f0-9-]+)?$/i.exec(path)
     if (!match || !guid.test(match[2])) throw Error('Unexpected mortgage attachment link')
     rows.push({ matter_id, matter_guid, request_identifier: match[1], path })
   })
-  return { response, rows }
+  return { response, rows, $ }
 }
 
-// Each matter supplies a candidate parcel_id. The transform verifies the collateral
-// against that parcel. Not every exhibit on an agenda contains a recorded loan.
-// Pinellas STRAP order in the statewide cadastral file is range, township, section.
-function parcelId(row) {
-  const id = row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier
-  if (typeof id !== 'string' || !/^(?:[A-Z0-9]{18}|\d{2} \d{2} \d{2} [A-Z0-9]{5} [A-Z0-9]{3} [A-Z0-9]{4})$/i.test(id.trim())) {
-    throw Error('Expected a Pinellas STRAP or statewide parcel_id')
-  }
-  return id.trim().replace(/ /g, '').toUpperCase()
+const form = obj => Object.entries(obj).map(([k,v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&')
+const ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36'
+async function search(tools, url, fields) {
+  const response = await tools.http.request({
+    method: 'POST', url, body: form(fields),
+    headers: { 'User-Agent': ua, 'Content-Type': 'application/x-www-form-urlencoded' }
+  })
+  if (response.status !== 200) throw Error(url + ' HTTP ' + response.status)
+  return response
 }
 
-
-export async function list({ params, tools }) {
-  if (!Array.isArray(params.matters) || !params.matters.length) throw Error('Supply params.matters')
+// The public legislative search filters by year. Use Final Action, not file
+// creation or a presumed mortgage recording date, for the inclusive bounds.
+export async function list({ from, to, params, tools }) {
+  if (Object.keys(params || {}).length || ![from, to].every(day =>
+      typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(day) &&
+      Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day)) ||
+      from > to || from.slice(0,4) !== to.slice(0,4)) throw Error('Search one calendar year at a time without parameters')
+  const year = from.slice(0,4)
+  const page = await get(tools, 'Legislation.aspx')
+  const $ = tools.cheerio.load(page.text())
+  const fields = {}
+  $('input[name]').each((_, el) => {
+    const type = $(el).attr('type')
+    if (type === 'hidden' || type === 'text' || $(el).attr('checked')) {
+      fields[$(el).attr('name')] = $(el).attr('value') || (type === 'checkbox' ? 'on' : '')
+    }
+  })
+  const prefix = 'ctl00$ContentPlaceHolder1$'
+  const index = $('#ctl00_ContentPlaceHolder1_lstYears_DropDown li').toArray().findIndex(el => $(el).text().trim() === year)
+  if (index < 0 || !fields.__VIEWSTATE) throw Error('Legislative search form or year unavailable')
+  fields[prefix + 'txtSearch'] = 'mortgage'
+  fields[prefix + 'lstYears'] = year
+  fields.ctl00_ContentPlaceHolder1_lstYears_ClientState = JSON.stringify({
+    text: year, value: year, checkedIndices: [], checkedItemsText: '', logEntries: [], selectedIndex: index
+  })
+  fields.__EVENTTARGET = prefix + 'btnSearch'
+  const results = tools.cheerio.load((await search(tools, root + 'Legislation.aspx', fields)).text())
+  const total = results('.rmText').first().text().match(/^([\d,]+) records?$/i)
+  const items = results('a[id$="_hypFile"]').toArray()
+  if (!total || items.length !== Number(total[1].replace(/,/g,''))) throw Error('Incomplete legislative search results')
   const rows = []
-  for (const matter of params.matters) {
-    const parcel_id = parcelId(matter)
-    const result = await exhibits(tools, matter)
-    for (const { path, ...row } of result.rows) rows.push({ ...row, parcel_id })
+  for (const a of items) {
+    const cells = results(a).closest('tr').children('td')
+    const date = cells.eq(4).text().trim()
+    if (!date) continue
+    const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(date)
+    if (!parts) throw Error('Invalid Final Action date')
+    const iso = [parts[3], parts[1].padStart(2,'0'), parts[2].padStart(2,'0')].join('-')
+    if (iso < from || iso > to) continue
+    const match = /^LegislationDetail\.aspx\?ID=(\d+)&GUID=([a-f0-9-]+)/i.exec(results(a).attr('href'))
+    if (!match) throw Error('Unexpected matter link')
+    const matter = await exhibits(tools, { matter_id: match[1], matter_guid: match[2] })
+    if (matter.$('#ctl00_ContentPlaceHolder1_lblPassed2').text().trim() !== date ||
+        matter.$('#ctl00_ContentPlaceHolder1_lblFile2').text().trim() !== results(a).text().trim()) throw Error('Matter changed during search')
+    for (const { path, ...identity } of matter.rows) rows.push(identity)
   }
   return rows
 }
 
-export async function fetch({ input, tools }) {
-  const strap = parcelId(input)
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params || {}).length || Object.keys(input).sort().join() !== 'matter_guid,matter_id,request_identifier' ||
+      ![input.matter_guid, input.matter_id, input.request_identifier].every(v => typeof v === 'string') ||
+      !/^\d+$/.test(input.request_identifier)) throw Error('Expected only legislative matter and attachment identifiers')
   const { response, rows } = await exhibits(tools, input)
   const attachment = rows.find(row => row.request_identifier === input.request_identifier)
   if (!attachment) throw Error('No matching mortgage exhibit on this agenda')
@@ -61,14 +100,4 @@ export async function fetch({ input, tools }) {
   if (pdf.body.subarray(0, 5).toString() !== '%PDF-') throw Error('Expected recorded mortgage PDF')
   await tools.capture.save('agenda', response)
   await tools.capture.save('mortgage', pdf)
-  const detail = await tools.http.request({
-    method: 'GET',
-    url: 'https://www.pcpao.gov/property-details',
-    multiValueQueryString: { s: [strap] },
-    headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36' }
-  })
-  if (detail.status !== 200) throw Error('Property Appraiser HTTP ' + detail.status)
-  const actual = detail.text().match(/\bvar\s+g_strap\s*=\s*["']([A-Z0-9]{18})["']/i)?.[1]
-  if (actual !== strap) throw Error('Mismatched or missing Pinellas parcel')
-  await tools.capture.save('property-detail', detail)
 }

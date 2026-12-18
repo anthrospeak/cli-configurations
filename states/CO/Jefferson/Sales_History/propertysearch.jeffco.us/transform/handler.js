@@ -1,4 +1,4 @@
-const assessor = 'https://propertysearch.jeffco.us/api/';
+const service = 'https://propertysearch.jeffco.us/api/';
 const clean = (s) =>
   String(s ?? '')
     .trim()
@@ -13,6 +13,16 @@ function site(street, cityZip, county = 'Jefferson') {
   const tokens = clean(street).toUpperCase().replace(/\./g, '').split(' ');
   const number = tokens.shift();
   check(locality && /^\d+[A-Z]?$/.test(number) && +number !== 0, 'Invalid property address');
+  const missing =
+    /\b(?:UNKNOWN|NONE|NULL|UNASSIGNED|UNAVAILABLE|NOT ASSIGNED|PENDING|NO NAME|NO NUMBER|UNNAMED|TBD|UNDETERMINED|VACANT|UNINCORPORATED|UNADDRESSED|NOT AVAILABLE|NO (?:SITUS|ADDRESS|STREET)|N\/?A)\b/;
+  check(
+    !/^0+[A-Z]?$/.test(number) &&
+      !missing.test(tokens.join(' ')) &&
+      !missing.test(locality[1]) &&
+      !/^(00000|99999)$/.test(locality[3]) &&
+      (!county || locality[2] === 'CO'),
+    'Missing or placeholder situs',
+  );
   const dir = /^(N|NE|E|SE|S|SW|W|NW)$/;
   const pre = tokens.length > 1 && dir.test(tokens[0]) ? tokens.shift() : null;
   const unitAt = tokens.findIndex((t) => /^(?:UNIT|APT|STE|SUITE|#.*)$/.test(t));
@@ -32,7 +42,9 @@ function site(street, cityZip, county = 'Jefferson') {
   if (suffix) tokens.pop();
   check(
     tokens.length &&
-      (unitAt < 0 || /^[A-Z\d-]+$/.test(unit)) &&
+      tokens.every((t) => /^[A-Z0-9'-]+$/.test(t)) &&
+      /[A-Z]/.test(tokens.join(' ')) &&
+      (unitAt < 0 || (/^[A-Z\d-]+$/.test(unit) && !missing.test(unit))) &&
       !tokens.some((t) => dir.test(t)) &&
       !tokens.slice(0, -1).some((t) => suffixes.some((s) => s.toUpperCase() === t)),
     'Ambiguous street or unit',
@@ -61,19 +73,36 @@ async function collect(id, read) {
     typeof id === 'string' && /^\d{2}-\d{3}-\d{2}-\d{3}$/.test(id),
     'Expected a Jefferson parcel ID string',
   );
-  const lookup = await read('index', assessor + 'ain', { ain: [id] });
+  const lookup = await read('index', service + 'ain', { ain: [id] });
   const row = lookup.items?.[0];
   check(
-    lookup.totalCount === 1 &&
+    lookup.success === true &&
+      lookup.responseStatus === 200 &&
+      lookup.uri === 'api/ain?ain=' + id &&
+      lookup.totalCount === 1 &&
+      lookup.filteredCount === 1 &&
       lookup.items.length === 1 &&
-      row.ain === id &&
+      row?.ain === id &&
+      typeof row.pin === 'string' &&
+      typeof row.uniquePropertyId === 'string' &&
       /^\d+$/.test(row.pin) &&
       /^[\w-]+$/.test(row.uniquePropertyId),
-    'Ambiguous or missing assessor match',
+    'Ambiguous or missing parcel match',
   );
   const { pin, uniquePropertyId: key } = row;
-  async function api(name, path, root = assessor) {
-    const data = await read(name, root + path);
+  function verifyKeys(obj) {
+    if (!obj || typeof obj !== 'object') return;
+    check(
+      (obj.uniquePropertyId == null || obj.uniquePropertyId === key) &&
+        (obj.pin == null || obj.pin === pin) &&
+        (obj.ain == null || obj.ain === id),
+      'Conflicting parcel identifier',
+    );
+    for (const child of Object.values(obj)) verifyKeys(child);
+  }
+  async function api(name, path) {
+    const data = await read(name, service + path);
+    verifyKeys(data);
     check(data.success === true && data.responseStatus === 200, 'Invalid response for ' + name);
     return data;
   }
@@ -82,6 +111,14 @@ async function collect(id, read) {
       p?.ain === id &&
         p.pin === pin &&
         p.uniquePropertyId === key &&
+        typeof p.propertyAddress === 'string' &&
+        typeof row.city === 'string' &&
+        clean(row.city) &&
+        typeof row.postalCode === 'string' &&
+        /^\d{5}(-\d{4})?$/.test(row.postalCode) &&
+        (p.city == null || clean(p.city) === clean(row.city)) &&
+        (p.postalCode == null || p.postalCode === row.postalCode) &&
+        p.addressNumber === parseInt(clean(p.propertyAddress), 10) &&
         clean(p.propertyAddress) === clean(row.propertyAddress) &&
         clean(p.propertyCityStateZip) === clean(row.city) + ', CO ' + row.postalCode,
       'Parcel or situs conflict',
@@ -92,40 +129,74 @@ async function collect(id, read) {
   const address = site(card.propertyAddress, card.propertyCityStateZip);
   async function list(name, type = name, param = key) {
     const rows = (await api(name, type + '/' + param))[type + 'DetailsList'];
-    check(Array.isArray(rows) && rows.every((x) => x.pin === pin), 'Detail PIN mismatch for ' + name);
+    check(
+      Array.isArray(rows) && rows.every((x) => x.pin === pin),
+      'Detail PIN mismatch for ' + name,
+    );
     return rows;
   }
   const legal = await list('legal', 'legalDescription');
   check(legal.length > 0, 'No legal description');
   const result = { id, card, address, legal };
   result.sales = await list('transfers', 'transfer');
+  const documents = new Set();
+  for (const sale of result.sales) {
+    check(
+      typeof sale.docNumber === 'string' &&
+        clean(sale.docNumber) &&
+        !documents.has(sale.docNumber) &&
+        /^\d{4}-\d{2}-\d{2}T/.test(sale.docDate) &&
+        Number.isFinite(Date.parse(sale.docDate)) &&
+        new Date(sale.docDate.slice(0, 10)).toISOString().slice(0, 10) ===
+          sale.docDate.slice(0, 10) &&
+        (sale.consideration == null ||
+          (Number.isFinite(sale.consideration) && sale.consideration >= 0)),
+      'Invalid or duplicate transfer',
+    );
+    documents.add(sale.docNumber);
+  }
   return result;
 }
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const capture = (name) => input.captures.captures.find((c) => c.name === name);
+  const captures = input.captures.captures;
+  const capture = (name) => captures.find((c) => c.name === name);
   const id = capture('index')?.request.multiValueQueryString?.ain?.[0];
   check(
     [input.captures.request_identifier, input.parcel?.parcel_identifier].every(
       (v) => v == null || v === id,
     ),
-    'Wrong requested parcel',
+    'Requested parcel conflicts with capture',
   );
-  const data = await collect(id, async (name, url) => {
+  const used = new Set();
+  const data = await collect(id, async (name, url, query) => {
     const req = capture(name)?.request;
-    check(req?.url === url && req.method === 'GET', 'Unexpected source for ' + name);
+    check(
+      !used.has(name) &&
+        req?.url === url &&
+        req.method === 'GET' &&
+        JSON.stringify(req.multiValueQueryString || {}) === JSON.stringify(query || {}),
+      'Unexpected source for ' + name,
+    );
+    used.add(name);
     return JSON.parse(await readCapture(name));
   });
+  check(used.size === captures.length, 'Unexpected extra capture');
   const { address, card, legal } = data;
   let serial = 0;
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + ++serial });
   const source = (k) => 'source_http_request_' + k.replace(/-/g, '_').toLowerCase();
   for (const { name, request } of input.captures.captures) {
     await writeJson(source(name), request);
-    await link('source_http_request_has_source_document', source(name), input.capture_documents[name]);
+    await link(
+      'source_http_request_has_source_document',
+      source(name),
+      input.capture_documents[name],
+    );
   }
   async function emit(type, name, value, ...sources) {
     await writeJson(name, value);
-    for (const k of new Set(sources)) await link(type + '_has_source_http_request', name, source(k));
+    for (const k of new Set(sources))
+      await link(type + '_has_source_http_request', name, source(k));
     return name;
   }
   await emit('normalized_address', 'normalized_address', address, 'index', 'card');
@@ -186,11 +257,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       (r.deedTypeDescription === 'Other' && r.consideration > 0),
   );
   sales.sort((a, b) => b.docDate.localeCompare(a.docDate));
-  const seen = new Set();
   for (const [i, r] of sales.entries()) {
     const date = r.docDate?.split('T')[0];
-    check(/^\d{4}-\d\d-\d\d$/.test(date) && !seen.has(r.docNumber), 'Invalid or duplicate transfer');
-    seen.add(r.docNumber);
     const sale = { ownership_transfer_date: date };
     if (r.consideration > 0) sale.purchase_price_amount = r.consideration;
     const name = await emit('sales_history', 'sales_history_' + i, sale, 'transfers');
