@@ -1,0 +1,336 @@
+const tidy = (value) =>
+  String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+const upper = (value) => tidy(value).toUpperCase()
+const parcelKey = (value) => tidy(value).replace(/ /g, '')
+function street(value) {
+  const tokens = upper(value).replace(/\./g, '').split(' ')
+  const cardinal = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W' }
+  if (tokens.length > 3 && cardinal[tokens.at(-1)])
+    tokens[tokens.length - 1] = cardinal[tokens.at(-1)]
+  const street_number = tokens.shift()
+  const direction = /^(N|S|E|W|NE|SE|NW|SW)$/
+  const post = direction.test(tokens.at(-1)) ? tokens.pop() : null
+  const pre = direction.test(tokens[0]) && tokens.length > 2 ? tokens.shift() : null
+  const names = {
+    AVENUE: 'AVE',
+    VALLEY: 'VLY',
+    GROVE: 'GRV',
+    CIRCLE: 'CIR',
+    COURT: 'CT',
+    DRIVE: 'DR',
+    STREET: 'ST',
+    LANE: 'LN',
+    ROAD: 'RD',
+    BOULEVARD: 'BLVD',
+    PLACE: 'PL',
+    PARKWAY: 'PKWY',
+    TRAIL: 'TRL',
+    HIGHWAY: 'HWY',
+    TERRACE: 'TER',
+  }
+  let suffix = names[tokens.at(-1)] || tokens.at(-1)
+  if (
+    tokens.length > 1 &&
+    /^(AVE|CIR|CT|DR|ST|LN|RD|BLVD|PL|PKWY|TRL|HWY|TER|WAY|TRCE|PT|CV|LOOP|PASS|PATH|RDG|RUN|GLN|SQ|BND|GRV|VLY|XING)$/.test(
+      suffix,
+    )
+  )
+    tokens.pop()
+  else suffix = null
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(street_number) ||
+    !tokens.length ||
+    !suffix ||
+    !/^[A-Z0-9][A-Z0-9 '-]*$/.test(tokens.join(' ')) ||
+    /\b(?:NW|NE|SE|SW|N|W|E|S|UNK|BLDG|LOT|TRLR|INVALID|REDACTED|PENDING|CONFIDENTIAL|MULTIPLE|UNDEFINED|NOT ASSIGNED|TEST)\b|^X+$/.test(
+      tokens.join(' '),
+    ) ||
+    /[;,&/]|\bP\.?O\.? BOX\b/i.test(value) ||
+    !/[A-Z]/.test(tokens.join(' ')) ||
+    /\b(UNKNOWN|UNASSIGNED|VACANT|TBD|NONE|NULL|NA|N\/A|NO ADDRESS|NO SITUS|NOT AVAILABLE|UNDETERMINED|UNNAMED|UNADDRESSED|NO NAME|NOT ASSIGNED|NO STREET|ADDRESS PENDING|UNAVAILABLE)\b/.test(
+      upper(value),
+    ) ||
+    /#|\b(APT|STE|SUITE|UNIT|BLDG)\b/i.test(value)
+  )
+    throw Error('Missing street or ambiguous unit')
+  return {
+    street_number,
+    street_name: tokens.join(' '),
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+  }
+}
+function situs(card) {
+  const city = upper(card.PropCity)
+  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(tidy(card.PropZip))
+  if (
+    upper(card.PropState) !== 'AL' ||
+    !zip ||
+    (zip && !/^35\d{3}$/.test(zip[1])) ||
+    (city &&
+      (!/^[A-Z][A-Z '-]+$/.test(city) ||
+        /^(UNKNOWN|NONE|NULL|NA|N A|UNASSIGNED|NOT AVAILABLE|TBD|UNK|INVALID|UNAVAILABLE|PENDING|REDACTED|X+)$/.test(
+          city,
+        )))
+  )
+    throw Error('Invalid property locality')
+  let line = upper(card.PropAddr1)
+  const unit = /(?:^|\s)(?:APT\.?|UNIT|STE\.?|SUITE|#)\s*#?([A-Z0-9-]+)$/
+  const inline = unit.exec(line)
+  const second = upper(card.PropAddr2)
+  const other = unit.exec(second)
+  if ((second && (!other || other.index !== 0)) || (inline && other && inline[1] !== other[1]))
+    throw Error('Ambiguous property unit')
+  if (inline) line = line.slice(0, inline.index)
+  const unit_identifier = inline?.[1] || other?.[1] || null
+  if (
+    unit_identifier &&
+    (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit_identifier) ||
+      /^(0+|NONE|NA|TBD|UNKNOWN|NULL|INVALID|UNK|UNASSIGNED|REDACTED|CONFIDENTIAL|PENDING)$/.test(
+        unit_identifier,
+      ))
+  )
+    throw Error('Invalid property unit')
+  const legal = upper([card.MetesBounds, card.SubDiv1, card.SubDiv2].join(' '))
+  if (
+    (tidy(card.CondoUnits) && upper(card.CondoUnits) !== unit_identifier) ||
+    (tidy(card.CondoName) || /\bCONDO(?:S|MINIUMS?)?\b/.test(legal) || /\b(?:UNIT|APT|SUITE) #?[A-Z0-9]/.test(legal)) &&
+    (!unit_identifier ||
+      [...legal.matchAll(/\b(?:UNIT|APT|SUITE) #?([A-Z0-9-]+)/g)].some(
+        (m) => m[1] !== unit_identifier,
+      ))
+  )
+    throw Error('Missing or conflicting condominium unit')
+  return {
+    ...street(line.replace(/,$/, '')),
+    unit_identifier,
+    city_name: city || null,
+    state_code: upper(card.PropState),
+    postal_code: zip?.[1] || null,
+    plus_four_postal_code: zip?.[2] && zip[2] !== '0000' ? zip[2] : null,
+    county_name: 'Shelby',
+    country_code: 'US',
+    route_number: null,
+  }
+}
+async function assessment({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  if (new Set(captures.map((c) => c.name)).size !== captures.length)
+    throw Error('Duplicate captures')
+  const used = new Set()
+  const req = (name) => captures.find((c) => c.name === name)?.request
+  const parcelno = req('years')?.json?.parcelno
+  if (
+    typeof parcelno !== 'string' ||
+    !/^\d{2} \d \d{2} \d \d{3} \d{3}\.\d{3}$/.test(parcelno) ||
+    req('years').json.proptype !== 'RP'
+  )
+    throw Error('Invalid parcel request')
+  const id = parcelKey(parcelno)
+  const host = 'https://ptcexpress.shelbyal.com'
+  async function rows(name, method, year, building) {
+    used.add(name)
+    const request = req(name),
+      body = request?.json
+    const records = JSON.parse(await readCapture(name))
+    if (
+      request?.url !== host + '/Get' + method ||
+      request.method !== 'POST' ||
+      body?.parcelno !== parcelno ||
+      body.tenantUrl !== 'https://ptc.shelbyal.com' ||
+      body.expressUrl !== host ||
+      body.reserved !== '' ||
+      Object.keys(body).sort().join() !==
+        [
+          'tenantUrl',
+          'expressUrl',
+          'parcelno',
+          'reserved',
+          ...(name === 'years' ? ['proptype'] : []),
+          ...(year != null || name === 'payments' ? ['recordyear'] : []),
+          ...(building ? ['bldgid'] : []),
+          ...(method === 'TaxDetail' ? ['receiptnum'] : []),
+        ]
+          .sort()
+          .join() ||
+      (year != null && body.recordyear !== year) ||
+      (building && body.bldgid !== building.Id) ||
+      !Array.isArray(records) ||
+      records.some(
+        (r) =>
+          (name !== 'years' && !r.ParcelNo && !r.ParcelNum) ||
+          [r.ParcelNo, r.ParcelNum].some(
+            (v) => v != null && (typeof v !== 'string' || v.trim() !== parcelno),
+          ) ||
+          (year != null && r.RecordYear !== year) ||
+          (building &&
+            (r.BldgNo !== building.BldgNo ||
+              [r.BuildingId, r.BldgId].some((v) => v != null && v !== building.Id))),
+      )
+    )
+      throw Error('Conflicting ' + name + ' evidence')
+    return records
+  }
+  const years = await rows('years', 'ParcelSpecificSearchYears')
+  const values = years.map((r) => r.RecordYear)
+  if (
+    !values.length ||
+    values.some((y) => !Number.isInteger(y) || y < 1900) ||
+    new Set(values).size !== values.length
+  )
+    throw Error('Missing or ambiguous assessment years')
+  const year = Math.max(...values)
+  const cards = await rows('current', 'ParcelDetail', year)
+  if (cards.length !== 1) throw Error('Missing or duplicate current parcel')
+  const current = cards[0],
+    address = situs(current)
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
+  const source = (name) => 'source_http_request_' + name.replace(/-/g, '_')
+  for (const { name, request } of captures) {
+    await writeJson(source(name), request)
+    if (!input.capture_documents?.[name]) throw Error('Missing document')
+    await link(
+      'source_http_request_has_source_document',
+      source(name),
+      input.capture_documents[name],
+    )
+  }
+  async function emit(type, name, fields, ...sources) {
+    await writeJson(name, fields)
+    for (const n of sources) await link(type + '_has_source_http_request', name, source(n))
+  }
+  await emit('normalized_address', 'normalized_address', address, 'current')
+  async function property(extra = {}, ...sources) {
+    const legal = tidy(current.MetesBounds)
+    await emit(
+      'property',
+      'property',
+      {
+        parcel_identifier: id,
+        property_type: 'LandParcel',
+        property_legal_description_text: legal || null,
+        subdivision: tidy(current.SubDiv1) || undefined,
+        ...extra,
+      },
+      'current',
+      ...sources,
+    )
+    await link('property_has_address', 'property', 'normalized_address')
+    const field = (v) => (tidy(v) && !/^0+(\.0+)?$/.test(tidy(v)) ? tidy(v) : null)
+    const printedLot = /^LOT\s+([0-9]+[A-Z]?)(?=\s|$)/i.exec(legal)?.[1]
+    if (printedLot && field(current.Lot1) && printedLot !== field(current.Lot1))
+      throw Error('Conflicting lot')
+    const lot =
+      /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(legal)?.[1] ||
+      [field(current.Lot1), field(current.Lot2)].filter(Boolean).join(' & ') ||
+      printedLot ||
+      null
+    await emit(
+      'location',
+      'location',
+      {
+        lot,
+        block: field(current.Block1) || /\bBLK (\w+)/.exec(legal)?.[1] || null,
+        section: field(current.Sec1),
+        township: field(current.Township1),
+        range: field(current.Range1),
+      },
+      'current',
+    )
+    await link('property_has_location', 'property', 'location')
+  }
+  function complete() {
+    if (used.size !== captures.length) throw Error('Unexpected evidence')
+  }
+  return { id, req, emit, link, rows, year, years, current, address, property, complete }
+}
+function deedNumber(d) {
+  const printed = tidy(d.InstrNum)
+  const linked = /[?&]lq=Instrument%3A%22(\d+)%22$/i.exec(tidy(d.DeedUrl))?.[1]
+  if (printed && linked && printed !== linked) throw Error('Conflicting deed numbers')
+  // Older URL targets can disagree with the printed ledger. Never manufacture an instrument number from the URL.
+  const instrument = printed
+  const book = tidy(d.DBook), page = tidy(d.DPage)
+  if (instrument && (!/^\d+$/.test(instrument) || /^0+$/.test(instrument) ||
+      (book && /^\d{4}$/.test(book) && !instrument.startsWith(book)) ||
+      (page && /^\d+$/.test(page) && !instrument.endsWith(page))))
+    throw Error('Inconsistent instrument')
+  return instrument
+}
+
+async function transfers(c) {
+  const deeds = await c.rows('deeds', 'DeedDetail')
+  const instruments = await c.rows('instruments', 'LegalInstrByParcelNo')
+  for (const row of instruments) {
+    if (row.InstNbr && typeof row.InstNbr !== 'string') throw Error('Invalid instrument')
+  }
+  if (!deeds.length) throw Error('No sale history')
+  if (
+    new Set(deeds.map((d) => d.Id)).size !== deeds.length ||
+    deeds.some((d) => !Number.isSafeInteger(d.Id))
+  )
+    throw Error('Duplicate or missing deed key')
+  deeds.sort((a, b) => b.SaleDate.localeCompare(a.SaleDate))
+  for (const [i, d] of deeds.entries()) {
+    if (
+      typeof d.SaleDate !== 'string' ||
+      !/^\d{4}-\d\d-\d\d(?:T00:00:00(?:\.000)?Z)?$/.test(d.SaleDate)
+    )
+      throw Error('Invalid sale date')
+    if (d.InstrNum != null && typeof d.InstrNum !== 'string') throw Error('Invalid instrument type')
+    if (d.SalePrice != null && (!Number.isFinite(d.SalePrice) || d.SalePrice < 0))
+      throw Error('Invalid sale price')
+    const date = d.SaleDate.slice(0, 10)
+    if (
+      /^(?:1899-12-30|1900-01-01|0000-|0001-)/.test(date) ||
+      !/^\d{4}-\d\d-\d\d$/.test(date) ||
+      new Date(date).toISOString().slice(0, 10) !== date
+    )
+      throw Error('Invalid transfer date')
+    const instrument = deedNumber(d)
+    const matching = instruments.filter(r => instrument && tidy(r.InstNbr) === instrument)
+    if (matching.some(r => r.InstDate && r.InstDate.slice(0,10) !== date))
+      throw Error('Conflicting instrument date')
+    const sale = 'sales_history_' + i
+    await c.emit(
+      'sales_history',
+      sale,
+      {
+        ownership_transfer_date: date,
+        purchase_price_amount:
+          d.SalePrice > 0 &&
+          (!d.Consideration || d.Consideration === d.SalePrice) &&
+          d.IsFullDeed === 1 &&
+          !(d.NumParcels > 1 || d.MultiParcel || d.ParcelCount > 1)
+            ? d.SalePrice
+            : undefined,
+      },
+      'deeds',
+      ...(matching.length ? ['instruments'] : []),
+    )
+    // The Sales History schema allows one primary transfer link.
+    if (i === 0) {
+      await c.link('property_has_sales_history', 'property', sale)
+      await c.link('sales_history_has_file', sale, 'file')
+    }
+
+  }
+}
+
+export async function handler(ctx) {
+  const c = await assessment(ctx)
+  await c.property()
+  await c.emit(
+    'file',
+    'file',
+    { name: 'Shelby County deeds ' + c.id, original_url: c.req('deeds').url },
+    'deeds',
+  )
+  await c.link('property_has_file', 'property', 'file')
+  await transfers(c)
+  c.complete()
+}
