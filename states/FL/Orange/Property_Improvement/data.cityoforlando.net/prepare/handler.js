@@ -1,12 +1,14 @@
-function parcel(row) {
-  const id = row.parcel_id ?? row.parcel?.parcel_identifier ?? row.request_identifier;
-  if (typeof id !== 'string' || !/^\d{6}[A-Z0-9]{9}$/.test(id))
-    throw Error('Expected the 15-character OCPA parcel ID in range-township-section order');
-  return id;
+function permit(rows,id) {
+  if (!Array.isArray(rows) || rows.length!==1 || !/^[A-Z0-9][A-Z0-9.-]+$/i.test(id) ||
+      rows[0].permit_number!==id || typeof rows[0].parcel_number!=='string' ||
+      !/^\d{6}[A-Z0-9]{9}$/.test(rows[0].parcel_number)) throw Error('No unique single-parcel permit');
+  const row=rows[0];
+  const date=row.issue_permit_date;
+  if (!/^\d{4}-\d{2}-\d{2}T00:00:00(?:\.000)?$/.test(date) ||
+      !Number.isFinite(Date.parse(date+'Z')) || new Date(date+'Z').toISOString().slice(0,10)!==date.slice(0,10) ||
+      !row.permit_address) throw Error('Missing or invalid issued permit evidence');
+  return row;
 }
-
-// The lexicon has one property_improvement_has_address per group.
-// List one record per issued permit; parcel-only fetch selects the latest.
 const endpoint = 'https://data.cityoforlando.net/resource/ryhf-m453.json';
 const fields =
   'parcel_number,permit_number,permit_address,issue_permit_date,application_type,application_status,worktype';
@@ -30,7 +32,8 @@ async function search(tools, filter, limit, offset = 0, exact = {}) {
   return response;
 }
 
-export async function list({ from, to, tools }) {
+export async function list({ params, from, to, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected parameters')
   const filter = "issue_permit_date BETWEEN '" + from + "T00:00:00' AND '" + to + "T23:59:59.999'";
   const records = [];
   for (let offset = 0; ; offset += 1000) {
@@ -38,22 +41,20 @@ export async function list({ from, to, tools }) {
     for (const row of rows) {
       // Omit combined/multiple parcel references instead of guessing the parcel.
       if (!/^\d{6}[A-Z0-9]{9}$/.test(row.parcel_number)) continue;
-      records.push({ request_identifier: row.parcel_number, permit_number: row.permit_number });
+      if (/^[A-Z0-9][A-Z0-9.-]+$/i.test(row.permit_number)) records.push({request_identifier:row.permit_number});
     }
     if (rows.length < 1000) return records;
+    if (offset>=9000) throw Error('Narrow date range');
   }
 }
 
-export async function fetch({ input, tools }) {
-  const id = parcel(input);
-  const exact = { parcel_number: [id] };
-  if (input.permit_number != null) {
-    if (!/^[A-Za-z0-9._ -]+$/.test(input.permit_number)) throw Error('Invalid permit number');
-    exact.permit_number = [input.permit_number];
-  }
-  const response = await search(tools, null, 1, 0, exact);
-  const [row] = response.json();
-  if (row?.parcel_number !== id || (input.permit_number && input.permit_number !== row.permit_number))
-    throw Error('No matching issued City of Orlando permit');
-  await tools.capture.save('permit', response);
+
+export async function fetch({ params, input, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected parameters')
+  const id=input.request_identifier;
+  if(Object.keys(input).length!==1 || typeof id!=='string' || !/^[A-Z0-9][A-Z0-9.-]+$/i.test(id))
+    throw Error('Use a permit identifier only');
+  const response=await search(tools,null,2,0,{permit_number:[id]});
+  permit(response.json(),id);
+  await tools.capture.save('permit',response);
 }

@@ -141,21 +141,24 @@ const rows = ($, id) =>
     .filter((r) => r.length)
 
 function street(line, city, zip, plus = null) {
-  const tokens = upper(line).split(' ')
+  if (!/^[A-Z][A-Z '-]*$/.test(upper(city)) || !/^(?!00000|99999)\d{5}$/.test(zip) ||
+      /\b(?:UNKNOWN|NONE|UNASSIGNED|NO ADDRESS|NO SITUS|NOT ASSIGNED|UNAVAILABLE|TBD|NULL|VACANT|UNNAMED|REDACTED|NOT AVAILABLE|UNDETERMINED|UNDEVELOPED|PLACEHOLDER|P\.?O\.? BOX|N\/A)\b/i.test(line + ' ' + city))
+    throw Error('Missing or placeholder address')
+  const tokens = upper(line).replace(/ #\s*(\w+)$/, ' UNIT $1').split(' ')
   const unit = /^(?:APT|UNIT|STE|#)$/.test(tokens[tokens.length - 2]) ? tokens.splice(-2)[1] : null
   const number = tokens.shift()
   const direction = /^(N|S|E|W|NW|NE|SE|SW)$/
   const pre = direction.test(tokens[0]) ? tokens.shift() : null
   const post = direction.test(tokens[tokens.length - 1]) ? tokens.pop() : null
   const suffix =
-    'Dr Ln Ct St Ave Blvd Cv Cir Pl Pkwy Ter Way Rd Loop Path Trl Pass Bnd Pt Run Xing Hwy Sq Grv Park Rdg'
+    'Dr Ln Ct St Ave Blvd Cv Cir Pl Pkwy Ter Way Rd Loop Path Trl Pass Bnd Pt Run Xing Hwy Sq Grv Park Rdg Spur'
       .split(' ')
       .find((t) => t.toUpperCase() === tokens[tokens.length - 1])
-  if (suffix && tokens.length > 1) tokens.pop()
+  if (suffix) tokens.pop()
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
-    !tokens.length ||
-    tokens.some((t) => direction.test(t) || /^(?:APT|UNIT|STE|#)/.test(t))
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    (unit && !/^[A-Z0-9-]+$/.test(unit)) || !tokens.length || !/[A-Z]/.test(tokens.join('')) ||
+    tokens.some((t) => direction.test(t) || /^(?:APT|UNIT|STE|SUITE|BLDG|LOT|AND)$|[#;,/&]/.test(t))
   )
     throw Error('Ambiguous street or unit')
   return {
@@ -194,35 +197,27 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
     return name
   }
-  const gis = JSON.parse(await readCapture('gis'))
-  const a = gis.features?.[0]?.attributes
-  const id = a?.PropertyID
-  const seed =
-    input.parcel?.parcel_identifier ?? input.parcel?.parcel_id ?? input.captures.request_identifier
-  if (seed && String(seed) !== id) throw Error('Seed parcel does not match WCAD PropertyID')
-  const $ = cheerio.load(await readCapture('card'))
-  const site = upper(a?.SITEADDRESS).match(/^(.+), ([A-Z '-]+), TX (\d{5})(?:-(\d{4}))?$/)
-  if (
-    gis.exceededTransferLimit ||
-    gis.features?.length !== 1 ||
-    !/^\d+$/.test(id) ||
-    requests.gis.multiValueQueryString?.where?.join() !== "PropertyID='" + id + "'" ||
-    !/^R\d+$/.test(a.PARCELID) ||
-    !requests.card.url.endsWith('/' + a.PARCELID) ||
-    cell($, 'tdPropertyID') !== a.PARCELID ||
-    cell($, 'tdGIPropertyStatus') !== 'Active' ||
-    !site ||
-    a.UNIT ||
-    upper(cell($, 'tdPropertyAddress')) !== site[0]
-  )
-    throw Error('WCAD ID or situs mismatch')
-  const supplied = input.address?.full_address || input.address?.unnormalized_address
-  if (supplied && upper(supplied) !== site[0] && upper(supplied) !== site[1])
-    throw Error('Conflicting seed address')
+  if (input.captures.captures.length !== 1 || requests.card?.method !== 'GET')
+    throw Error('Expected one property detail')
+  const html = await readCapture('card')
+  const $ = cheerio.load(html)
+  const id = cell($, 'tdPropertyID')
+  const text = upper(cell($, 'tdPropertyAddress'))
+  if (!/^R\d+$/.test(id) || requests.card.url !== 'https://search.wcad.org/Property-Detail/PropertyQuickRefID/' + id ||
+      $('[id$="_View_tdPropertyID"]').length !== 1 || $('[id$="_View_tdPropertyAddress"]').length !== 1 ||
+      cell($, 'tdGIPropertyStatus') !== 'Active' ||
+      !cell($, 'tdGIAccount') || !text)
+    throw Error('Missing or conflicting parcel or situs')
+  // The item description repeats the same record's parcel and situs.
+  const descriptions = [...html.matchAll(/ItemDescription"\]\s*=\s*"([^"]+)"\s*\+\s*" - "\s*\+\s*"([^"]+)"/g)]
+  if (!descriptions.length || descriptions.some(m => m[1] !== id || upper(m[2]) !== text))
+    throw Error('Conflicting property detail')
+  const site = text.match(/^([^,]+), ([A-Z '-]+), TX (\d{5})(?:-(\d{4}))?$/)
+  if (!site) throw Error('Missing WCAD situs')
   const address = street(site[1], site[2], site[3], site[4])
-  if (address.unit_identifier) throw Error('Unit collateral needs independent identification')
-  await emit('normalized_address', 'normalized_address', address, 'gis')
+  await emit('normalized_address', 'normalized_address', address)
   const legal = cell($, 'tdGILegalDescription')
+  if (/\b(?:LOTS|BLOCKS)\b/i.test(legal)) throw Error('Multiple legal lots or blocks')
   const lot = upper(legal).match(/\bLOT\s+([\w-]+)/)?.[1] ?? null
   const block = upper(legal).match(/\bBLOCK\s+([\w-]+)/)?.[1] ?? null
   const property = {
@@ -230,7 +225,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: 'LandParcel',
     property_legal_description_text: legal || null,
   }
-  if (a.USEDSCRP === 'Residential') property.property_usage_type = 'Residential'
+  if (cell($, 'tdGIPropertyType') === 'Residential') property.property_usage_type = 'Residential'
   if (/^S\d+ - /i.test(legal)) property.subdivision = legal.split(',')[0].replace(/^S\d+ - /i, '')
   const main = $('.segmentTableColumn2.table-responsive-cell')
     .toArray()
@@ -243,15 +238,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await emit('property', 'property', property)
   await link('property_has_address', 'property', 'normalized_address')
   const location = { lot, block, range: null, section: null, township: null }
-  const point = gis.features[0].centroid
-  if (point?.x > -99 && point.x < -96 && point.y > 29 && point.y < 32) {
-    location.longitude = point.x
-    location.latitude = point.y
-  }
   await emit('location', 'location', location)
-  await link('location_has_source_http_request', 'location', 'source_http_request_gis')
   await link('property_has_location', 'property', 'location')
-  await emit('parcel', 'parcel', { parcel_identifier: id }, 'gis')
+  await emit('parcel', 'parcel', { parcel_identifier: id })
   function person(first, middle, last) {
     const title = (s) => s.toLowerCase().replace(/(^|[ '-])[a-z]/g, (c) => c.toUpperCase())
     return {
@@ -301,16 +290,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await emit('normalized_address', 'normalized_address_mail', mail)
   }
   await owners(cell($, 'tdOIOwnerName'), null)
+  const recordFile = await emit('file', 'file', {
+    name: 'WCAD appraisal record',
+    original_url: requests.card.url,
+  })
+  await link('property_has_file', 'property', recordFile)
   const sales = rows($, 'tblSalesHistoryData')
   const chronological = (date) => {
     const [month, day, year] = date.split('/')
     return Number(year) * 10000 + Number(month) * 100 + Number(day)
   }
+  const instruments = new Set()
+  for (const row of sales) {
+    const number = row[3]
+    if (!number || number === '-') continue
+    if (instruments.has(number)) throw Error('Duplicate or conflicting deed number')
+    instruments.add(number)
+  }
   sales.sort((a, b) => chronological(b[0]) - chronological(a[0]))
   for (const [i, [date, seller, buyer, instrument, volumePage]] of sales.entries()) {
     const m = date.match(/^(\d\d?)\/(\d\d?)\/(\d{4})$/)
-    if (!m) throw Error('Unrecognized WCAD deed date')
+    if (!m || sales[i].length !== 5) throw Error('Unrecognized WCAD deed row')
     const ownership_transfer_date = [m[3], m[1].padStart(2, '0'), m[2].padStart(2, '0')].join('-')
+    if (new Date(ownership_transfer_date).toISOString().slice(0, 10) !== ownership_transfer_date)
+      throw Error('Invalid deed date')
     const sale = await emit('sales_history', 'sales_history_' + i, { ownership_transfer_date })
     await link('property_has_sales_history', 'property', sale)
     const deed = {}
@@ -320,6 +323,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (Object.keys(deed).length) {
       const ref = await emit('deed', 'deed_' + i, deed)
       await link('sales_history_has_deed', sale, ref)
+      await link('deed_has_file', ref, 'file')
     }
     for (const party of new Set([buyer, seller])) await owners(party, sale)
   }
@@ -376,7 +380,42 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
     return current
   }
-  values($)
+  const current = values($)
+  const jurisdictionLinks = []
+  const districts = $('#tblEntitiesAndExemptionsData tr').toArray().map(r => fields($, r))
+  for (const [label, codes, deduction, taxable, rate] of districts) {
+    if (!label || label === 'TOTALS') continue
+    const match = label.match(/^([A-Z0-9]+)\s*-\s*(.+)$/)
+    if (!match) throw Error('Unexpected appraisal district row')
+    const [, code, jurisdiction_name] = match
+    const jurisdiction_type = { GWI: 'County', RFM: 'County', J01: 'Community College District' }[code] ??
+      (/ ISD$/i.test(jurisdiction_name) ? 'Independent School District' :
+        /^City of /i.test(jurisdiction_name) ? 'Municipal' : /^W/.test(code) ? 'Water District' :
+          /\bMUD\b/i.test(jurisdiction_name) ? 'Utility District' : /\bESD\b/i.test(jurisdiction_name) ? 'Special District' : null)
+    const district = await emit('tax_jurisdiction', 'tax_jurisdiction_' + code.toLowerCase(), {
+      jurisdiction_name, jurisdiction_type,
+    })
+    const detail = { tax_year: Number(current), exemption_type: { HS: 'Homestead', DV: 'Wid/Vet/Dis', OA: 'Senior' }[codes] ?? null }
+    assign(detail, 'exemption_value', amount(deduction))
+    assign(detail, 'taxable_value_amount', amount(taxable))
+    assign(detail, 'tax_rate', amount(rate))
+    if (detail.exemption_type || Object.keys(detail).length > 2) {
+      const record = await emit('tax_exemption', 'tax_exemption_' + code.toLowerCase(), detail)
+      await link('tax_jurisdiction_has_tax_exemption', district, record)
+    }
+    if (codes?.includes(',')) {
+      for (const item of codes.split(/,\s*/)) {
+        const category = { HS: 'Homestead', DV: 'Wid/Vet/Dis', OA: 'Senior' }[item]
+        if (!category) continue
+        const part = await emit('tax_exemption', 'tax_exemption_' + code.toLowerCase() + '_' + item.toLowerCase(), {
+          tax_year: Number(current), exemption_type: category,
+        })
+        await link('tax_jurisdiction_has_tax_exemption', district, part)
+      }
+    }
+    jurisdictionLinks.push(district)
+    annual(current)
+  }
   // A WCAD improvement is an appraised building, with subordinate
   // components. A fireplace count is not square footage.
   const buildings = $('table[id^="tblImprovementTable"]').toArray()
@@ -404,6 +443,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         }
       })
     const base = components.find((r) => r.type === 'Main Area')
+    if (components.filter(r => r.type === 'Main Area').length !== 1 || components.filter(r => r.type === 'Second Floor').length > 1)
+      throw Error('Ambiguous WCAD main area')
     const upperFloor = components.find((r) => r.type === 'Second Floor')
     if (
       !base?.year ||
@@ -412,12 +453,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       base.area + (upperFloor?.area ?? 0) !== mainArea
     )
       throw Error('Incomplete or inconsistent WCAD building')
-    const improvement = await emit('property_improvement', 'property_improvement', {
-      improvement_type: 'ResidentialConstruction',
-      improvement_status: null,
-      completion_date: null,
-      contractor_type: null,
-    })
     const detail = base.details
     const structure = {
       ...blankStructure(),
@@ -438,6 +473,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       await link('property_has_utility', 'property', 'utility')
     }
     await link('property_has_structure', 'property', 'structure')
+    // Use the appraisal distinction between main living area and accessory spaces
+    // for finished area. A generic Garage does not establish attachment.
     // Main area is measured at the exterior walls. Garage and porch areas
     // are separate segments and are never added to the living area.
     async function layout(index, type, year, size, exterior, finished) {
@@ -465,12 +502,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         'Enclosed Porch': 'Enclosed Porch',
         Patio: 'Patio',
         'Covered Patio': 'Patio',
-        Garage: 'Attached Garage',
+        Garage: null,
         'Detached Garage': 'Detached Garage',
         Carport: 'Carport',
         Deck: 'Deck',
       }[part.type]
-      if (!space) continue
+      if (!space && part.type !== 'Garage') continue
       await layout(
         '1.' + part.index,
         space,
@@ -484,8 +521,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       for (let n = 1; n <= Number(detail.Bedrooms); n++)
         await layout('1.' + base.index + '.' + n, 'Bedroom', null, null, false, true)
     }
-
-    await link('property_has_property_improvement', 'property', improvement)
   }
   await link('property_has_parcel', 'property', 'parcel')
   const land = clean($('[id$="_View_tblLandSegmentsData"] .totalsText').text()).match(
@@ -501,121 +536,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
     await link('property_has_lot', 'property', 'lot')
   }
-  const b = cheerio.load(await readCapture('bills'))
-  const collectorSite = upper(cell(b, 'tdPropertyAddress'))
-    .replace(/,/g, '')
-    .replace(/ TX (\d{5})$/, ' $1')
-  if (
-    !requests.bills.url.endsWith('/' + a.PARCELID) ||
-    cell(b, 'tdPropertyID') !== a.PARCELID ||
-    cell(b, 'tdGIAccount') !== cell($, 'tdGIAccount') ||
-    collectorSite !== [site[1], site[2], site[3]].join(' ')
-  )
-    throw Error('Tax account or situs mismatch')
-  const appraisalYears = new Set(years.keys())
-  const current = values(b)
-  // Sum the original levy for each bill year in cents, excluding penalty,
-  // interest, fees, credits, payments and remaining balances.
-  const bills = b('[id$="_View_divBillDetails"] table[id^="tblBills"]').toArray()
-  if (!bills.length) throw Error('Missing tax bills')
-  const seen = new Set()
-  for (const table of bills) {
-    const year = clean(b(table).prev('table').find('.sectionHeader').text())
-    const details = b(table).find('tr.taxingUnitBillDetails')
-    const levies = details
-      .find('.segmentDetailFieldLabel')
-      .toArray()
-      .filter((e) => clean(b(e).text()) === 'Levy')
-    if (!levies.length || levies.length !== b(table).find('.summaryRow').length || seen.has(year))
-      throw Error('Incomplete or duplicate annual bill ' + year)
-    seen.add(year)
-    let cents = 0
-    for (const label of levies) {
-      const levy = amount(b(label).next().text())
-      if (levy == null) throw Error('Unreadable levy')
-      cents += Math.round(levy * 100)
-    }
-    annual(year).yearly_tax_amount = cents / 100
-  }
-  const units = b('#tblEntitiesAndExemptionsData tr')
-    .toArray()
-    .map((row) => fields(b, row))
-    .filter((row) => row.length)
-  const tax = annual(current)
-  const codes = {
-    GWI: ['County', 'county'],
-    J01: ['Community College District', 'college'],
-    J02: [null, 'college'],
-    RFM: ['County'],
-  }
-  const bases = []
-  const special = []
-  const taxLinks = []
-  for (const row of units) {
-    const part = row[0].match(/^([A-Z0-9]+)\s*-\s*(.+)$/)
-    if (!part) continue
-    const [, code, name] = part
-    const [category, key] =
-      codes[code] ??
-      (/ ISD$/i.test(name)
-        ? ['Independent School District', 'school']
-        : /^City of /i.test(name)
-          ? ['Municipal', 'city']
-          : /^W/.test(code)
-            ? ['Water District']
-            : /^M/.test(code)
-              ? ['Utility District']
-              : ['Special District'])
-    const jurisdiction = await emit(
-      'tax_jurisdiction',
-      'tax_jurisdiction_' + code.toLowerCase(),
-      {
-        jurisdiction_name: name,
-        jurisdiction_type: category,
-      },
-      'bills',
-    )
-    taxLinks.push(['tax_has_tax_jurisdiction', jurisdiction])
-    const base = amount(row[3])
-    if (key) assign(tax, key + '_taxable_value_amount', base)
-    if (!key && code !== 'RFM') special.push(base)
-    bases.push(base)
-    // Districts use different bases and rates. Keep each row separate,
-    // leaving the type unset where the source combines several exemptions.
-    const exemption = {
-      tax_year: Number(current),
-      exemption_type: { HS: 'Homestead', DV: 'Wid/Vet/Dis', OA: 'Senior' }[row[1]] ?? null,
-    }
-    assign(exemption, 'exemption_value', amount(row[2]))
-    assign(exemption, 'taxable_value_amount', base)
-    assign(exemption, 'tax_rate', amount(row[4]))
-    const detail = await emit('tax_exemption', 'tax_exemption_' + code.toLowerCase(), exemption, 'bills')
-    await link('tax_jurisdiction_has_tax_exemption', jurisdiction, detail)
-  }
-  if (bases.length && bases.every((x) => x != null && x === bases[0]))
-    tax.property_taxable_value_amount = bases[0]
-  if (special.length && special.every((x) => x != null && x === special[0]))
-    tax.special_district_taxable_value_amount = special[0]
-  const total = units.find((r) => r[0] === 'TOTALS')
-  const rate = total?.map(amount).find((v) => v != null)
-  if (rate != null) tax.millage_rate = Number((rate * 10).toFixed(7))
-  const file = await emit(
-    'file',
-    'file_tax',
-    { name: 'Williamson County annual tax bills', original_url: requests.bills.url },
-    'bills',
-  )
-  await link('property_has_file', 'property', file)
   for (const [year, record] of years) {
-    const name = await emit('tax', 'tax_' + year, record, 'bills')
-    if (appraisalYears.has(year))
-      await link('tax_has_source_http_request', name, 'source_http_request_card')
+    const name = await emit('tax', 'tax_' + year, record)
     await link('property_has_tax', 'property', name)
-    if (year === current) for (const [type, target] of taxLinks) await link(type, name, target)
+    if (year === current) for (const district of jurisdictionLinks) await link('tax_has_tax_jurisdiction', name, district)
   }
-  const recordFile = await emit('file', 'file', {
-    name: 'WCAD appraisal record',
-    original_url: requests.card.url,
-  })
-  await link('property_has_file', 'property', recordFile)
 }

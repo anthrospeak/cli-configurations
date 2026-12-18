@@ -1,44 +1,20 @@
-// The seed is WCAD PropertyID. The public card and tax collector use a
-// separate quick reference number, never the numeric ID prefixed with R.
-export async function fetch({ input, tools }) {
-  const ids = [input.parcel_id, input.parcel?.parcel_identifier, input.property_seed?.parcel_id,
-    input.source_identifier, input.request_identifier].filter(x => x != null).map(x => String(x).trim())
-  const id = ids[0]
-  if (!/^\d+$/.test(id) || ids.some(candidate => candidate !== id)) throw Error('Expected one WCAD PropertyID')
-  const url = 'https://services1.arcgis.com/Xff0bbfp6vwIWmlU/arcgis/rest/services/WCAD_Tax_Parcels/FeatureServer/0/query' +
-    '?where=PropertyID%3D%27' + id + '%27&outFields=PropertyID,PARCELID,SITEADDRESS,UNIT,USEDSCRP,CNVYNAME,InstrumentNumber&returnGeometry=false&returnCentroid=true&outSR=4326&f=json'
-  const gis = await tools.http.get(url)
-  if (gis.status !== 200) throw Error('WCAD GIS HTTP ' + gis.status)
-  const data = gis.json()
-  const a = data.features?.[0]?.attributes
-  if (data.exceededTransferLimit || data.features?.length !== 1 || a.PropertyID !== id ||
-      !/^R\d+$/.test(a.PARCELID) || !a.SITEADDRESS || a.UNIT) throw Error('Missing or ambiguous WCAD parcel')
-  await tools.capture.save('gis', gis)
-  const card = await tools.http.get('https://search.wcad.org/Property-Detail/PropertyQuickRefID/' + a.PARCELID)
-  await saveCard('card', card, a.PARCELID, tools)
-  const bills = await tools.http.get('https://tax.wilcotx.gov/Property-Detail/PropertyQuickRefID/' + a.PARCELID)
-  await saveCard('bills', bills, a.PARCELID, tools)
-}
-
-// Preserve static public tables, excluding form state, payment controls and scripts.
-async function saveCard(name, response, quickRef, tools) {
-  if (response.status !== 200) throw Error(name + ' HTTP ' + response.status)
+// The public parcel number is the R-prefixed quick reference on this service.
+// Internal numeric PropertyIDs are specific to each application.
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params ?? {}).length || Object.keys(input ?? {}).length !== 1 ||
+      typeof input?.parcel_id !== 'string' || !/^R[0-9]+$/.test(input.parcel_id))
+    throw Error('Expected only parcel_id as an R-prefixed string')
+  const response = await tools.http.get('https://search.wcad.org/Property-Detail/PropertyQuickRefID/' + input.parcel_id)
+  if (response.status !== 200) throw Error('Property detail HTTP ' + response.status)
   const html = response.text()
-  if (!html.includes('_View_tdPropertyID"') || !html.includes('>' + quickRef + '</td>')) throw Error('Missing property card')
-  const publicHtml = html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<input\b[^>]*>/gi, '').replace(/\son\w+="[^"]*"/gi, '')
-  await tools.capture.save(name, { ...response, encoded: encodeCapture(publicHtml) })
-}
-
-function encodeCapture(text) {
-  const bytes = Buffer.from(text)
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let encoded = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const block = (bytes[i] << 16) | (bytes[i + 1] << 8) | (bytes[i + 2] | 0)
-    encoded += alphabet[block >>> 18] + alphabet[(block >>> 12) & 63]
-    encoded += i + 1 < bytes.length ? alphabet[(block >>> 6) & 63] : '='
-    encoded += i + 2 < bytes.length ? alphabet[block & 63] : '='
-  }
-  return encoded
+  const $ = tools.cheerio.load(html)
+  const id = $('[id$="_View_tdPropertyID"]')
+  const site = $('[id$="_View_tdPropertyAddress"]')
+  if (id.length !== 1 || id.text().trim() !== input.parcel_id || site.length !== 1 ||
+      !/^[1-9]\d*[A-Z]?\s/i.test(site.text().trim()) ||
+      $('[id$="_View_tdGIPropertyStatus"]').text().trim() !== 'Active')
+    throw Error('Missing, inactive or conflicting property detail')
+  if (/__RequestVerificationToken|access_token|sessionid=|auth_token|client_secret/i.test(html))
+    throw Error('Cannot capture private form state')
+  await tools.capture.save('card', response)
 }

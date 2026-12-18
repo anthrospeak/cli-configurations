@@ -18,21 +18,24 @@ const rows = ($, id) =>
     .filter((r) => r.length)
 
 function street(line, city, zip, plus = null) {
-  const tokens = upper(line).split(' ')
+  if (!/^[A-Z][A-Z '-]*$/.test(upper(city)) || !/^(?!00000|99999)\d{5}$/.test(zip) ||
+      /\b(?:UNKNOWN|NONE|UNASSIGNED|NO ADDRESS|NO SITUS|NOT ASSIGNED|UNAVAILABLE|TBD|NULL|VACANT|UNNAMED|REDACTED|NOT AVAILABLE|UNDETERMINED|UNDEVELOPED|PLACEHOLDER|P\.?O\.? BOX|N\/A)\b/i.test(line + ' ' + city))
+    throw Error('Missing or placeholder address')
+  const tokens = upper(line).replace(/ #\s*(\w+)$/, ' UNIT $1').split(' ')
   const unit = /^(?:APT|UNIT|STE|#)$/.test(tokens[tokens.length - 2]) ? tokens.splice(-2)[1] : null
   const number = tokens.shift()
   const direction = /^(N|S|E|W|NW|NE|SE|SW)$/
   const pre = direction.test(tokens[0]) ? tokens.shift() : null
   const post = direction.test(tokens[tokens.length - 1]) ? tokens.pop() : null
   const suffix =
-    'Dr Ln Ct St Ave Blvd Cv Cir Pl Pkwy Ter Way Rd Loop Path Trl Pass Bnd Pt Run Xing Hwy Sq Grv Park Rdg'
+    'Dr Ln Ct St Ave Blvd Cv Cir Pl Pkwy Ter Way Rd Loop Path Trl Pass Bnd Pt Run Xing Hwy Sq Grv Park Rdg Spur'
       .split(' ')
       .find((t) => t.toUpperCase() === tokens[tokens.length - 1])
-  if (suffix && tokens.length > 1) tokens.pop()
+  if (suffix) tokens.pop()
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
-    !tokens.length ||
-    tokens.some((t) => direction.test(t) || /^(?:APT|UNIT|STE|#)/.test(t))
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    (unit && !/^[A-Z0-9-]+$/.test(unit)) || !tokens.length || !/[A-Z]/.test(tokens.join('')) ||
+    tokens.some((t) => direction.test(t) || /^(?:APT|UNIT|STE|SUITE|BLDG|LOT|AND)$|[#;,/&]/.test(t))
   )
     throw Error('Ambiguous street or unit')
   return {
@@ -71,35 +74,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     )
     return name
   }
-  const gis = JSON.parse(await readCapture('gis'))
-  const a = gis.features?.[0]?.attributes
-  const id = a?.PropertyID
-  const seed =
-    input.parcel?.parcel_identifier ?? input.parcel?.parcel_id ?? input.captures.request_identifier
-  if (seed && String(seed) !== id) throw Error('Seed parcel does not match WCAD PropertyID')
-  const $ = cheerio.load(await readCapture('card'))
-  const site = upper(a?.SITEADDRESS).match(/^(.+), ([A-Z '-]+), TX (\d{5})(?:-(\d{4}))?$/)
-  if (
-    gis.exceededTransferLimit ||
-    gis.features?.length !== 1 ||
-    !/^\d+$/.test(id) ||
-    requests.gis.multiValueQueryString?.where?.join() !== "PropertyID='" + id + "'" ||
-    !/^R\d+$/.test(a.PARCELID) ||
-    !requests.card.url.endsWith('/' + a.PARCELID) ||
-    cell($, 'tdPropertyID') !== a.PARCELID ||
-    cell($, 'tdGIPropertyStatus') !== 'Active' ||
-    !site ||
-    a.UNIT ||
-    upper(cell($, 'tdPropertyAddress')) !== site[0]
-  )
-    throw Error('WCAD ID or situs mismatch')
-  const supplied = input.address?.full_address || input.address?.unnormalized_address
-  if (supplied && upper(supplied) !== site[0] && upper(supplied) !== site[1])
-    throw Error('Conflicting seed address')
+  if (input.captures.captures.length !== 1 || requests.card?.method !== 'GET')
+    throw Error('Expected one property detail')
+  const html = await readCapture('card')
+  const $ = cheerio.load(html)
+  const id = cell($, 'tdPropertyID')
+  const text = upper(cell($, 'tdPropertyAddress'))
+  if (!/^R\d+$/.test(id) || requests.card.url !== 'https://tax.wilcotx.gov/Property-Detail/PropertyQuickRefID/' + id ||
+      $('[id$="_View_tdPropertyID"]').length !== 1 || $('[id$="_View_tdPropertyAddress"]').length !== 1 ||
+      cell($, 'tdGIPropertyStatus') !== 'Active' ||
+      !cell($, 'tdGIAccount') || !text)
+    throw Error('Missing or conflicting parcel or situs')
+  // The item description repeats the same record's parcel and situs.
+  const descriptions = [...html.matchAll(/ItemDescription"\]\s*=\s*"([^"]+)"\s*\+\s*" - "\s*\+\s*"([^"]+)"/g)]
+  if (!descriptions.length || descriptions.some(m => m[1] !== id || upper(m[2]) !== text))
+    throw Error('Conflicting property detail')
+  // Collector situs has no separators. Require a single street boundary and
+  // retain any directional and unit before the published locality and ZIP.
+  const site = text.match(/^(.+? (?:DR|LN|CT|ST|AVE|BLVD|CV|CIR|PL|PKWY|TER|WAY|RD|LOOP|PATH|TRL|PASS|BND|PT|RUN|XING|HWY|SQ|GRV|PARK|RDG|SPUR)(?: (?:N|S|E|W|NW|NE|SE|SW))?(?: (?:APT |UNIT |STE |#)\w+)?) ([A-Z][A-Z '-]+) (\d{5})(?:-(\d{4}))?$/)
+  if (!site || /\b(?:APT|UNIT|STE|BLDG|SUITE|TX|DR|LN|CT|ST|AVE|BLVD|CV|CIR|PL|PKWY|TER|WAY|RD|LOOP|PATH|TRL)\b/.test(site[2]))
+    throw Error('Ambiguous collector situs')
   const address = street(site[1], site[2], site[3], site[4])
-  if (address.unit_identifier) throw Error('Unit collateral needs independent identification')
-  await emit('normalized_address', 'normalized_address', address, 'gis')
+  await emit('normalized_address', 'normalized_address', address)
   const legal = cell($, 'tdGILegalDescription')
+  if (/\b(?:LOTS|BLOCKS)\b/i.test(legal)) throw Error('Multiple legal lots or blocks')
   const lot = upper(legal).match(/\bLOT\s+([\w-]+)/)?.[1] ?? null
   const block = upper(legal).match(/\bBLOCK\s+([\w-]+)/)?.[1] ?? null
   const property = {
@@ -107,7 +105,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_type: 'LandParcel',
     property_legal_description_text: legal || null,
   }
-  if (a.USEDSCRP === 'Residential') property.property_usage_type = 'Residential'
+  if (cell($, 'tdGIPropertyType') === 'Residential') property.property_usage_type = 'Residential'
   if (/^S\d+ - /i.test(legal)) property.subdivision = legal.split(',')[0].replace(/^S\d+ - /i, '')
   const main = $('.segmentTableColumn2.table-responsive-cell')
     .toArray()
@@ -120,13 +118,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await emit('property', 'property', property)
   await link('property_has_address', 'property', 'normalized_address')
   const location = { lot, block, range: null, section: null, township: null }
-  const point = gis.features[0].centroid
-  if (point?.x > -99 && point.x < -96 && point.y > 29 && point.y < 32) {
-    location.longitude = point.x
-    location.latitude = point.y
-  }
   await emit('location', 'location', location)
-  await link('location_has_source_http_request', 'location', 'source_http_request_gis')
   await link('property_has_location', 'property', 'location')
   function amount(text) {
     const value = clean(text).replace(/[$,]/g, '')
@@ -181,46 +173,33 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
     return current
   }
-  values($)
-  const b = cheerio.load(await readCapture('bills'))
-  const collectorSite = upper(cell(b, 'tdPropertyAddress'))
-    .replace(/,/g, '')
-    .replace(/ TX (\d{5})$/, ' $1')
-  if (
-    !requests.bills.url.endsWith('/' + a.PARCELID) ||
-    cell(b, 'tdPropertyID') !== a.PARCELID ||
-    cell(b, 'tdGIAccount') !== cell($, 'tdGIAccount') ||
-    collectorSite !== [site[1], site[2], site[3]].join(' ')
-  )
-    throw Error('Tax account or situs mismatch')
-  const appraisalYears = new Set(years.keys())
-  const current = values(b)
+  const current = values($)
   // Sum the original levy for each bill year in cents, excluding penalty,
   // interest, fees, credits, payments and remaining balances.
-  const bills = b('[id$="_View_divBillDetails"] table[id^="tblBills"]').toArray()
+  const bills = $('[id$="_View_divBillDetails"] table[id^="tblBills"]').toArray()
   if (!bills.length) throw Error('Missing tax bills')
   const seen = new Set()
   for (const table of bills) {
-    const year = clean(b(table).prev('table').find('.sectionHeader').text())
-    const details = b(table).find('tr.taxingUnitBillDetails')
+    const year = clean($(table).prev('table').find('.sectionHeader').text())
+    const details = $(table).find('tr.taxingUnitBillDetails')
     const levies = details
       .find('.segmentDetailFieldLabel')
       .toArray()
-      .filter((e) => clean(b(e).text()) === 'Levy')
-    if (!levies.length || levies.length !== b(table).find('.summaryRow').length || seen.has(year))
+      .filter((e) => clean($(e).text()) === 'Levy')
+    if (!levies.length || levies.length !== $(table).find('.summaryRow').length || seen.has(year))
       throw Error('Incomplete or duplicate annual bill ' + year)
     seen.add(year)
     let cents = 0
     for (const label of levies) {
-      const levy = amount(b(label).next().text())
+      const levy = amount($(label).next().text())
       if (levy == null) throw Error('Unreadable levy')
       cents += Math.round(levy * 100)
     }
     annual(year).yearly_tax_amount = cents / 100
   }
-  const units = b('#tblEntitiesAndExemptionsData tr')
+  const units = $('#tblEntitiesAndExemptionsData tr')
     .toArray()
-    .map((row) => fields(b, row))
+    .map((row) => fields($, row))
     .filter((row) => row.length)
   const tax = annual(current)
   const codes = {
@@ -235,7 +214,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const taxLinks = []
   for (const row of units) {
     const part = row[0].match(/^([A-Z0-9]+)\s*-\s*(.+)$/)
-    if (!part) continue
+    if (row[0] === 'TOTALS') continue
+    if (!part || row.length !== 6) throw Error('Unexpected taxing unit')
     const [, code, name] = part
     const [category, key] =
       codes[code] ??
@@ -256,7 +236,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         authority_name: name,
         authority_category: category,
       },
-      'bills',
+      'card',
     )
     if (code === 'GWI') county = authority
     const base = amount(row[3])
@@ -272,27 +252,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     assign(exemption, 'exemption_value', amount(row[2]))
     assign(exemption, 'taxable_value_amount', base)
     assign(exemption, 'tax_rate', amount(row[4]))
-    const detail = await emit('tax_exemption', 'tax_exemption_' + code.toLowerCase(), exemption, 'bills')
+    const detail = await emit('tax_exemption', 'tax_exemption_' + code.toLowerCase(), exemption, 'card')
     if (code === 'GWI') taxLinks.push(['tax_has_exemptions', detail])
   }
   if (bases.length && bases.every((x) => x != null && x === bases[0]))
     tax.property_taxable_value_amount = bases[0]
   if (special.length && special.every((x) => x != null && x === special[0]))
     tax.special_district_taxable_value_amount = special[0]
+  if (!county || units.filter(r => r[0] === 'TOTALS').length !== 1)
+    throw Error('Missing or conflicting tax authorities')
   const total = units.find((r) => r[0] === 'TOTALS')
   const rate = total?.map(amount).find((v) => v != null)
-  if (rate != null) tax.millage_rate = Number((rate * 10).toFixed(7))
+  const rates = units.filter(r => r[0] !== 'TOTALS').map(r => amount(r[4]))
+  if (rate == null || rates.some(r => r == null) || Math.abs(rates.reduce((a, b) => a + b, 0) - rate) > 0.000001)
+    throw Error('Conflicting tax rates')
+  tax.millage_rate = Number((rate * 10).toFixed(7))
   const file = await emit(
     'file',
     'file',
-    { name: 'Williamson County annual tax bills', original_url: requests.bills.url },
-    'bills',
+    { name: 'Williamson County annual tax bills', original_url: requests.card.url },
+    'card',
   )
   await link('property_has_file', 'property', file)
   for (const [year, record] of years) {
-    const name = await emit('tax', 'tax_' + year, record, 'bills')
-    if (appraisalYears.has(year))
-      await link('tax_has_source_http_request', name, 'source_http_request_card')
+    const name = await emit('tax', 'tax_' + year, record, 'card')
     await link('property_has_tax', 'property', name)
     if (year === current) for (const [type, target] of taxLinks) await link(type, name, target)
     await link('tax_has_file', name, file)
