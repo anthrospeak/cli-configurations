@@ -1,6 +1,6 @@
 import { createHash } from 'crypto'
 
-// Reads one Denton County mortgage: the clerk's own search record ("index-record") and the recorded
+// Reads one Denton County mortgage: the clerk's document message ("index-record") and the recorded
 // document ("document"), both saved by ../prepare/handler.js, into the Mortgage data group.
 // [text, left, top, height, width, confidence?], fractions of the page, top-left origin.
 
@@ -313,7 +313,7 @@ export function extract(input) {
   // Restrict dollars to the note or principal. Fees, taxes, prior liens,
   // maximum credit and unrelated dollar figures do not establish an advance.
   const principal =
-    /\b(?:principal (?:amount|sum)|loan amount|note amount|(?:the )?note (?:states|provides) that borrower owes|borrower owes (?:to )?lender)\b/gi
+    /\b(?:principal (?:amount|sum)|loan amount|note amount|purpose of loan[.:] the note in the amount of|(?:the )?note (?:states|provides) that borrower owes|borrower owes (?:to )?lender)\b/gi
   const amounts = new Set()
   const notes = new Set()
   for (const label of flat.matchAll(principal)) {
@@ -1849,12 +1849,14 @@ function recordedTerms(loan, pages) {
   if (second && investment) throw Error('Conflicting occupancy riders')
   if (second) loan.occupancy = 'SecondHome'
   if (investment) loan.occupancy = 'Investment'
-  if (found(/\b(?:equity line of credit|credit line deed of trust)\b/i) &&
+  // A maximum or line-of-credit ceiling does not establish the amount advanced.
+  if (found(/\bmaximum (?:principal|credit|loan) (?:amount|sum|balance)\b/i) ||
+      found(/\b(?:equity line of credit|credit line deed of trust|revolving loan agreement)\b/i) &&
       found(/\bmaximum principal\b/i))
     loan.loan_amount = loan.note_amount = null
 }
 
-async function instrumentLinks(helpers, pages, loan, instrumentNumber, borrowers, pdf, index) {
+async function instrumentLinks(helpers, pages, instrumentNumber, pdf, index) {
   const { writeJson, writeRelationship } = helpers
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
@@ -1888,19 +1890,6 @@ async function instrumentLinks(helpers, pages, loan, instrumentNumber, borrowers
     await writeJson('parcel', { parcel_identifier: parcel })
     await link('parcel_has_loan', 'parcel', 'loan_1')
     await link('parcel_has_source_http_request', 'parcel', pdf)
-  }
-
-  const key = (name) => name.toUpperCase().replace(/&/g, 'AND').replace(/[^A-Z0-9]/g, '')
-  const known = new Set((borrowers ?? []).filter((name) => ORG.test(name)).map(key))
-  let count = 0
-  for (const name of [loan.lender_name, loan.trustee_name]) {
-    if (!name || known.has(key(name)) || !/\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|ASSOCIATION|HOLDINGS)\b/i.test(name))
-      continue
-    known.add(key(name))
-    const entity = 'company_instrument_' + ++count
-    await writeJson(entity, { name, sunbiz_document_number: null })
-    await link('company_has_loan', entity, 'loan_1')
-    await link('company_has_source_http_request', entity, pdf)
   }
 }
 
@@ -1948,82 +1937,72 @@ const mortgageCodes = new Set([
   'COLLATERAL MTG',
   'AMENDED MORTGAG',
 ])
-const digest = (value) => createHash('sha256').update(value).digest('hex')
-const keys = (obj) =>
-  Object.keys(obj ?? {})
-    .sort()
-    .join(',')
+// Denton prefixes docNumber with the recording year. The site's
+// instrumentNumber and the clerk's cover sheet can use the exact suffix alone.
+function sameInstrument(full, printed) {
+  return String(printed) === full || String(printed) === full.slice(5)
+}
 
-async function evidence({ input, readCapture, readCaptureBytes }) {
-  const entries = input.captures?.captures
-  if (!Array.isArray(entries) || entries.length !== 3)
-    throw Error('Expected document, viewer and index-record captures')
-  const request = (name, type) => {
-    const entry = entries.find((e) => e.name === name)
-    if (
-      !entry ||
-      entry.type !== type ||
-      entry.path !== 'captures/' + name + '.' + type ||
-      entry.request?.method !== 'GET' ||
-      !input.capture_documents?.[name]
-    )
-      throw Error('Missing embedded Denton capture or request: ' + name)
-    return entry.request
+function viewerDay(value) {
+  if (typeof value !== 'string') return null
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+  const day = parts ? parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0') : value
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day ? day : null
+}
+
+// Both captures originate at the same verified PublicSearch document route.
+function readViewer(input, text, pdf) {
+  const message = JSON.parse(text)
+  const doc = message?.payload
+  const manifest = input.captures
+  const entries = manifest?.captures
+  if (input.address != null || input.parcel != null || input.source_http_request != null ||
+      manifest?.version !== 2 || !Array.isArray(entries) || entries.length !== 2 ||
+      message?.type !== 'document' || !doc || doc.isSecured !== false)
+    throw Error('Expected the public document message and the recorded PDF')
+
+  const docId = String(doc.id ?? '')
+  const instrumentNumber = String(doc.docNumber ?? doc.instrumentNumber ?? '')
+  const recordDate = viewerDay(doc.recordedDate)
+  const docTypeCode = doc.docType ?? doc.docTypeCode
+  const validId = (value) => typeof value === 'string' || Number.isSafeInteger(value)
+  if (!validId(doc.id) || !validId(doc.docNumber) || !recordDate || !/^[1-9]\d*$/.test(docId) ||
+      !/^\d{4}-\d+$/.test(instrumentNumber) || !/\d/.test(instrumentNumber) ||
+      !instrumentNumber.startsWith(recordDate.slice(0, 4) + '-') || !mortgageCodes.has(docTypeCode) ||
+      (doc.docTypeCode != null && doc.docTypeCode !== docTypeCode) ||
+      (doc.docId != null && String(doc.docId) !== docId) ||
+      (doc.documentNumber != null && String(doc.documentNumber) !== instrumentNumber) ||
+      (doc.instrumentNumber != null && !sameInstrument(instrumentNumber, doc.instrumentNumber)) ||
+      !Number.isSafeInteger(doc.pageCount) || doc.pageCount < 1 ||
+      doc.totalPages !== doc.pageCount || !Array.isArray(doc.urls) ||
+      doc.urls.length !== doc.pageCount || new Set(doc.urls.map((url) => url.split('?')[0])).size !== doc.pageCount ||
+      doc.urls.some((url) => !url.startsWith('/files/documents/' + docId + '/images/') ||
+        !/^\/files\/documents\/\d+\/images\/[\w.-]+\.png(?:\?[^#\s]*)?$/.test(url)))
+    throw Error('Invalid PublicSearch mortgage identity, date, type or page metadata')
+
+  const url = origin + '/doc/' + docId
+  if (manifest.sourceUrl !== url || manifest.request_identifier !== 'denton-or:' + instrumentNumber)
+    throw Error('PublicSearch document does not match the selected instrument')
+  function source(name, type) {
+    const entry = entries.find((c) => c.name === name)
+    const request = entry?.request
+    if (entry?.type !== type || entry.path !== 'captures/' + name + '.' + type ||
+        request?.method !== 'GET' || request.url !== url || Object.keys(request).length !== 2)
+      throw Error('Unexpected PublicSearch capture request for ' + name)
+    return request
   }
-  const detail = request('document', 'pdf')
-  const viewer = request('viewer', 'json')
-  const index = request('index-record', 'json')
-  const text = await readCapture('index-record')
-  const doc = JSON.parse(text)
-  const receipt = JSON.parse(await readCapture('viewer'))
-  const id = String(doc.docId ?? doc.id ?? '')
-  const instrumentNumber = String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim()
-  const recordDate =
-    /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(doc.recordedDate) && parseDate(doc.recordedDate)
-  if (
-    !recordDate ||
-    !mortgageCodes.has(doc.docTypeCode) ||
-    !/^[1-9]\d*$/.test(id) ||
-    !/^\d{4}-\d+$/.test(instrumentNumber) ||
-    !instrumentNumber.startsWith(recordDate.slice(0, 4) + '-') ||
-    (doc.instrumentNumber != null && String(doc.instrumentNumber).trim() !== instrumentNumber) ||
-    String(receipt.id) !== id ||
-    String(receipt.docNumber) !== instrumentNumber ||
-    receipt.isSecured !== false ||
-    !Number.isSafeInteger(receipt.pageCount) ||
-    receipt.pageCount < 1 ||
-    receipt.totalPages !== receipt.pageCount ||
-    (doc.pageCount != null && Number(doc.pageCount) !== receipt.pageCount)
-  )
-    throw Error('Invalid or conflicting Denton mortgage identity, date or page count')
-  const day = recordDate.replaceAll('-', '')
-  const q = index.multiValueQueryString
-  if (
-    keys(detail) !== 'method,url' ||
-    keys(viewer) !== 'method,url' ||
-    detail.url !== origin + '/doc/' + id ||
-    viewer.url !== detail.url ||
-    keys(index) !== 'method,multiValueQueryString,url' ||
-    index.url !== origin + '/results' ||
-    keys(q) !== 'department,docTypes,limit,offset,recordedDateRange,searchType' ||
-    !sameValue(q.department, ['RP']) ||
-    !sameValue(q.docTypes, [doc.docTypeCode]) ||
-    !sameValue(q.recordedDateRange, [day + ',' + day]) ||
-    !sameValue(q.limit, ['250']) ||
-    !sameValue(q.searchType, ['advancedSearch']) ||
-    !Array.isArray(q.offset) ||
-    q.offset.length !== 1 ||
-    !/^\d{1,4}$/.test(q.offset[0])
-  )
-    throw Error('Denton capture request does not match the recorded mortgage')
-  const pdf = readCaptureBytes('document')
-  if (
-    pdf.subarray(0, 5).toString() !== '%PDF-' ||
-    digest(pdf) !== receipt.documentSha256 ||
-    digest(text) !== receipt.indexSha256
-  )
-    throw Error('Denton viewer receipt does not match the index and PDF')
-  return { detail, index, pdf, instrumentNumber, recordDate, doc, pageCount: receipt.pageCount }
+  const document = source('document', 'pdf')
+  const index = source('index-record', 'json')
+  const prefix = '%PDF-1.4\n%PublicSearch-sha256 '
+  const offset = prefix.length + 64 + 1
+  const hash = createHash('sha256').update(text).update(pdf.subarray(offset)).digest('hex')
+  const header = pdf.subarray(0, 300).toString()
+  const pageCount = Math.min(4, doc.pageCount)
+  if (!header.startsWith(prefix + hash + '\n') ||
+      !header.includes('/Type /Pages /Count ' + pageCount + ' '))
+    throw Error('PDF does not match the captured PublicSearch document message')
+  return { doc, instrumentNumber, recordDate, document, index, pageCount }
 }
 
 function collateral(addresses, fields, pages, doc) {
@@ -2070,10 +2049,13 @@ function collateral(addresses, fields, pages, doc) {
 
 export async function handler(helpers) {
   const { input, ocr, writeJson, writeRelationship } = helpers
-  const { detail, index, pdf, instrumentNumber, recordDate, doc, pageCount } =
-    await evidence(helpers)
+  const pdf = helpers.readCaptureBytes('document')
+  const { document: detail, index, instrumentNumber, recordDate, doc, pageCount } =
+    readViewer(input, await helpers.readCapture('index-record'), pdf)
+  if (!input.capture_documents?.document || !input.capture_documents?.['index-record'])
+    throw Error('Missing embedded Denton document or index')
   const pages = ocr(pdf, { engines: true, pages: 4 })
-  if (pages.length !== Math.min(4, pageCount)) throw Error('Missing mortgage pages')
+  if (pages.length !== pageCount) throw Error('Missing mortgage pages')
   const text = pages.flatMap((p) => Object.values(p)).join('\n')
   if (
     !/\b(?:deed\s+of\s+trust|mortgage(?:\s+agreement)?(?=\s*(?:\n|\(|:|$))|security\s+instrument)\b/i.test(
@@ -2085,9 +2067,9 @@ export async function handler(helpers) {
   )
     throw Error('No supported mortgage instrument on the captured pages')
   for (const m of text.matchAll(
-    /(?:^|\n)\s*(?:instrument|document|doc)\s*(?:number|no\.?|#)\s*:?\s*(\d{4}-\d+)\b/gi,
+    /(?:^|\n)\s*(?:instrument|document|doc)\s*(?:number|no\.?|#)\s*:?\s*((?:\d{4}-)?\d+)\b/gi,
   ))
-    if (m[1] !== instrumentNumber) throw Error('Conflicting printed instrument number')
+    if (!sameInstrument(instrumentNumber, m[1])) throw Error('Conflicting printed instrument number')
   for (const m of text.matchAll(
     /(?:^|\n)\s*(?:recorded(?: date)?|recording date)\s*:?\s*(\d{1,2}\/\d{1,2}\/\d{4})\b/gi,
   ))
@@ -2096,7 +2078,7 @@ export async function handler(helpers) {
   const address = collateral(addresses, fields, pages, doc)
   if (checks.amount_words === 'fail') fields.loan_amount = fields.note_amount = null
   const grantors = (doc.parties ?? [])
-    .filter((p) => p.type === 'grantor' && typeof p.name === 'string')
+    .filter((p) => p.type?.toUpperCase() === 'GRANTOR' && typeof p.name === 'string')
     .map((p) => p.name)
   const tokens = (name) =>
     name
@@ -2120,7 +2102,7 @@ export async function handler(helpers) {
     writeRelationship({ type, from, to, name: type + '_' + ++serial })
   await writeJson('source_http_request_document', detail)
   await writeJson('source_http_request_index', index)
-  for (const name of ['document', 'viewer', 'index-record'])
+  for (const name of ['document', 'index-record'])
     await link(
       'source_http_request_has_source_document',
       name === 'index-record' ? 'source_http_request_index' : 'source_http_request_document',
@@ -2128,7 +2110,7 @@ export async function handler(helpers) {
     )
   recordedTerms(loan, pages)
   await writeJson('loan_1', loan)
-  await instrumentLinks(helpers, pages, loan, instrumentNumber, borrowers, 'source_http_request_document', 'source_http_request_index')
+  await instrumentLinks(helpers, pages, instrumentNumber, 'source_http_request_document', 'source_http_request_index')
   await writeJson('normalized_address_1', address)
   await link('loan_has_address', 'loan_1', 'normalized_address_1')
   await link('loan_has_source_http_request', 'loan_1', 'source_http_request_index')

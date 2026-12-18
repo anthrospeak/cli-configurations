@@ -151,7 +151,7 @@ async function search({ params, tools, window, docTypes }) {
     return incomplete
   if (portalTotal !== null && rows.length !== portalTotal)
     return { ...incomplete, portalTotal, rows }
-  return { rows, portalTotal, truncated: false, response }
+  return { rows, portalTotal, truncated: false }
 }
 
 export async function fetch({ input: row, params, tools: cli }) {
@@ -191,8 +191,7 @@ export async function fetch({ input: row, params, tools: cli }) {
   const { detail, pdf } = result
   if (pdf.body.subarray(0, 5).toString() !== '%PDF-') throw new Error('Expected an Acclaim PDF')
   // Preserve the exact replies and CLI request metadata. No reconstructed list-row captures.
-  await cli.capture.save('index-grid', grid.response)
-  await cli.capture.save('detail', detail)
+  await cli.capture.save('index-record', detail)
   await cli.capture.save('document', pdf)
 }
 

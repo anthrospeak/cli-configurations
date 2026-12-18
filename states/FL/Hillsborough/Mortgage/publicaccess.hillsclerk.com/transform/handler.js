@@ -2063,9 +2063,6 @@ function supportedParties(rec, item) {
     rec.lender_name = null
 }
 
-// A lender or trustee that is a company, not a person.
-const COMPANY =
-  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
 const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
 
 // "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
@@ -2160,7 +2157,7 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   await link('normalized_address_has_source_http_request', 'normalized_address_1', 'source_http_request_pdf')
 
   await link('deed_has_source_http_request', 'deed_1', 'source_http_request_index')
-  // Link only companies named on the instrument. Never add a party from the index alone.
+  // Only borrowers get a has_loan link. The loan carries the lender and trustee names.
   const companies = new Set()
   async function company(raw) {
     const key = companyKey(raw)
@@ -2171,8 +2168,6 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
     await link('company_has_loan', name, 'loan_1')
     await link('company_has_source_http_request', name, 'source_http_request_pdf')
   }
-  for (const raw of [loan.lender_name, loan.trustee_name])
-    if (raw && COMPANY.test(raw)) await company(raw)
 
   let n = 0
   for (const raw of rec.borrower_names ?? []) {

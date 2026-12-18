@@ -24,8 +24,8 @@ function formBody(fields) {
     .join('&')
 }
 
-/** @param {MaricopaRecord} item @param {string} capturedAt @param {string} url */
-function indexRow(item, capturedAt, url) {
+/** @param {MaricopaRecord} item @param {string} capturedAt */
+function indexRow(item, capturedAt) {
   if (!/^\d{8,11}[A-Z]?$/.test(String(item.recordingNumber ?? '') + (item.recordingSuffix ?? '')) ||
       !['DEED TRST', 'DEED TRST+'].includes(item.documentCode))
     throw new Error('Invalid Maricopa deed of trust')
@@ -50,7 +50,6 @@ function indexRow(item, capturedAt, url) {
       detailUrl: api + encodeURIComponent(instrumentNumber),
       namesFetched: false,
       capturedAt,
-      record: { type: 'application/json', text: JSON.stringify(item), url },
     },
   }
 }
@@ -93,9 +92,9 @@ export async function list({ from, to, params, tools }) {
   const capturedAt = new Date().toISOString()
   // The API once answered with another year's recording date: a date outside the search is an error
   // worth retrying, never a record.
-  /** @param {MaricopaRecord} item @param {string} url */
-  const toRow = (item, url) => {
-    const row = indexRow(item, capturedAt, url)
+  /** @param {MaricopaRecord} item */
+  const toRow = (item) => {
+    const row = indexRow(item, capturedAt)
     if (row.recordDate < from || row.recordDate > to)
       throw new Error('Maricopa returned a recording date outside the search: ' + row.recordDate)
     return row
@@ -106,7 +105,7 @@ export async function list({ from, to, params, tools }) {
     const page = await search(tools, url)
     if (page) {
       consecutiveFailures = 0
-      const batch = page.map((item) => toRow(item, url))
+      const batch = page.map(toRow)
       const key = JSON.stringify(batch.map((row) => row.instrumentNumber))
       if (seenPages.has(key)) throw new Error('Maricopa returned a repeated page')
       seenPages.add(key)
@@ -126,7 +125,7 @@ export async function list({ from, to, params, tools }) {
         return { rows, portalTotal: null, truncated: false, gaps }
       } else {
         consecutiveFailures = 0
-        rows.push(toRow(single[0], singleUrl))
+        rows.push(toRow(single[0]))
       }
     }
   }
@@ -143,6 +142,8 @@ export async function fetch({ input: row, params, tools }) {
         'recordDate','book','page','docTypeCode','docType','names','grantors',
         'grantees','legalDescriptions','source'].includes(k)) ||
       row.source?.vendor !== 'maricopa-recorder-api' ||
+      Object.keys(row.source).some(k => !['vendor', 'detailUrl', 'namesFetched', 'capturedAt'].includes(k)) ||
+      row.source.detailUrl !== api + id || row.source.namesFetched !== false ||
       row.county !== 'maricopa' || row.state !== 'AZ' ||
       row.docTypeCode !== 'DT' || !['DEED TRST', 'DEED TRST+'].includes(row.docType) ||
       row.requestIdentifier !== 'maricopa-or:' + id ||
@@ -150,7 +151,7 @@ export async function fetch({ input: row, params, tools }) {
       row.parcel || row.address || row.property)
     throw new Error('Expected a Maricopa DT list row')
 
-  // Never repackage source.record or issue requests to URLs provided by the caller.
+  // Resolve the instrument directly with the recorder, using only the listed identifier.
   const detail = await tools.http.get(api + id)
   if (detail.status !== 200) throw new Error('Recorder detail HTTP ' + detail.status)
   const item = JSON.parse(detail.body.toString())

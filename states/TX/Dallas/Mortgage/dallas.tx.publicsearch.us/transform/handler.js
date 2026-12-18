@@ -1,4 +1,6 @@
-// Reads one Dallas County mortgage: the clerk's own search record ("index-record") and the recorded
+import { createHash } from 'node:crypto'
+
+// Reads one Dallas County mortgage: the clerk's document message ("index-record") and the recorded
 // document ("document"), both saved by ../prepare/handler.js, into the Mortgage data group.
 // ---- parser ----
 // Rule-based mortgage field parser: OCR boxes -> reading-order text -> loan fields.
@@ -1966,12 +1968,14 @@ function recordedTerms(loan, pages) {
   if (second && investment) throw Error('Conflicting occupancy riders')
   if (second) loan.occupancy = 'SecondHome'
   if (investment) loan.occupancy = 'Investment'
-  if (found(/\b(?:equity line of credit|credit line deed of trust)\b/i) &&
+  // A maximum or line-of-credit ceiling does not establish the amount advanced.
+  if (found(/\bmaximum (?:principal|credit|loan) (?:amount|sum|balance)\b/i) ||
+      found(/\b(?:equity line of credit|credit line deed of trust|revolving loan agreement)\b/i) &&
       found(/\bmaximum principal\b/i))
     loan.loan_amount = loan.note_amount = null
 }
 
-async function instrumentLinks(helpers, pages, loan, instrumentNumber, borrowers, pdf, index) {
+async function instrumentLinks(helpers, pages, instrumentNumber, pdf, index) {
   const { writeJson, writeRelationship } = helpers
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
@@ -2005,19 +2009,6 @@ async function instrumentLinks(helpers, pages, loan, instrumentNumber, borrowers
     await writeJson('parcel', { parcel_identifier: parcel })
     await link('parcel_has_loan', 'parcel', 'loan_1')
     await link('parcel_has_source_http_request', 'parcel', pdf)
-  }
-
-  const key = (name) => name.toUpperCase().replace(/&/g, 'AND').replace(/[^A-Z0-9]/g, '')
-  const known = new Set((borrowers ?? []).filter((name) => ORG.test(name)).map(key))
-  let count = 0
-  for (const name of [loan.lender_name, loan.trustee_name]) {
-    if (!name || known.has(key(name)) || !/\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|ASSOCIATION|HOLDINGS)\b/i.test(name))
-      continue
-    known.add(key(name))
-    const entity = 'company_instrument_' + ++count
-    await writeJson(entity, { name, sunbiz_document_number: null })
-    await link('company_has_loan', entity, 'loan_1')
-    await link('company_has_source_http_request', entity, pdf)
   }
 }
 
@@ -2058,6 +2049,7 @@ export const config = { timeoutMs: 300000 }
 async function writeLoan(helpers, fips, loan, pdf) {
   const { ocr, writeJson, writeRelationship } = helpers
   const pages = ocr(pdf, { engines: true, pages: 4 })
+  if (pages.length !== loan.pageCount) throw Error('Missing mortgage pages')
   const { fields, addresses, checks } = record(pages, loan.recordDate)
   // A conflicting recording stamp is grounds to stop even if the viewer metadata agrees.
   for (const page of pages) {
@@ -2138,7 +2130,7 @@ async function writeLoan(helpers, fips, loan, pdf) {
         input.capture_documents[capture.name],
       )
   }
-  await instrumentLinks(helpers, pages, value, rec.instrumentNumber, rec.borrower_names, 'source_http_request_1', 'source_http_request_2')
+  await instrumentLinks(helpers, pages, rec.instrumentNumber, 'source_http_request_1', 'source_http_request_2')
   let b = 0
   for (const raw of rec.borrower_names ?? []) {
     b++
@@ -2181,77 +2173,72 @@ const host = county + '.tx.publicsearch.us'
 const origin = 'https://' + host
 const mortgages = ['DT', 'CORR DT', 'D/T & ASGMT', 'MTG', 'MDT', 'MORTGAGE']
 
+function viewerDay(value) {
+  if (typeof value !== 'string') return null
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+  const day = parts ? parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0') : value
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day ? day : null
+}
+
+// Both captures originate at the same verified PublicSearch document route.
+function readViewer(input, text, pdf) {
+  const message = JSON.parse(text)
+  const doc = message?.payload
+  const manifest = input.captures
+  const entries = manifest?.captures
+  if (input.address != null || input.parcel != null || input.source_http_request != null ||
+      manifest?.version !== 2 || !Array.isArray(entries) || entries.length !== 2 ||
+      message?.type !== 'document' || !doc || doc.isSecured !== false)
+    throw Error('Expected the public document message and the recorded PDF')
+
+  const docId = String(doc.id ?? '')
+  const instrumentNumber = String(doc.docNumber ?? doc.instrumentNumber ?? '')
+  const recordDate = viewerDay(doc.recordedDate)
+  const docTypeCode = doc.docType ?? doc.docTypeCode
+  const validId = (value) => typeof value === 'string' || Number.isSafeInteger(value)
+  if (!validId(doc.id) || !validId(doc.docNumber) || !recordDate || !/^[1-9]\d*$/.test(docId) ||
+      !/^[A-Z\d-]+$/.test(instrumentNumber) || !/\d/.test(instrumentNumber) ||
+      !mortgages.includes(docTypeCode) ||
+      (doc.docTypeCode != null && doc.docTypeCode !== docTypeCode) ||
+      (doc.docId != null && String(doc.docId) !== docId) ||
+      [doc.documentNumber, doc.instrumentNumber, doc.docNumber].some((v) =>
+        v != null && String(v) !== instrumentNumber) ||
+      !Number.isSafeInteger(doc.pageCount) || doc.pageCount < 1 ||
+      doc.totalPages !== doc.pageCount || !Array.isArray(doc.urls) ||
+      doc.urls.length !== doc.pageCount || new Set(doc.urls.map((url) => url.split('?')[0])).size !== doc.pageCount ||
+      doc.urls.some((url) => !url.startsWith('/files/documents/' + docId + '/images/') ||
+        !/^\/files\/documents\/\d+\/images\/[\w.-]+\.png(?:\?[^#\s]*)?$/.test(url)))
+    throw Error('Invalid PublicSearch mortgage identity, date, type or page metadata')
+
+  const url = origin + '/doc/' + docId
+  if (manifest.sourceUrl !== url || manifest.request_identifier !== 'dallas-or:' + instrumentNumber)
+    throw Error('PublicSearch document does not match the selected instrument')
+  function source(name, type) {
+    const entry = entries.find((c) => c.name === name)
+    const request = entry?.request
+    if (entry?.type !== type || entry.path !== 'captures/' + name + '.' + type ||
+        request?.method !== 'GET' || request.url !== url || Object.keys(request).length !== 2)
+      throw Error('Unexpected PublicSearch capture request for ' + name)
+    return request
+  }
+  const document = source('document', 'pdf')
+  const index = source('index-record', 'json')
+  const prefix = '%PDF-1.4\n%PublicSearch-sha256 '
+  const offset = prefix.length + 64 + 1
+  const hash = createHash('sha256').update(text).update(pdf.subarray(offset)).digest('hex')
+  const header = pdf.subarray(0, 300).toString()
+  const pageCount = Math.min(4, doc.pageCount)
+  if (!header.startsWith(prefix + hash + '\n') ||
+      !header.includes('/Type /Pages /Count ' + pageCount + ' '))
+    throw Error('PDF does not match the captured PublicSearch document message')
+  return { doc, instrumentNumber, recordDate, document, index, pageCount }
+}
+
 export async function handler(helpers) {
   const { input, readCapture, readCaptureBytes } = helpers
-  if (input.parcel != null || input.address != null)
-    throw Error('Mortgage does not accept parcel or address inputs')
-  const captures = input.captures?.captures
-  if (!Array.isArray(captures) || captures.length !== 2)
-    throw Error('Expected two PublicSearch captures')
-  const document = captures.find((c) => c.name === 'document')
-  const index = captures.find((c) => c.name === 'index-record')
-  if (
-    document?.type !== 'pdf' ||
-    index?.type !== 'json' ||
-    document.request?.method !== 'GET' ||
-    index.request?.method !== 'GET'
-  )
-    throw Error('Missing PublicSearch document or index source')
-
-  const doc = JSON.parse(await readCapture('index-record'))
-  const instrumentNumber = String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim()
-  const docId = String(doc.docId ?? doc.id)
-  const recordDate =
-    /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(doc.recordedDate) && parseDate(doc.recordedDate)
-  if (
-    !recordDate ||
-    !/^[1-9]\d*$/.test(docId) ||
-    !/^[A-Z\d-]+$/.test(instrumentNumber) ||
-    !/\d/.test(instrumentNumber) ||
-    (doc.instrumentNumber != null && String(doc.instrumentNumber).trim() !== instrumentNumber) ||
-    !mortgages.includes(doc.docTypeCode)
-  )
-    throw Error('Invalid PublicSearch mortgage index record')
-
-  const day = recordDate.replaceAll('-', '')
-  const query = index.request.multiValueQueryString
-  const expected = {
-    department: 'RP',
-    docTypes: doc.docTypeCode,
-    recordedDateRange: day + ',' + day,
-    searchType: 'advancedSearch',
-    limit: '250',
-  }
-  if (
-    Object.keys(document.request).length !== 2 ||
-    Object.keys(index.request).length !== 3 ||
-    index.request.url !== origin + '/results' ||
-    document.request.url !== origin + '/doc/' + docId ||
-    !query ||
-    Object.keys(query).length !== 6 ||
-    Object.entries(expected).some(([key, value]) => !sameValue(query[key], [value])) ||
-    !Array.isArray(query.offset) ||
-    query.offset.length !== 1 ||
-    !/^\d+$/.test(query.offset[0])
-  )
-    throw Error('PublicSearch capture origin or query mismatch')
-
-  // The viewer supplied the document id, instrument and page count when prepare
-  // assembled these scans. Reject a different PDF even under the same filename.
   const pdf = readCaptureBytes('document')
-  const header = /^%PDF-1\.4\n%PublicSearch (\[.*?\])\n/.exec(
-    String.fromCharCode(...pdf.subarray(0, 512)),
-  )
-  if (!header) throw Error('Missing PublicSearch viewer identity')
-  const identity = JSON.parse(header[1])
-  const count = identity[3]
-  if (
-    !Number.isSafeInteger(count) ||
-    count < 1 ||
-    (doc.pageCount != null && count !== doc.pageCount) ||
-    !sameValue(identity, [host, docId, instrumentNumber, count, recordDate, doc.docTypeCode])
-  )
-    throw Error('PublicSearch viewer and clerk record disagree')
+  const { doc, instrumentNumber, recordDate, pageCount } = readViewer(input, await readCapture('index-record'), pdf)
   const legals = (doc.legals ?? []).map((l) => l.description).filter(Boolean)
-  await writeLoan(helpers, fips, { county, state: 'TX', instrumentNumber, recordDate, legals }, pdf)
+  await writeLoan(helpers, fips, { county, state: 'TX', instrumentNumber, recordDate, legals, pageCount }, pdf)
 }

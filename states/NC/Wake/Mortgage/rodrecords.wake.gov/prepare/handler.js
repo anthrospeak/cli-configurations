@@ -1,11 +1,11 @@
 /** @typedef {{state:string,county:string,docType:string,docTypeCode:string,book:string|null,page:string|null,recordDate:string,instrumentNumber:string,requestIdentifier:string,request_identifier:string,source:{docId:string,key:string,vendor:string}}} WakeRow */
-/** @typedef {(CliParams & {browserFetch?:boolean}) | undefined} WakeParams */
+/** @typedef {(CliParams & {disclaimerApproved?:boolean}) | undefined} WakeParams */
 /** @typedef {(url:string)=>Promise<CliReply|null>} Get */
 /** @typedef {[string,string][]} Fields */
 // An elephant-cli `prepare` workflow (CLI 2.5.0+ over HTTP; 2.6.0+ and a browser passed with
 // --cdp-url when a browser is attached). Wake County Register of Deeds on Tyler
 // Self-Service. `list` searches a date range, `fetch` rechecks the listing and saves the
-// actual search page and free recorded PDF. Each CLI call is its own session.
+// actual document detail page and free recorded PDF. Each CLI call is its own session.
 const root = 'https://rodrecords.wake.gov'
 const search = 'DOCSEARCH341S2'
 const types = new Map([
@@ -106,7 +106,7 @@ function isPdf(bytes) {
 }
 
 /**
- * Saves the confirmed search response and free PDF. Throws on any failure: "missing: ..."
+ * Saves the document detail response and free PDF. Throws on any failure: "missing: ..."
  * for a row that cannot name a document, "operator" when a human gate appears, anything else
  * is worth retrying.
  * @param {CliFetchInput<WakeRow> & {tools: CliBrowserTools, params?: WakeParams}} input
@@ -117,7 +117,14 @@ export async function fetch({ input: row, params, tools }) {
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
   const idOnFile = row.source?.docId
   if (
+    row.schemaVersion !== 'elephant.mortgage-index.v1' ||
     row.county !== 'wake' ||
+    Object.keys(row).some((key) => ![
+      'schemaVersion', 'state', 'county', 'recordDate', 'instrumentNumber', 'requestIdentifier',
+      'request_identifier', 'book', 'page', 'docType', 'docTypeCode', 'grantors', 'grantees',
+      'legalDescriptions', 'source',
+    ].includes(key)) ||
+    Object.keys(row.source ?? {}).some((k) => !['vendor','key','docId','capturedAt'].includes(k)) ||
     row.state !== 'NC' ||
     typeof row.instrumentNumber !== 'string' ||
     !/^(?:\d{4,}|\d+-\d+)$/.test(row.instrumentNumber) ||
@@ -137,40 +144,43 @@ export async function fetch({ input: row, params, tools }) {
   // Select by listed day and Tyler ID. Only a new portal response may become evidence.
   const page = tools.page ? browser(tools) : undefined
   const day = { from: row.recordDate, to: row.recordDate }
-  const found = await searchWindow(tools, day, [row.docTypeCode], page, idOnFile)
+  const found = await searchWindow(tools, day, [row.docTypeCode], page)
   const selected = found.rows.find((r) => r.source.docId === idOnFile)
   if (
-    !found.index ||
     !selected ||
     found.truncated ||
     selected.instrumentNumber !== row.instrumentNumber ||
     selected.recordDate !== row.recordDate ||
     selected.book !== row.book ||
     selected.page !== row.page ||
-    selected.docType !== row.docType
+    selected.docType !== row.docType ||
+    ['grantors', 'grantees', 'legalDescriptions'].some(
+      (key) => JSON.stringify(selected[key]) !== JSON.stringify(row[key]),
+    )
   )
     throw Error('missing: Wake listing does not confirm the requested recording')
   const sourceUrl = root + '/web/document/' + selected.source.docId + '?search=' + search
   /** @type {Get} */
   const get = (url) => tools.http.request({ url })
-  let pdf
+  let foundCopy
   if (page) {
-    pdf = await download(
+    foundCopy = await download(
       tools,
       sourceUrl,
       (url) => page.goto(url),
       (url) => page.fetch(url),
     )
-  } else pdf = await download(tools, sourceUrl, get, get)
+  } else foundCopy = await download(tools, sourceUrl, get, get)
+  const { pdf, record } = foundCopy
   if (!pdf || !isPdf(pdf.body)) throw Error('Expected Wake PDF')
-  await tools.capture.save('index-record', found.index)
+  await tools.capture.save('index-record', record)
   await tools.capture.save('document-' + selected.source.docId.toLowerCase(), pdf)
 }
 
 /** @param {CliBrowserTools} tools @param {string} sourceUrl @param {Get} navigate @param {Get} get */
 async function download(tools, sourceUrl, navigate, get) {
   const response = await request(sourceUrl, navigate)
-  if (response.url && new URL(response.url).pathname !== new URL(sourceUrl).pathname) stop()
+  if (response.url !== sourceUrl) stop()
   const $ = tools.cheerio.load(response.body.toString())
   const detail = $('[data-pdf-base-url][data-image-name]')
   const base = detail.attr('data-pdf-base-url')
@@ -196,11 +206,11 @@ async function download(tools, sourceUrl, navigate, get) {
   const view = tools.cheerio.load(html)
   const tag = view('object[data], iframe[src], embed[src], a[href*=".pdf"], [file]').first()
   const path = tag.attr('data') ?? tag.attr('src') ?? tag.attr('href') ?? tag.attr('file')
-  if (!path) return
+  if (!path) throw Error('Missing Wake PDF path')
   const href = new URL(path, viewer)
   const pdf = new URL(href.searchParams.get('file') ?? href.href, viewer)
   if (href.origin !== root || !pdf.pathname.toLowerCase().endsWith('.pdf')) stop()
-  return request(pdf.href, get)
+  return { record: response, pdf: await request(pdf.href, get) }
 }
 
 /** @param {string} iso */
@@ -223,6 +233,7 @@ function usDate(iso) {
 export async function list({ from, to, params, tools }) {
   if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   open(params)
+  if (!validDate(from) || !validDate(to) || from > to) throw Error('Invalid Wake search dates')
   const codes = [...types.keys()]
   if (codes.some((code) => !types.has(code))) throw Error('Invalid Wake document type')
   const window = { from, to }
@@ -230,9 +241,8 @@ export async function list({ from, to, params, tools }) {
   return searchWindow(tools, window, codes)
 }
 
-/** @param {CliBrowserTools} tools @param {{from:string,to:string}} window @param {string[]} codes @param {CliPage} [page] @param {string} [target] */
-async function searchWindow(tools, window, codes, page, target) {
-  let index
+/** @param {CliBrowserTools} tools @param {{from:string,to:string}} window @param {string[]} codes @param {CliPage} [page] */
+async function searchWindow(tools, window, codes, page) {
   const base = root + '/web/search'
   const formUrl = base + '/' + search
   const postUrl = base + 'Post/' + search
@@ -297,7 +307,7 @@ async function searchWindow(tools, window, codes, page, target) {
         typeof m === 'string' && /^no (results|records|documents)(?: found)?[.]?$/i.test(m.trim()),
     )
   )
-    return { rows: [], portalTotal: 0, truncated: false, index }
+    return { rows: [], portalTotal: 0, truncated: false }
   const pages = Number(result.totalPages)
   if (
     !['number', 'string'].includes(typeof result.totalPages) ||
@@ -369,7 +379,6 @@ async function searchWindow(tools, window, codes, page, target) {
       const recordDate = date[3] + '-' + date[1].padStart(2, '0') + '-' + date[2].padStart(2, '0')
       if (!validDate(recordDate) || recordDate < window.from || recordDate > window.to)
         throw Error('Stale Wake result')
-      if (docId === target) index = response
       rows.push({
         schemaVersion: 'elephant.mortgage-index.v1',
         state: 'NC',
@@ -394,5 +403,5 @@ async function searchWindow(tools, window, codes, page, target) {
       })
     }
   }
-  return { rows, portalTotal, truncated: capped || portalTotal !== rows.length, index }
+  return { rows, portalTotal, truncated: capped || portalTotal !== rows.length }
 }

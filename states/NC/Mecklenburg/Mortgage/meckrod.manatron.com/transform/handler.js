@@ -1,4 +1,4 @@
-// Reads one Mecklenburg County mortgage: the clerk's own search record ("index-record") and the recorded
+// Reads one Mecklenburg County mortgage: the register's own document page ("index-record") and the recorded
 // document ("document-<globalId>"), both saved by ../prepare/handler.js, into the Mortgage data group.
 import { load } from 'cheerio'
 // ---- parser ----
@@ -188,6 +188,8 @@ export function splitNames(raw, onePerLine = false) {
   s = s.replace(/,\s*(L\.?\s?L\.?\s?C|INC|L\.?\s?P|LTD|CORP|CO|N\.?\s?A|PLLC|LLLP)\b\.?/g, ' $1')
   const parts = s
     .split(/\s+AND\s+|,|;|\n/)
+    // A second spelling after "aka" identifies the preceding borrower.
+    .map((p) => p.split(/\b(?:A[./]?K[./]?A\.?|ALSO KNOWN AS)\s+/)[0])
     .map((p) => cleanName(p).replace(/^AND\s+/, ''))
     .filter(
       (p) =>
@@ -529,7 +531,11 @@ function tidyPhrase(v, max) {
 // Preserve street and unit tokens exactly, even if they resemble fragments of a watermark.
 function collateralAddresses(input) {
   const text = unstamped(input).replace(/[ \t]+/g, ' ')
+  // OCR can read the quote before the form's defined term as an i or apostrophe.
+  // Normalize the label alone, leaving the street, unit and ZIP untouched.
   const flat = text.replace(/\s+/g, ' ')
+    .replace(/\(\s*(?:i\s+|['’]\s*)Property Address\b/gi, '("Property Address')
+    .replace(/\(Zip Code\)\s+herein\s+["“']Property Address\b/gi, '(Zip Code) (herein "Property Address')
   const found = []
   function add(value) {
     const printed = trimAddress(value).replace(/_+/g, ' ').trim()
@@ -2037,9 +2043,6 @@ export function personName(name, grantors = []) {
 
 export const config = { timeoutMs: 300000 }
 
-// A lender or trustee that is a company, not a person.
-const COMPANY =
-  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
 const MERS = /^MERS\b|MORTGAGE ELECTRONIC REG/i
 
 // "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
@@ -2139,7 +2142,7 @@ async function writeLoans(helpers, fips, loans) {
     const condo =
       fields.condominium_rider === true ||
       Object.values(textsOf(pages)).some((text) =>
-        /\b(?:unit\s+(?:no\.?\s*)?[A-Z0-9-]+[^.;]{0,150}condominiums?|condominiums?\s+unit)\b/i.test(
+        /\b(?:unit\s+(?!and\s+all\s+Borrower|in\s+a\s+condominium\s+or\s+a\s+planned\s+unit\s+development|development\b)(?:no\.?\s*)?[A-Z0-9-]+[^.;]{0,150}condominiums?|condominiums?\s+unit)\b/i.test(
           text,
         ),
       )
@@ -2222,7 +2225,7 @@ async function writeLoans(helpers, fips, loans) {
       await writeJson(entity, { name: name.trim(), sunbiz_document_number: null })
       await link('company_has_loan', entity, loanName)
       await linkSource('company', entity, 'pdf')
-      if ([...loan.grantors, ...loan.grantees].some((p) => companyKey(p) === key))
+      if (loan.grantors.some((p) => companyKey(p) === key))
         await linkSource('company', entity, 'index')
     }
     const words = (name) =>
@@ -2253,67 +2256,36 @@ async function writeLoans(helpers, fips, loans) {
       if (loan.grantors.some((g) => words(g) === words(raw)))
         await linkSource('person', entity, 'index')
     }
-    // Index parties corroborate printed names. A grantee alone cannot establish the lender.
-    for (const name of [rec.lender_name, rec.trustee_name])
-      if (name && COMPANY.test(name)) await company(name)
   }
 }
 
-const results = 'https://meckrod.manatron.com/RealEstate/SearchResults.aspx'
-const types = new Map([
-  ['D/T', 'DEED OF TRUST'],
-  ['MTG', 'MORTGAGE'],
-  ['C/D/T', 'CORRECTED DEED OF TRUST'],
-  ['S/D/T', 'SUPPLEMENTAL DEED OF TRUST'],
-])
-
-// Prepare narrows the search to exactly one recording. Use only direct cells of its row.
-export function readRecord(text, globalId) {
-  const $ = load('<table>' + text + '</table>')
-  const rows = $('tr')
-  const cells = rows.children('td')
-  const value = (i) => cells.eq(i).text().replace(/\s+/g, ' ').trim()
-  const links = cells.find('a[href*="global_id="][href*="type=dtl"]').toArray()
-  if (
-    rows.length !== 1 ||
-    !links.length ||
-    links.some((a) => {
-      const u = new URL($(a).attr('href'), results)
-      return (
-        u.origin + u.pathname !== results ||
-        u.searchParams.getAll('global_id').length !== 1 ||
-        u.searchParams.get('global_id') !== globalId ||
-        u.searchParams.getAll('type').length !== 1 ||
-        u.searchParams.get('type') !== 'dtl'
-      )
-    }) ||
-    (value(23) && value(23) !== globalId)
-  )
-    throw Error('Missing or ambiguous Mecklenburg index row')
-  const instrumentNumber = value(5)
-  const book = value(6),
-    page = value(7)
-  const date = value(8).split(' ')[0]
-  const recordDate = /^\d\d\/\d\d\/\d{4}$/.test(date) && parseDate(date)
-  const docType = value(9)
+// Read only the labelled fields on the register's single-document detail page.
+export function readRecord(text) {
+  const $ = load(text)
+  const value = (label) => {
+    const field = $('span.SearchDetailLabel').filter((_, el) => $(el).text().trim() === label)
+    if (field.length > 1) throw Error('Missing or ambiguous Mecklenburg detail field')
+    return field.closest('th').next('td').text().replace(/\s+/g, ' ').trim()
+  }
+  const instrumentNumber = value('Instrument #:')
+  const displayed = $('[id$="_txtInstrumentNo"]')
+  const recordDate = parseDate(value('Date Filed:'))
+  const docType = value('Document Type:').toUpperCase()
+  const book = value('Book:')
+  const page = value('Page:')
   if (
     !/^\d{10}$/.test(instrumentNumber) ||
-    !recordDate ||
-    [book, page].some((v) => v && !/^\d+$/.test(v)) ||
-    types.get(value(10)) !== docType
-  )
-    throw Error('Invalid Mecklenburg mortgage index entry')
-  // A (+) indicates other names not displayed in this row.
-  const party = (i) => [value(i).replace(/\s*\(\+\)$/, '')].filter(Boolean)
-  return {
-    instrumentNumber,
-    book,
-    page,
-    recordDate,
-    docType,
-    grantors: party(13),
-    grantees: party(16),
-  }
+    displayed.length !== 1 || displayed.text().trim() !== instrumentNumber ||
+    !recordDate || !['DEED OF TRUST', 'MORTGAGE'].includes(docType) ||
+    [book, page].some((v) => v && !/^\d+$/.test(v))
+  ) throw Error('Invalid Mecklenburg mortgage detail')
+  const grantors = $('[id$="_lblGrantorLastName"]').toArray().map((last) =>
+    [$(last).text(), $(last).closest('tr').find('[id$="_lblGrantorFirstName"]').text()]
+      .map((part) => part.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join(' '),
+  ).filter(Boolean)
+  return { instrumentNumber, book, page, recordDate, docType, grantors }
 }
 
 // Only first-page recording marks identify this copy. References to another deed
@@ -2401,13 +2373,13 @@ export async function handler(helpers) {
     !globalId ||
     index?.type !== 'html' ||
     index.request?.method !== 'GET' ||
-    index.request.url !== results ||
+    index.request.url !== 'https://meckrod.manatron.com/RealEstate/SearchDetail.aspx' ||
     [index.request, pdf.request].some(
       (req) =>
         !req ||
         Object.keys(req).some((key) => !['method', 'url', 'multiValueQueryString'].includes(key)),
     ) ||
-    (query && !sameValue(query, { pg: ['1'] })) ||
+    (query && Object.keys(query).length !== 0) ||
     pdf.request?.method !== 'GET' ||
     pdf.request.url !== 'https://meckrod.manatron.com/Controls/printHelper.aspx' ||
     !Array.isArray(random) ||
@@ -2415,8 +2387,8 @@ export async function handler(helpers) {
     !/^0(?:\.\d+)?(?:e-\d+)?$|^[1-9](?:\.\d+)?e-\d+$/.test(random[0]) ||
     Object.keys(pdf.request.multiValueQueryString).length !== 1
   )
-    throw Error('Expected only Mecklenburg recorder search and document captures')
-  const record = readRecord(await readCapture(index.name), globalId)
+    throw Error('Expected only Mecklenburg detail and document captures')
+  const record = readRecord(await readCapture(index.name))
   if (input.captures.request_identifier !== 'mecklenburg-or:' + record.instrumentNumber)
     throw Error('Mecklenburg request does not identify this recording')
   await writeLoans(helpers, '37119', [

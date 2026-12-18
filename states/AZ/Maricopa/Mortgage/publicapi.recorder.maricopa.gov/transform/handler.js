@@ -1927,9 +1927,6 @@ export function personName(name, grantors = []) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// A lender or trustee that is a company, not a person.
-const COMPANY =
-  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
 const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
 
 // "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
@@ -2222,9 +2219,9 @@ export async function handler({
   }
   const companies = new Set()
   const borrowers = fields.borrower_names ?? []
-  const parties = [...borrowers, ...[loan.lender_name, loan.trustee_name].filter(n => n && COMPANY.test(n))]
-  for (const [i, name] of parties.entries()) {
-    const type = i >= borrowers.length || ORG.test(name) ? 'company' : 'person'
+  // Lender and trustee roles belong on the loan. Only borrowers get a has_loan link.
+  for (const [i, name] of borrowers.entries()) {
+    const type = ORG.test(name) ? 'company' : 'person'
     if (type === 'company') {
       if (companies.has(companyKey(name))) continue
       companies.add(companyKey(name))

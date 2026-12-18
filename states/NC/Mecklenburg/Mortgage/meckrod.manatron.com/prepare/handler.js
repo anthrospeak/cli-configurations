@@ -1,6 +1,6 @@
 // Mecklenburg County, NC, Register of Deeds (Aumentum Recorder). `list` searches a range of filing
 // dates and reads every results page. `fetch` saves one listed record's free unofficial copy as
-// "document-<globalId>" and its row of the results table as "index-record".
+// "document-<globalId>" and its unmodified detail page as "index-record".
 //
 // Both need a browser passed with --cdp-url: the site refuses plain HTTP clients. They only use the
 // free copy, never the basket, and stop for an operator when the site asks for anything else.
@@ -107,6 +107,7 @@ async function search(page, { from, to, codes, instrument = '' }) {
 /** Lists the mortgages filed from `from` to `to`, both included. */
 export async function list({ from, to, params, tools }) {
   if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  if (!validDay(from) || !validDay(to) || from > to) throw Error('Invalid Mecklenburg search dates')
   const page = browser(tools)
   const codes = ['D/T', 'MTG']
   if (codes.some((code) => !types.has(code))) throw Error('Invalid Mecklenburg document type')
@@ -147,7 +148,6 @@ function readPage($, { from, to, codes, n }) {
   const total = Number(printed.replaceAll(',', ''))
   const link = 'a[href*="global_id="][href*="type=dtl"]'
   const rows = []
-  const records = []
   for (const tr of new Set(
     $(link)
       .toArray()
@@ -188,7 +188,6 @@ function readPage($, { from, to, codes, n }) {
       value(9) !== types.get(docTypeCode)
     )
       throw Error('Unexpected Mecklenburg result')
-    records.push($.html(tr))
     rows.push({
       schemaVersion: 'elephant.mortgage-index.v1',
       state: 'NC',
@@ -205,10 +204,10 @@ function readPage($, { from, to, codes, n }) {
   }
   if (rows.length !== Math.min(pageSize, total - (n - 1) * pageSize))
     throw Error('Incomplete Mecklenburg results page')
-  return { total, rows, records }
+  return { total, rows }
 }
 
-/** Saves one listed record: its free unofficial copy and the register's own row. */
+/** Saves one listed record: its free unofficial copy and the register's detail page. */
 // Only the listed selectors are accepted. Never repackage caller-supplied HTML as evidence.
 export async function fetch({ input: row, tools, params }) {
   if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
@@ -247,25 +246,34 @@ export async function fetch({ input: row, tools, params }) {
   const page = browser(tools)
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
 
-  // The viewer is session-bound. Re-query this recording and retain only the actual result row,
-  // excluding unrelated page content and ASP.NET state from the evidence.
+  // Recheck the exact listing in this session before opening the detail page and viewer.
   const day = { from: row.recordDate, to: row.recordDate, codes: [row.docTypeCode] }
   await search(page, { ...day, instrument: row.instrumentNumber })
-  const url = checkResults(page, 1)
-  const { rows, records } = readPage(tools.cheerio.load(await page.content()), { ...day, n: 1 })
+  checkResults(page, 1)
+  const { rows } = readPage(tools.cheerio.load(await page.content()), { ...day, n: 1 })
   if (
     rows.length !== 1 ||
     rows[0].source.globalId !== globalId ||
     Object.keys(rows[0]).some((k) => k !== 'source' && rows[0][k] !== row[k])
   )
     throw Error('missing: Mecklenburg no longer lists this record')
-  // The site answers this with a redirect to the viewer's page, which page.fetch refuses.
-  const opened = await page.evaluate(async (url) => {
-    const reply = await window.fetch(url)
-    return { status: reply.status, url: reply.url }
-  }, `${results}?global_id=${globalId}&type=img`)
-  if (!check(opened, 'record').url.endsWith('/SearchImage.aspx'))
+  // Both record and viewer use a same-origin redirect, which page.fetch refuses.
+  const follow = (type) =>
+    page.evaluate(async (url) => {
+      const reply = await window.fetch(url)
+      return { status: reply.status, url: reply.url }
+    }, results + '?global_id=' + globalId + '&type=' + type)
+  const detailUrl = root + '/RealEstate/SearchDetail.aspx'
+  if (check(await follow('dtl'), 'record').url !== detailUrl)
     throw Error('Mecklenburg did not open the record')
+  const detail = check(await page.fetch(detailUrl), 'record')
+  const detailPage = tools.cheerio.load(await detail.text())
+  checkText(detailPage('body').text(), 'record')
+  const listed = detailPage('[id$="_txtInstrumentNo"]')
+  if (detail.url !== detailUrl || listed.length !== 1 || listed.text().trim() !== row.instrumentNumber)
+    throw Error('The Mecklenburg detail page shows another record')
+  if (check(await follow('img'), 'viewer').url !== root + '/RealEstate/SearchImage.aspx')
+    throw Error('Mecklenburg did not open the viewer')
   const html = check(await page.fetch(viewer), 'viewer').text()
   const $ = tools.cheerio.load(await html)
   checkText($('body').text(), 'viewer')
@@ -299,25 +307,5 @@ export async function fetch({ input: row, tools, params }) {
     throw Error('Expected a Mecklenburg PDF')
   await tools.capture.save('document-' + globalId.toLowerCase(), pdf)
 
-  const body = Buffer.from(records[0])
-  await tools.capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type: 'text/html',
-    url,
-    body,
-    encoded: base64(body),
-  })
-}
-
-/** The CLI's Buffer cannot encode base64. */
-function base64(bytes) {
-  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    text += digits[n >> 18] + digits[(n >> 12) & 63] + digits[(n >> 6) & 63] + digits[n & 63]
-  }
-  const padding = (3 - (bytes.length % 3)) % 3
-  return text.slice(0, text.length - padding) + '='.repeat(padding)
+  await tools.capture.save('index-record', detail)
 }

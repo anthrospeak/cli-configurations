@@ -1,4 +1,6 @@
-// Reads one Collin County mortgage: the clerk's own search record ("index-record") and the recorded
+import { createHash } from 'node:crypto'
+
+// Reads one Collin County mortgage: the clerk's document message ("index-record") and the recorded
 // document ("document"), both saved by ../prepare/handler.js, into the Mortgage data group.
 // [text, left, top, height, width, confidence?], fractions of the page, top-left origin.
 
@@ -2011,12 +2013,14 @@ function recordedTerms(loan, pages) {
   if (second && investment) throw Error('Conflicting occupancy riders')
   if (second) loan.occupancy = 'SecondHome'
   if (investment) loan.occupancy = 'Investment'
-  if (found(/\b(?:equity line of credit|credit line deed of trust)\b/i) &&
+  // A maximum or line-of-credit ceiling does not establish the amount advanced.
+  if (found(/\bmaximum (?:principal|credit|loan) (?:amount|sum|balance)\b/i) ||
+      found(/\b(?:equity line of credit|credit line deed of trust|revolving loan agreement)\b/i) &&
       found(/\bmaximum principal\b/i))
     loan.loan_amount = loan.note_amount = null
 }
 
-async function instrumentLinks(helpers, pages, loan, instrumentNumber, borrowers, pdf, index) {
+async function instrumentLinks(helpers, pages, instrumentNumber, pdf, index) {
   const { writeJson, writeRelationship } = helpers
   const link = (type, from, to) =>
     writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
@@ -2050,19 +2054,6 @@ async function instrumentLinks(helpers, pages, loan, instrumentNumber, borrowers
     await writeJson('parcel', { parcel_identifier: parcel })
     await link('parcel_has_loan', 'parcel', 'loan_1')
     await link('parcel_has_source_http_request', 'parcel', pdf)
-  }
-
-  const key = (name) => name.toUpperCase().replace(/&/g, 'AND').replace(/[^A-Z0-9]/g, '')
-  const known = new Set((borrowers ?? []).filter((name) => ORG.test(name)).map(key))
-  let count = 0
-  for (const name of [loan.lender_name, loan.trustee_name]) {
-    if (!name || known.has(key(name)) || !/\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|ASSOCIATION|HOLDINGS)\b/i.test(name))
-      continue
-    known.add(key(name))
-    const entity = 'company_instrument_' + ++count
-    await writeJson(entity, { name, sunbiz_document_number: null })
-    await link('company_has_loan', entity, 'loan_1')
-    await link('company_has_source_http_request', entity, pdf)
   }
 }
 
@@ -2102,50 +2093,66 @@ export function personName(name) {
 export const config = { timeoutMs: 300000 }
 const origin = 'https://collin.tx.publicsearch.us'
 
-function sourcePair(input, doc, pdf) {
+function viewerDay(value) {
+  if (typeof value !== 'string') return null
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+  const day = parts ? parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0') : value
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day ? day : null
+}
+
+// Both captures originate at the same verified PublicSearch document route.
+function readViewer(input, text, pdf) {
+  const message = JSON.parse(text)
+  const doc = message?.payload
   const manifest = input.captures
   const entries = manifest?.captures
-  if (input.address || input.parcel || input.source_http_request || manifest?.version !== 2 ||
-      !Array.isArray(entries) || entries.length !== 2)
-    throw Error('Expected only the two PublicSearch captures')
-  const source = (name, type) => {
-    const capture = entries.find((c) => c.name === name)
-    const request = capture?.request
-    if (capture?.type !== type || capture.path !== 'captures/' + name + '.' + type ||
-        request?.method !== 'GET' || Object.keys(request).some((key) =>
-          !['method', 'url', 'multiValueQueryString'].includes(key)))
-      throw Error('Invalid PublicSearch source for ' + name)
+  if (input.address != null || input.parcel != null || input.source_http_request != null ||
+      manifest?.version !== 2 || !Array.isArray(entries) || entries.length !== 2 ||
+      message?.type !== 'document' || !doc || doc.isSecured !== false)
+    throw Error('Expected the public document message and the recorded PDF')
+
+  const docId = String(doc.id ?? '')
+  const instrumentNumber = String(doc.docNumber ?? doc.instrumentNumber ?? '')
+  const recordDate = viewerDay(doc.recordedDate)
+  const docTypeCode = doc.docType ?? doc.docTypeCode
+  const validId = (value) => typeof value === 'string' || Number.isSafeInteger(value)
+  if (!validId(doc.id) || !validId(doc.docNumber) || !recordDate || !/^[1-9]\d*$/.test(docId) ||
+      !/^\d+$/.test(instrumentNumber) || !/\d/.test(instrumentNumber) ||
+      !['DT'].includes(docTypeCode) ||
+      (doc.docTypeCode != null && doc.docTypeCode !== docTypeCode) ||
+      (doc.docId != null && String(doc.docId) !== docId) ||
+      [doc.documentNumber, doc.instrumentNumber, doc.docNumber].some((v) =>
+        v != null && String(v) !== instrumentNumber) ||
+      !Number.isSafeInteger(doc.pageCount) || doc.pageCount < 1 ||
+      doc.totalPages !== doc.pageCount || !Array.isArray(doc.urls) ||
+      doc.urls.length !== doc.pageCount || new Set(doc.urls.map((url) => url.split('?')[0])).size !== doc.pageCount ||
+      doc.urls.some((url) => !url.startsWith('/files/documents/' + docId + '/images/') ||
+        !/^\/files\/documents\/\d+\/images\/[\w.-]+\.png(?:\?[^#\s]*)?$/.test(url)))
+    throw Error('Invalid PublicSearch mortgage identity, date, type or page metadata')
+
+  const url = origin + '/doc/' + docId
+  if (manifest.sourceUrl !== url || manifest.request_identifier !== 'collin-or:' + instrumentNumber)
+    throw Error('PublicSearch document does not match the selected instrument')
+  function source(name, type) {
+    const entry = entries.find((c) => c.name === name)
+    const request = entry?.request
+    if (entry?.type !== type || entry.path !== 'captures/' + name + '.' + type ||
+        request?.method !== 'GET' || request.url !== url || Object.keys(request).length !== 2)
+      throw Error('Unexpected PublicSearch capture request for ' + name)
     return request
   }
   const document = source('document', 'pdf')
   const index = source('index-record', 'json')
-  const id = doc.docId ?? doc.id
-  const number = doc.documentNumber ?? doc.instrumentNumber
-  const recordDate = typeof doc.recordedDate === 'string' &&
-    /^\d{1,2}\/\d{1,2}\/\d{4}$/.test(doc.recordedDate) && parseDate(doc.recordedDate)
-  if (!recordDate || doc.docTypeCode !== 'DT' || doc.isSecured === true ||
-      !(typeof id === 'string' || Number.isSafeInteger(id)) || !/^[1-9]\d*$/.test(id) ||
-      !(typeof number === 'string' || Number.isSafeInteger(number)) || !/^\d+$/.test(number) ||
-      (doc.instrumentNumber != null && String(doc.instrumentNumber) !== String(number)) ||
-      manifest.request_identifier !== 'collin-or:' + number ||
-      document.url !== origin + '/doc/' + id || document.multiValueQueryString ||
-      manifest.sourceUrl !== document.url || index.url !== origin + '/results')
-    throw Error('Invalid or unrelated Collin deed of trust')
-  const day = recordDate.replaceAll('-', '')
-  const query = index.multiValueQueryString
-  const expected = { department: 'RP', docTypes: 'DT', recordedDateRange: day + ',' + day,
-    searchType: 'advancedSearch', limit: '250' }
-  if (!query || Object.keys(query).length !== 6 ||
-      Object.entries(expected).some(([key, value]) => !sameValue(query[key], [value])) ||
-      !Array.isArray(query.offset) || query.offset.length !== 1 ||
-      typeof query.offset[0] !== 'string' || !/^\d+$/.test(query.offset[0]))
-    throw Error('Index search does not match the recording date and type')
-  // This comment is written from the public viewer frame, separately from the index.
-  const header = /^%PDF-1\.4\n%PublicSearch (\d+) (\d+) ([1-9]\d*)\n/.exec(pdf.subarray(0, 150).toString())
-  if (!header || header[1] !== String(id) || header[2] !== String(number) ||
-      (doc.pageCount != null && Math.min(4, doc.pageCount) !== Number(header[3])))
-    throw Error('Viewer PDF does not match the index record')
-  return { document, index, recordDate, instrumentNumber: String(number) }
+  const prefix = '%PDF-1.4\n%PublicSearch-sha256 '
+  const offset = prefix.length + 64 + 1
+  const hash = createHash('sha256').update(text).update(pdf.subarray(offset)).digest('hex')
+  const header = pdf.subarray(0, 300).toString()
+  const pageCount = Math.min(4, doc.pageCount)
+  if (!header.startsWith(prefix + hash + '\n') ||
+      !header.includes('/Type /Pages /Count ' + pageCount + ' '))
+    throw Error('PDF does not match the captured PublicSearch document message')
+  return { doc, instrumentNumber, recordDate, document, index, pageCount }
 }
 
 function collateral(pages, fields, addresses, doc) {
@@ -2176,10 +2183,11 @@ function collateral(pages, fields, addresses, doc) {
 }
 
 export async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
-  const doc = JSON.parse(await readCapture('index-record'))
   const pdf = readCaptureBytes('document')
-  const source = sourcePair(input, doc, pdf)
+  const source = readViewer(input, await readCapture('index-record'), pdf)
+  const { doc } = source
   const pages = ocr(pdf, { engines: true, pages: 4 })
+  if (pages.length !== source.pageCount) throw Error('Missing mortgage pages')
   const { fields, addresses, checks } = record(pages, source.recordDate)
   const address = collateral(pages, fields, addresses, doc)
   if (Object.values(checks).includes('fail')) throw Error('Conflicting mortgage evidence')
@@ -2199,7 +2207,7 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   }
   recordedTerms(loan, pages)
   await writeJson('loan_1', loan)
-  await instrumentLinks({ writeJson, writeRelationship }, pages, loan, rec.instrumentNumber, rec.borrower_names, 'source_http_request_document', 'source_http_request_index')
+  await instrumentLinks({ writeJson, writeRelationship }, pages, rec.instrumentNumber, 'source_http_request_document', 'source_http_request_index')
   await writeJson('normalized_address_1', address)
   await link('loan_has_address', 'loan_1', 'normalized_address_1')
   for (const key of ['document', 'index']) {

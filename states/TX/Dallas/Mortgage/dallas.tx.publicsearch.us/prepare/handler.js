@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 // An elephant-cli `prepare` workflow (CLI 2.6.0+): `list` searches one recording day through
 // PublicSearch's own UI and reads the WebSocket reply, `fetch` saves one listed document's public
 // page images, joined into one PDF, as the capture "document". Both need a Chrome tab attached
@@ -94,7 +96,7 @@ async function publicFrame(page, since, matches) {
 }
 
 // Keep only search selectors in the JSONL. Clerk facts stay in the current search response.
-function normalize(date, doc, url) {
+function normalize(date, doc) {
   const docId = doc.docId ?? doc.id
   const instrumentNumber = String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim()
   const recorded = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(doc.recordedDate)
@@ -115,7 +117,7 @@ function normalize(date, doc, url) {
     recordDate: date,
     docTypeCode: doc.docTypeCode,
   }
-  return { selector, doc, url }
+  return { selector, doc }
 }
 
 export async function list({ from, to, params, tools }) {
@@ -204,7 +206,7 @@ async function search(from, to, docTypes, tools) {
       const doc = data.byHash?.[id]
       if (!doc || !docTypes.includes(doc.docTypeCode))
         throw Error('Unexpected PublicSearch document type')
-      const row = normalize(from, doc, origin + route)
+      const row = normalize(from, doc)
       const { docId, instrumentNumber } = row.selector
       if (instruments.has(instrumentNumber) || seen.has(docId)) break pages
       instruments.add(instrumentNumber)
@@ -222,6 +224,14 @@ async function search(from, to, docTypes, tools) {
 }
 
 /** @param {BrowserFrame} frame */
+function viewerDay(value) {
+  if (typeof value !== 'string') return null
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+  const day = parts ? parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0') : value
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day ? day : null
+}
+
 function viewer(frame) {
   if (frame.direction !== 'received' || frame.url?.split('?')[0] !== 'wss://' + host + '/ws') return
   const event = message(frame)
@@ -262,6 +272,11 @@ export async function fetch({ input, params, tools }) {
   if (doc.isSecured === true) hold('secured viewer document')
   if (
     doc.isSecured !== false ||
+    viewerDay(doc.recordedDate) !== row.selector.recordDate ||
+    (doc.docType ?? doc.docTypeCode) !== row.selector.docTypeCode ||
+    (doc.docTypeCode != null && doc.docTypeCode !== row.selector.docTypeCode) ||
+    (doc.docId != null && String(doc.docId) !== String(doc.id)) ||
+    [doc.documentNumber, doc.instrumentNumber].some((n) => n != null && String(n) !== String(doc.docNumber)) ||
     String(doc.id) !== String(docId) ||
     String(doc.docNumber) !== row.selector.instrumentNumber ||
     !Array.isArray(doc.urls) ||
@@ -297,24 +312,21 @@ export async function fetch({ input, params, tools }) {
       throw Error('Page unavailable')
     images.push(image)
   }
-  // Retain the viewer identity in the assembled PDF, without signed image URLs.
-  const identity = [
-    host,
-    String(doc.id),
-    String(doc.docNumber),
-    doc.pageCount,
-    row.selector.recordDate,
-    row.selector.docTypeCode,
-  ]
-  await savePdf(
-    tools.capture,
-    pdfFromPngs(
-      images.map((image) => image.body),
-      identity,
-    ),
-    detailUrl,
+  // Preserve the single-document WebSocket message, including its original formatting.
+  // Redact only visitor credentials. The search result and caller are not capture sources.
+  const record = Buffer.from(
+    frame.payload.replace(/("(?:authToken|ip)"\s*:\s*")(?:\\.|[^"\\])*"/g, '$1[redacted]"'),
   )
-  await saveRecord(tools.capture, row)
+  const pdf = pdfFromPngs(images.map((image) => image.body), record)
+  await savePdf(tools.capture, pdf, detailUrl)
+  await tools.capture.save('index-record', {
+    status: 200,
+    headers: {},
+    type: 'application/json',
+    url: detailUrl,
+    body: record,
+    encoded: base64(record),
+  })
 }
 
 /**
@@ -323,9 +335,9 @@ export async function fetch({ input, params, tools }) {
  * reads their compressed scanlines as they are. Others would need decompressing, which the CLI's
  * engine cannot do, so they fail. The same pages always give the same bytes.
  * @param {Uint8Array[]} pages
- * @param {(string|number)[]} identity Public viewer and clerk metadata.
+ * @param {Buffer} record
  */
-export function pdfFromPngs(pages, identity) {
+export function pdfFromPngs(pages, record) {
   /** @type {(string | Uint8Array)[][]} */
   const objects = [['<< /Type /Catalog /Pages 2 0 R >>'], []]
   /** @type {string[]} */
@@ -382,7 +394,7 @@ export function pdfFromPngs(pages, identity) {
     kids.push(`${id + 2} 0 R`)
   }
   if (!kids.length) throw Error('No pages to join')
-  objects[1] = [`<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`]
+  objects[1] = [`<< /Type /Pages /Count ${kids.length} /Kids [${kids.join(' ')}] >>`]
   /** @type {Uint8Array[]} */
   const parts = []
   let length = 0
@@ -392,7 +404,10 @@ export function pdfFromPngs(pages, identity) {
     parts.push(bytes)
     length += bytes.length
   }
-  add('%PDF-1.4\n%PublicSearch ' + JSON.stringify(identity) + '\n')
+  // Reserve fixed space so the digest will not change the PDF offsets.
+  const prefix = '%PDF-1.4\n%PublicSearch-sha256 '
+  const offset = prefix.length + 64 + 1
+  add(prefix + '0'.repeat(64) + '\n')
   const offsets = objects.map((body, i) => {
     const offset = length
     for (const part of [`${i + 1} 0 obj\n`, ...body, '\nendobj\n']) add(part)
@@ -401,7 +416,10 @@ export function pdfFromPngs(pages, identity) {
   add(
     `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`,
   )
-  return Buffer.concat(parts)
+  // Bind the two captures without altering the image data or the PDF offsets.
+  const rest = Buffer.concat(parts).subarray(offset)
+  const digest = createHash('sha256').update(record).update(rest).digest('hex')
+  return Buffer.concat([Buffer.from(prefix + digest + '\n'), rest])
 }
 
 /**
@@ -416,22 +434,6 @@ async function savePdf(capture, body, sourceUrl) {
     url: sourceUrl,
     body,
     encoded: base64(body),
-  })
-}
-
-/**
- * Save the fresh clerk row from this fetch's correlated WebSocket response.
- */
-async function saveRecord(capture, row) {
-  const body = Buffer.from(JSON.stringify(row.doc))
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type: 'application/json',
-    url: row.url,
-    body,
-    encoded,
   })
 }
 

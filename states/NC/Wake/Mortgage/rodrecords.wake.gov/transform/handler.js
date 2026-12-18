@@ -1,4 +1,4 @@
-// Reads one Wake County mortgage: the clerk's own search record ("index-record") and the recorded
+// Reads one Wake County mortgage: the register's own document page ("index-record") and the recorded
 // document ("document-<Tyler ID>"), both saved by ../prepare/handler.js, into the Mortgage data group.
 import { load } from 'cheerio'
 // ---- parser ----
@@ -188,6 +188,8 @@ export function splitNames(raw, onePerLine = false) {
   s = s.replace(/,\s*(L\.?\s?L\.?\s?C|INC|L\.?\s?P|LTD|CORP|CO|N\.?\s?A|PLLC|LLLP)\b\.?/g, ' $1')
   const parts = s
     .split(/\s+AND\s+|,|;|\n/)
+    // A second spelling after "aka" identifies the preceding borrower.
+    .map((p) => p.split(/\b(?:A[./]?K[./]?A\.?|ALSO KNOWN AS)\s+/)[0])
     .map((p) => cleanName(p).replace(/^AND\s+/, ''))
     .filter(
       (p) =>
@@ -363,40 +365,15 @@ export function extract(input) {
 
   // Borrower(s)
   let raw = null
-  let onePerLine = false
   let m =
     /(?:\(A\)\s*\W{0,2}Borrower\W{0,3}|Borrower[»"”'’])\s*(?:is|a|i|1s|ls)\s+(.+?)(?:,?\s*curren\w*\s+resid|,?\s*\w*ntly\s+\w*s\w?ding\b|\s+residing\s+at\b|\.?\s*Borrower is t\w{0,3}\s|\n\s*Borrower is|[\s•.]*\(B\)|[\s•.]*["“]?Lender["”]?\s+is\b)/is.exec(
       text,
     )
   if (m && m[1].length < 300) raw = m[1]
   if (raw === null) {
-    // Older forms: "THIS MORTGAGE is made on May 9, 2025. The mortgagor is JANE DOE, A SINGLE WOMAN."
-    m =
-      /\bThe\s+(?:mortgagor|grantor|trustor)(?:s|\(s\))?\s+(?:is\/are|is|are)\s+(.+?)(?:(?<!\s[A-Z])\.\s|,?\s+whose (?:mailing )?address|\s*\()/i.exec(
-        flat,
-      )
-    // A name starts with a capital: "the Mortgagor is justly indebted" is not one.
-    if (m && m[1].length < 300 && /^[A-Z]/.test(m[1])) raw = m[1]
-  }
-  if (raw === null) {
-    m =
-      /(?<![A-Za-z])by[\W_]*\s*(.+?)\s*(?:[\W_]*[[I]?NOTE:|\(individually and collectively)/is.exec(
-        text,
-      )
-    if (m && m[1].length < 200) [raw, onePerLine] = [m[1].replaceAll('_', ' '), true]
-  }
-  if (raw === null) {
-    m = /given by\s+(.+?),\s+(?:an?)\s.{0,200}?as (?:trustor|grantor|mortgagor)/i.exec(flat)
-    if (m) raw = m[1]
-  }
-  if (raw === null) {
-    // "between X (referred to below as "Owner")", "among X, whose address is ... ("Grantor")",
-    // "between the Mortgagor, X (herein "Borrower")".
-    m =
-      /\b(?:between|among)\s+(?:the\s+(?:Mortgagor|Grantor|Trustor),?\s+)?(.+?)\s*\((?:herein(?:after)?|referred to below as|the|collectively)?[^()"“”]{0,40}["“”']{0,2}(?:Owner|Borrower|Grantor|Mortgagor|Trustor)s?["“”']{0,3}\)/i.exec(
-        flat,
-      )
-    if (m && m[1].length < 300) raw = m[1].replace(/,\s*whose address is.*?(?=\s+and\s+|$)/gi, '')
+    // A grantor, owner or preparer can be a different party from the note borrower.
+    m = /^\s*Borrowers?\s*:\s*([^\n]{2,180})$/im.exec(text)
+    if (m) raw = m[1].trim()
   }
   if (raw === null) {
     // A private lender's heading: 'TRUSTOR: Example Homes, LLC, an Arizona ... ("Borrower")'.
@@ -404,12 +381,9 @@ export function extract(input) {
     if (m) raw = m[1]
   }
   if (raw === null) {
-    // Business, private and subordinate mortgages: "is made by X, a Florida limited liability
-    // company, (hereinafter referred to as the "Borrower")", "by X and Y, Husband and Wife, with
-    // principal address of ... (the "Mortgagors")", "(herein, the "Borrower" or "Mortgagor")".
-    raw = namedBefore(flat, 'Borrower') ?? namedBefore(flat, 'Mortgagor')
+    raw = namedBefore(flat, 'Borrower')
   }
-  const borrowers = raw === null ? null : splitNames(raw, onePerLine)
+  const borrowers = raw === null ? null : splitNames(raw)
 
   // Lender
   let lender = null
@@ -558,7 +532,11 @@ function tidyPhrase(v, max) {
 // Preserve street and unit tokens exactly, even if they resemble fragments of a watermark.
 function collateralAddresses(input) {
   const text = unstamped(input).replace(/[ \t]+/g, ' ')
+  // OCR can read the quote before the form's defined term as an i or apostrophe.
+  // Normalize the label alone, leaving the street, unit and ZIP untouched.
   const flat = text.replace(/\s+/g, ' ')
+    .replace(/\(\s*(?:i\s+|['’]\s*)Property Address\b/gi, '("Property Address')
+    .replace(/\(Zip Code\)\s+herein\s+["“']Property Address\b/gi, '(Zip Code) (herein "Property Address')
   const found = []
   function add(value) {
     const printed = trimAddress(value).replace(/_+/g, ' ').trim()
@@ -2041,9 +2019,6 @@ export function personName(name, grantors = []) {
 
 export const config = { timeoutMs: 300000 }
 
-// A lender or trustee that is a company, not a person.
-const COMPANY =
-  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
 const MERS = /^MERS\b|MORTGAGE ELECTRONIC REG/i
 
 // "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
@@ -2143,7 +2118,7 @@ async function writeLoans(helpers, fips, loans) {
     const condo =
       fields.condominium_rider === true ||
       Object.values(textsOf(pages)).some((text) =>
-        /\b(?:unit\s+(?:no\.?\s*)?[A-Z0-9-]+[^.;]{0,150}condominiums?|condominiums?\s+unit)\b/i.test(
+        /\b(?:unit\s+(?!and\s+all\s+Borrower|in\s+a\s+condominium\s+or\s+a\s+planned\s+unit\s+development|development\b)(?:no\.?\s*)?[A-Z0-9-]+[^.;]{0,150}condominiums?|condominiums?\s+unit)\b/i.test(
           text,
         ),
       )
@@ -2223,7 +2198,7 @@ async function writeLoans(helpers, fips, loans) {
       await writeJson(entity, { name: name.trim(), sunbiz_document_number: null })
       await link('company_has_loan', entity, loanName)
       await linkSource('company', entity, 'pdf')
-      if ([...loan.grantors, ...loan.grantees].some((p) => companyKey(p) === key))
+      if (loan.grantors.some((p) => companyKey(p) === key))
         await linkSource('company', entity, 'index')
     }
     const words = (name) =>
@@ -2254,58 +2229,44 @@ async function writeLoans(helpers, fips, loans) {
       if (loan.grantors.some((g) => words(g) === words(raw)))
         await linkSource('person', entity, 'index')
     }
-    // Index parties corroborate printed names. A grantee alone cannot establish the lender.
-    for (const name of [rec.lender_name, rec.trustee_name])
-      if (name && COMPANY.test(name)) await company(name)
   }
 }
 
-// The document key selects exactly one result on the captured page. The clerk's
-// heading, not the key or a supplied parcel, establishes the recording identity.
-export function readRecord(text, docId) {
+// Wake's detail page puts each value after its bold field label. A document may
+// span several consecutive book pages. Its first page identifies the instrument.
+export function readRecord(text) {
   const $ = load(text)
-  const row = $('li.ss-search-row').filter((_, el) => $(el).attr('data-documentid') === docId)
-  if (row.length !== 1 || row.find('h1').length !== 1)
-    throw Error('Missing or ambiguous Wake index row')
-  const heading = row.find('h1').text()
-  const fields = heading.split(/[•\u0095]/).map((s) => s.trim())
-  const book = /\bB:\s*(\d+)\s+P:\s*(\d+)\b/i.exec(heading)
-  const numbers = fields.filter((s) => /^(?:\d{4,}|\d+-\d+)$/.test(s))
-  const dates = heading.match(/\b\d{1,2}\/\d{1,2}\/\d{4}\b/g) ?? []
-  const recordDate = dates.length === 1 ? parseDate(dates[0]) : null
-  const instrumentNumber = numbers[0] ?? (book ? book[1] + '-' + book[2] : null)
-  const parties = (label) =>
-    row
-      .find('ul.selfServiceSearchResultColumn')
-      .filter((_, el) => label.test($(el).children('li').first().text()))
-      .children('li')
-      .slice(1)
-      .toArray()
-      .map((el) => $(el).text().trim())
+  const values = (label) => {
+    const field = $('strong').filter((_, el) => $(el).text().trim() === label)
+    if (field.length > 1) throw Error('Missing or ambiguous Wake detail field')
+    const cell = field.parent().next('div')
+    const listed = cell.find('li').toArray()
+    return (listed.length ? listed : cell.toArray())
+      .map((el) => $(el).text().replace(/\s+/g, ' ').trim())
       .filter(Boolean)
-  const types = row
-    .find('ul.selfServiceSearchResultColumn')
-    .filter((_, el) => /document\s*type/i.test($(el).children('li').first().text()))
-    .children('li')
-    .slice(1)
-  const docType = types.text().trim().toUpperCase()
+  }
+  const table = $('table').filter((_, t) => $(t).find('th').first().text().trim() === 'Book')
+  const first = table.find('tr').filter((_, tr) => $(tr).children('td').length === 2)
+    .first().children('td')
+  const book = first.eq(0).text().trim()
+  const page = first.eq(1).text().trim()
+  const type = $('#documentIndexingInformation > ul li.ui-li-static').first()
+  const docType = type.text().trim().toUpperCase()
+  const numbers = values('Document Number:')
+  const dates = values('Recording Date:')
+  const recordDate = parseDate(dates[0] ?? '')
+  const number = numbers[0]
   if (
-    !recordDate ||
-    !instrumentNumber ||
-    numbers.length > 1 ||
-    types.length !== 1 ||
+    table.length > 1 ||
+    (table.length && (!/^\d+$/.test(book) || !/^\d+$/.test(page))) ||
+    numbers.length > 1 || (number && !/^(?:\d{4,}|\d+-\d+)$/.test(number)) ||
+    (!number && !book) || dates.length !== 1 || !recordDate ||
     !['DEED OF TRUST', 'MORTGAGE'].includes(docType)
-  )
-    throw Error('Invalid Wake mortgage index entry')
+  ) throw Error('Invalid Wake mortgage detail')
   return {
-    instrumentNumber,
-    recordDate,
-    docType,
-    book: book?.[1],
-    page: book?.[2],
-    number: numbers[0],
-    grantors: parties(/grantor/i),
-    grantees: parties(/grantee/i),
+    instrumentNumber: number ?? book + '-' + page,
+    number, recordDate, docType, book, page,
+    grantors: values('Grantor:'),
   }
 }
 
@@ -2375,6 +2336,7 @@ export async function handler(helpers) {
   const pdf = captures.find((c) => c.type === 'pdf')
   const docId = /^document-(doc(?:\d+s\d+|c\d+))$/.exec(pdf?.name ?? '')?.[1].toUpperCase()
   if (
+    input.source_http_request ||
     input.address ||
     input.parcel ||
     captures.length !== 2 ||
@@ -2382,18 +2344,12 @@ export async function handler(helpers) {
     index?.type !== 'html' ||
     index.request?.method !== 'GET' ||
     pdf.request?.method !== 'GET' ||
-    !/^[1-9]\d*$/.test(index.request.multiValueQueryString?.page?.[0] ?? '') ||
-    index.request.url !== 'https://rodrecords.wake.gov/web/searchResults/DOCSEARCH341S2' ||
+    index.request.url !== 'https://rodrecords.wake.gov/web/document/' + docId ||
+    !sameValue(index.request.multiValueQueryString, { search: ['DOCSEARCH341S2'] }) ||
     !/^https:\/\/rodrecords\.wake\.gov\/web\/(?!user\/)[^?#]+\.pdf$/i.test(pdf.request.url)
   )
-    throw Error('Expected only Wake recorder search and document captures')
-  const html = await readCapture(index.name)
-  const page = /Showing page (\d+) of \d+ for [\d,]+ Total Results/i.exec(
-    load(html).root().text().replace(/\s+/g, ' '),
-  )
-  if (!page || page[1] !== index.request.multiValueQueryString.page[0])
-    throw Error('Wrong Wake results page')
-  const record = readRecord(html, docId)
+    throw Error('Expected only Wake detail and document captures')
+  const record = readRecord(await readCapture(index.name))
   if (input.captures.request_identifier !== 'wake-or:' + record.instrumentNumber)
     throw Error('Wake request does not identify this recording')
   await writeLoans(helpers, '37183', [

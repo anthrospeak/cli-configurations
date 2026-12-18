@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 // An elephant-cli `prepare` workflow (CLI 2.6.0+): `list` searches one recording day through
 // PublicSearch's own UI and reads the WebSocket reply, `fetch` saves one listed document's public
 // page images, joined into one PDF, as the capture "document". Both need a Chrome tab attached
@@ -96,7 +98,7 @@ function validDay(date) {
     Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date
 }
 
-function indexEntry(doc, date, url) {
+function indexEntry(doc, date) {
   const id = doc.docId ?? doc.id
   const number = doc.documentNumber ?? doc.instrumentNumber
   const recorded = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(doc.recordedDate)
@@ -111,7 +113,6 @@ function indexEntry(doc, date, url) {
   return {
     selector: { request_identifier: 'collin-or:' + number, docId: String(id), recordDate: date },
     doc,
-    url,
   }
 }
 
@@ -190,7 +191,7 @@ async function search(from, tools) {
       const doc = data.byHash?.[id]
       if (!doc || doc.docTypeCode !== 'DT')
         throw Error('Unexpected PublicSearch document type')
-      const row = indexEntry(doc, from, origin + route)
+      const row = indexEntry(doc, from)
       const { docId, request_identifier } = row.selector
       if (instruments.has(request_identifier) || seen.has(docId)) break pages
       instruments.add(request_identifier)
@@ -208,6 +209,14 @@ async function search(from, tools) {
 }
 
 /** @param {BrowserFrame} frame */
+function viewerDay(value) {
+  if (typeof value !== 'string') return null
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+  const day = parts ? parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0') : value
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day ? day : null
+}
+
 function viewer(frame) {
   if (frame.direction !== 'received' || frame.url?.split('?')[0] !== socket) return
   const event = message(frame)
@@ -238,6 +247,11 @@ export async function fetch({ input, params, tools }) {
   if (doc.isSecured === true) hold('secured viewer document')
   if (
     doc.isSecured !== false ||
+    viewerDay(doc.recordedDate) !== entry.selector.recordDate ||
+    (doc.docType ?? doc.docTypeCode) !== 'DT' ||
+    (doc.docTypeCode != null && doc.docTypeCode !== 'DT') ||
+    (doc.docId != null && String(doc.docId) !== String(doc.id)) ||
+    [doc.documentNumber, doc.instrumentNumber].some((n) => n != null && String(n) !== String(doc.docNumber)) ||
     !(typeof doc.id === 'string' || Number.isSafeInteger(doc.id)) ||
     !(typeof doc.docNumber === 'string' || Number.isSafeInteger(doc.docNumber)) ||
     String(doc.id) !== docId ||
@@ -272,12 +286,20 @@ export async function fetch({ input, params, tools }) {
       throw Error('Page unavailable')
     images.push(image)
   }
-  const pdf = pdfFromPngs(images.map((image) => image.body), doc)
+  // Preserve the single-document WebSocket message, including its original formatting.
+  // Redact only visitor credentials. The search result and caller are not capture sources.
+  const record = Buffer.from(
+    frame.payload.replace(/("(?:authToken|ip)"\s*:\s*")(?:\\.|[^"\\])*"/g, '$1[redacted]"'),
+  )
+  const pdf = pdfFromPngs(images.map((image) => image.body), record)
   await savePdf(tools.capture, pdf, detailUrl)
-  // The one clerk object from the fresh WebSocket result, attributed to its search route.
-  const body = Buffer.from(JSON.stringify(entry.doc))
   await tools.capture.save('index-record', {
-    status: 200, headers: {}, type: 'application/json', url: entry.url, body, encoded: base64(body),
+    status: 200,
+    headers: {},
+    type: 'application/json',
+    url: detailUrl,
+    body: record,
+    encoded: base64(record),
   })
 }
 
@@ -287,8 +309,9 @@ export async function fetch({ input, params, tools }) {
  * reads their compressed scanlines as they are. Others would need decompressing, which the CLI's
  * engine cannot do, so they fail. The same pages always give the same bytes.
  * @param {Uint8Array[]} pages
+ * @param {Buffer} record
  */
-function pdfFromPngs(pages, viewerDoc) {
+export function pdfFromPngs(pages, record) {
   /** @type {(string | Uint8Array)[][]} */
   const objects = [['<< /Type /Catalog /Pages 2 0 R >>'], []]
   /** @type {string[]} */
@@ -299,7 +322,7 @@ function pdfFromPngs(pages, viewerDoc) {
     const chunks = {}
     /** @type {Uint8Array[]} */
     const data = []
-    for (let at = 8; at + 12 <= png.length && !chunks.IEND;) {
+    for (let at = 8; at + 12 <= png.length && !chunks.IEND; ) {
       const end = at + 8 + view.getUint32(at)
       if (end + 4 > png.length) break
       const tag = String.fromCharCode(...png.subarray(at + 4, at + 8))
@@ -345,7 +368,7 @@ function pdfFromPngs(pages, viewerDoc) {
     kids.push(`${id + 2} 0 R`)
   }
   if (!kids.length) throw Error('No pages to join')
-  objects[1] = [`<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`]
+  objects[1] = [`<< /Type /Pages /Count ${kids.length} /Kids [${kids.join(' ')}] >>`]
   /** @type {Uint8Array[]} */
   const parts = []
   let length = 0
@@ -355,8 +378,10 @@ function pdfFromPngs(pages, viewerDoc) {
     parts.push(bytes)
     length += bytes.length
   }
-  // Bind the assembled file to the viewer response without retaining signed image URLs.
-  add('%PDF-1.4\n%PublicSearch ' + viewerDoc.id + ' ' + viewerDoc.docNumber + ' ' + pages.length + '\n')
+  // Reserve fixed space so the digest will not change the PDF offsets.
+  const prefix = '%PDF-1.4\n%PublicSearch-sha256 '
+  const offset = prefix.length + 64 + 1
+  add(prefix + '0'.repeat(64) + '\n')
   const offsets = objects.map((body, i) => {
     const offset = length
     for (const part of [`${i + 1} 0 obj\n`, ...body, '\nendobj\n']) add(part)
@@ -365,7 +390,10 @@ function pdfFromPngs(pages, viewerDoc) {
   add(
     `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`,
   )
-  return Buffer.concat(parts)
+  // Bind the two captures without altering the image data or the PDF offsets.
+  const rest = Buffer.concat(parts).subarray(offset)
+  const digest = createHash('sha256').update(record).update(rest).digest('hex')
+  return Buffer.concat([Buffer.from(prefix + digest + '\n'), rest])
 }
 
 /**

@@ -1,5 +1,5 @@
 // Each approved session searches the clerk's security-deed index. List returns selectors only.
-// Fetch repeats the search and saves the live grid, viewer count and lossless page images.
+// Fetch repeats the search and saves the clerk's single-record detail page and up to four lossless page images.
 import { createHash } from 'node:crypto'
 
 const root = 'https://superiorcourtclerk.cobbcounty.gov/LandmarkWeb'
@@ -122,7 +122,8 @@ function validDate(date) {
 }
 
 export async function fetch({ params, tools: cli, input: row }) {
-  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
+  if (Object.keys(params ?? {}).some((k) => k !== 'disclaimerApproved'))
+    throw Error('Only the operator consent flag is accepted')
   if (!cli.capture) throw Error('fetch needs the CLI capture tools')
   const tools = session(cli)
   const docId = row?.source?.docId
@@ -177,10 +178,11 @@ export async function fetch({ params, tools: cli, input: row }) {
     time: new Date().toString(),
     navigationType: '',
   })
-  const counts = [...viewer.body.toString().matchAll(/var\s+imageCount\s*=\s*(\d+)\s*;/g)]
-  const count = Number(counts[0]?.[1])
-  if (counts.length !== 1 || !Number.isSafeInteger(count) || count < 1 || count > 1000)
-    throw Error('Invalid Cobb image count')
+  const text = viewer.body.toString()
+  const record = readRecord(tools.cheerio.load(text), text, docId, match.rowNum)
+  if (record.instrumentNumber !== row.instrumentNumber || record.recordDate !== date)
+    throw Error('Cobb detail does not match the selected record')
+  const { count } = record
   const carousel = (
     await request(
       tools,
@@ -214,14 +216,72 @@ export async function fetch({ params, tools: cli, input: row }) {
       throw Error('Incomplete Cobb page')
     pages.push(page)
   }
-  // The CLI carries each actual request (including the grid POST body and image query).
-  // Avoid archiving the viewer's session HTML. Keep only its exact page-count statement.
-  await cli.capture.save('index-grid', { ...match.grid, type: 'application/json' })
-  await saveText(cli.capture, 'viewer-count', viewer, counts[0][0])
+  // Preserve the clerk's exact detail page. The search grid includes unrelated records.
+  await cli.capture.save('index-record', viewer)
   // PNG isn't a lexicon source_document MIME type. A data URI preserves every source byte
   // and the individual page request, without claiming the viewer served a generated PDF.
   for (const [i, page] of pages.entries())
     await saveText(cli.capture, 'page-' + (i + 1), page, 'data:image/png;base64,' + page.encoded)
+}
+
+// The navigation payload identifies the record and the row of the repeated search.
+// Validate both before trusting the page count or any of the clerk's fields.
+function readRecord($, text, docId, rowNum) {
+  const navigation = [...text.matchAll(/\bdata:\s*\{\s*id:\s*"(\d+)",\s*row:\s*"(\d+)",\s*time:/g)]
+  if (navigation.length !== 1 || navigation[0][1] !== docId || navigation[0][2] !== rowNum)
+    throw Error('Cobb viewer identity mismatch')
+  const values = (label) => {
+    const field = $('td.boldTD').filter(
+      (_, td) => $(td).text().replace(/\s+/g, ' ').trim() === label,
+    )
+    if (field.length > 1) throw Error('Duplicate Cobb detail field')
+    return (field.next('td').html() ?? '')
+      .split(/<br\s*\/?>/i)
+      .map((part) => $('<div>').html(part).text().replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  }
+  const value = (label) => {
+    const parts = values(label)
+    if (parts.length > 1) throw Error('Ambiguous Cobb detail field')
+    return parts[0] ?? ''
+  }
+  const citation = value('Book/Page')
+  const bookPage = /^(?:DE\s+)?(\d+)\s*\/\s*(\d+)$/.exec(citation)
+  const [, book, page] = bookPage ?? []
+  if (citation && (!bookPage || !/[1-9]/.test(book) || !/[1-9]/.test(page)))
+    throw Error('Invalid Cobb book/page')
+  const instrumentNumber = value('Instrument #') || (bookPage ? book + '-' + page : '')
+  const date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(value('Record Date'))
+  const recordDate = date && [date[3], date[1].padStart(2, '0'), date[2].padStart(2, '0')].join('-')
+  if (
+    value('Doc Type') !== 'SECURITY DEED' ||
+    !recordDate ||
+    !Number.isFinite(Date.parse(recordDate)) ||
+    new Date(recordDate).toISOString().slice(0, 10) !== recordDate ||
+    !/^[A-Z0-9][A-Z0-9._-]*$/i.test(instrumentNumber) ||
+    !/[1-9]/.test(instrumentNumber)
+  )
+    throw Error('Invalid Cobb security-deed detail')
+  const counts = [...text.matchAll(/var\s+imageCount\s*=\s*(\d+)\s*;/g)]
+  const count = Number(counts[0]?.[1])
+  if (
+    counts.length !== 1 ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 1000 ||
+    value('Number of Pages') !== String(count)
+  )
+    throw Error('Invalid Cobb image count')
+  return {
+    instrumentNumber,
+    recordDate,
+    book,
+    page,
+    count,
+    grantors: values('Grantor'),
+    legal: values('Doc. Legals'),
+    maturity: value('Maturity Date'),
+  }
 }
 
 async function saveText(capture, name, response, text) {
@@ -276,7 +336,8 @@ function indexRow(tools, raw) {
 
 /** @param {CliListInput} input */
 export async function list({ from, to, params, tools }) {
-  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
+  if (Object.keys(params ?? {}).some((k) => k !== 'disclaimerApproved'))
+    throw Error('Only the operator consent flag is accepted')
   return search({ params, tools: session(tools), window: { from, to } })
 }
 
@@ -327,7 +388,7 @@ async function search({ params, tools, window, docTypes, docId }) {
     portalTotal = Number(total)
     for (const raw of data) {
       const item = indexRow(tools, raw)
-      if (docId && item.selector.source.docId === docId) match = { ...item, grid: response }
+      if (docId && item.selector.source.docId === docId) match = item
       rows.push(item.selector)
     }
     if (data.length !== length || rows.length >= Math.min(cap, portalTotal)) break

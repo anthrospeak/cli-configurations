@@ -106,7 +106,7 @@ function positiveId(value) {
   return (typeof value === 'string' || Number.isSafeInteger(value)) && /^(?!0+$)\d+$/.test(value)
 }
 
-function normalize(date, doc, url) {
+function normalize(date, doc) {
   const docId = String(doc.docId ?? doc.id)
   const instrumentNumber = String(doc.documentNumber ?? doc.instrumentNumber ?? doc.docNumber)
   const recorded = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(doc.recordedDate)
@@ -131,7 +131,6 @@ function normalize(date, doc, url) {
       docTypeCode: doc.docTypeCode,
     },
     doc,
-    url,
   }
 }
 
@@ -205,7 +204,7 @@ async function search(from, docTypes, tools) {
       const doc = data.byHash?.[id]
       if (!doc || !docTypes.includes(doc.docTypeCode))
         throw Error('Unexpected PublicSearch document type')
-      const row = normalize(from, doc, origin + route)
+      const row = normalize(from, doc)
       const { docId, instrumentNumber } = row.selector
       if (instruments.has(instrumentNumber) || seen.has(docId)) break pages
       instruments.add(instrumentNumber)
@@ -221,6 +220,14 @@ export async function list({ from, to, params, tools }) {
   if (from !== to || !validDate(from)) throw Error('Expected one recording day')
   const result = await search(from, mortgages, tools)
   return { ...result, rows: result.rows.map((row) => row.selector) }
+}
+
+function viewerDay(value) {
+  if (typeof value !== 'string') return null
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+  const day = parts ? parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0') : value
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day ? day : null
 }
 
 function viewer(frame) {
@@ -257,12 +264,13 @@ export async function fetch({ input: row, params, tools }) {
   if (doc.isSecured === true) hold('secured viewer document')
   if (
     doc.isSecured !== false ||
+    viewerDay(doc.recordedDate) !== found.selector.recordDate ||
+    (doc.docType ?? doc.docTypeCode) !== found.selector.docTypeCode ||
+    (doc.docTypeCode != null && doc.docTypeCode !== found.selector.docTypeCode) ||
+    (doc.docId != null && String(doc.docId) !== String(doc.id)) ||
+    [doc.documentNumber, doc.instrumentNumber].some((n) => n != null && String(n) !== String(doc.docNumber)) ||
     String(doc.id) !== String(docId) ||
     String(doc.docNumber) !== found.selector.instrumentNumber ||
-    (doc.docTypeCode != null && doc.docTypeCode !== found.selector.docTypeCode) ||
-    (doc.recordedDate != null &&
-      doc.recordedDate !== found.doc.recordedDate &&
-      doc.recordedDate !== found.selector.recordDate) ||
     !Number.isSafeInteger(doc.pageCount) ||
     doc.pageCount <= 0 ||
     !Array.isArray(doc.urls) ||
@@ -297,18 +305,18 @@ export async function fetch({ input: row, params, tools }) {
       throw Error('Page unavailable')
     images.push(image)
   }
-  const record = Buffer.from(JSON.stringify(found.doc))
-  const digest = createHash('sha256').update(record).digest('hex')
-  const pdf = pdfFromPngs(
-    images.map((image) => image.body),
-    digest,
+  // Preserve the single-document WebSocket message, including its original formatting.
+  // Redact only visitor credentials. The search result and caller are not capture sources.
+  const record = Buffer.from(
+    frame.payload.replace(/("(?:authToken|ip)"\s*:\s*")(?:\\.|[^"\\])*"/g, '$1[redacted]"'),
   )
+  const pdf = pdfFromPngs(images.map((image) => image.body), record)
   await savePdf(tools.capture, pdf, detailUrl)
   await tools.capture.save('index-record', {
     status: 200,
     headers: {},
     type: 'application/json',
-    url: found.url,
+    url: detailUrl,
     body: record,
     encoded: base64(record),
   })
@@ -320,8 +328,9 @@ export async function fetch({ input: row, params, tools }) {
  * reads their compressed scanlines as they are. Others would need decompressing, which the CLI's
  * engine cannot do, so they fail. The same pages always give the same bytes.
  * @param {Uint8Array[]} pages
+ * @param {Buffer} record
  */
-function pdfFromPngs(pages, digest) {
+export function pdfFromPngs(pages, record) {
   /** @type {(string | Uint8Array)[][]} */
   const objects = [['<< /Type /Catalog /Pages 2 0 R >>'], []]
   /** @type {string[]} */
@@ -388,8 +397,10 @@ function pdfFromPngs(pages, digest) {
     parts.push(bytes)
     length += bytes.length
   }
-  // Bind these pages to the freshly fetched index bytes without changing any page content.
-  add('%PDF-1.4\n%PublicSearch-index-sha256 ' + digest + '\n')
+  // Reserve fixed space so the digest will not change the PDF offsets.
+  const prefix = '%PDF-1.4\n%PublicSearch-sha256 '
+  const offset = prefix.length + 64 + 1
+  add(prefix + '0'.repeat(64) + '\n')
   const offsets = objects.map((body, i) => {
     const offset = length
     for (const part of [`${i + 1} 0 obj\n`, ...body, '\nendobj\n']) add(part)
@@ -398,7 +409,10 @@ function pdfFromPngs(pages, digest) {
   add(
     `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`,
   )
-  return Buffer.concat(parts)
+  // Bind the two captures without altering the image data or the PDF offsets.
+  const rest = Buffer.concat(parts).subarray(offset)
+  const digest = createHash('sha256').update(record).update(rest).digest('hex')
+  return Buffer.concat([Buffer.from(prefix + digest + '\n'), rest])
 }
 
 /**

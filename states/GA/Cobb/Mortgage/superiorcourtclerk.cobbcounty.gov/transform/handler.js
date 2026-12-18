@@ -1,4 +1,4 @@
-// Cobb Mortgage. Only the clerk's captured grid, viewer count and page images are evidence.
+// Cobb Mortgage. Only the clerk's single-record detail page and original scanned images are evidence.
 import { load } from 'cheerio'
 // ---- parser ----
 // Read explicit terms and parties from security-deed OCR. Missing terms stay null.
@@ -1293,14 +1293,7 @@ export function personName(name, grantors = []) {
   return { first_name: first, middle_name: middle, last_name: lastName, suffix_name: suffix }
 }
 
-// A lender or trustee that is a company, not a person.
-const COMPANY =
-  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
-const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
-
-// "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
 function companyKey(name) {
-  if (MERS.test(name)) return 'MERS'
   return name
     .toUpperCase()
     .replace(/&/g, ' AND ')
@@ -1334,43 +1327,64 @@ function applyPrintedRiders(loan, pages) {
 export const config = { timeoutMs: 300000 }
 const root = 'https://superiorcourtclerk.cobbcounty.gov/LandmarkWeb'
 
-function readRecord(grid, docId, rowNum) {
-  const rows = grid.data ?? grid.aaData
-  const matches = rows?.filter((r) => /^doc_(\d+)(?:_\d+)?$/.exec(r.DT_RowId)?.[1] === docId)
-  if (
-    matches?.length !== 1 ||
-    matches[0].DT_RowId !== 'doc_' + docId + '_' + rowNum ||
-    matches[0][24] !== 'hidden_' + docId
-  )
-    throw Error('Missing or ambiguous Cobb index row')
-  const raw = matches[0]
-  const values = (n) =>
-    String(raw[n] ?? '')
-      .replace(/^(nobreak_|hidden_|legalfield_|unclickable_)/i, '')
-      .split(/<div class=['"]nameSeperator['"]><\/div>/i)
-      .map((html) => load(html, null, false).text().trim())
+// The navigation payload identifies the record and the row of the repeated search.
+// Validate both before trusting the page count or any of the clerk's fields.
+function readRecord($, text, docId, rowNum) {
+  const navigation = [...text.matchAll(/\bdata:\s*\{\s*id:\s*"(\d+)",\s*row:\s*"(\d+)",\s*time:/g)]
+  if (navigation.length !== 1 || navigation[0][1] !== docId || navigation[0][2] !== rowNum)
+    throw Error('Cobb viewer identity mismatch')
+  const values = (label) => {
+    const field = $('td.boldTD').filter(
+      (_, td) => $(td).text().replace(/\s+/g, ' ').trim() === label,
+    )
+    if (field.length > 1) throw Error('Duplicate Cobb detail field')
+    return (field.next('td').html() ?? '')
+      .split(/<br\s*\/?>/i)
+      .map((part) => $('<div>').html(part).text().replace(/\s+/g, ' ').trim())
       .filter(Boolean)
-  const value = (n) => {
-    const parts = values(n)
-    if (parts.length > 1) throw Error('Ambiguous Cobb index field')
+  }
+  const value = (label) => {
+    const parts = values(label)
+    if (parts.length > 1) throw Error('Ambiguous Cobb detail field')
     return parts[0] ?? ''
   }
-  const book = value(10),
-    page = value(11),
-    instrument = value(12)
-  const bookPage =
-    /^\d+$/.test(book) && /^\d+$/.test(page) && /[1-9]/.test(book) && /[1-9]/.test(page)
-  const instrumentNumber = instrument || (bookPage ? book + '-' + page : '')
-  const date = value(7)
-  const recordDate = /^\d{1,2}\/\d{1,2}\/\d{4}\b/.test(date) && parseDate(date)
+  const citation = value('Book/Page')
+  const bookPage = /^(?:DE\s+)?(\d+)\s*\/\s*(\d+)$/.exec(citation)
+  const [, book, page] = bookPage ?? []
+  if (citation && (!bookPage || !/[1-9]/.test(book) || !/[1-9]/.test(page)))
+    throw Error('Invalid Cobb book/page')
+  const instrumentNumber = value('Instrument #') || (bookPage ? book + '-' + page : '')
+  const date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(value('Record Date'))
+  const recordDate = date && [date[3], date[1].padStart(2, '0'), date[2].padStart(2, '0')].join('-')
   if (
-    value(8) !== 'SECURITY DEED' ||
+    value('Doc Type') !== 'SECURITY DEED' ||
     !recordDate ||
+    !Number.isFinite(Date.parse(recordDate)) ||
+    new Date(recordDate).toISOString().slice(0, 10) !== recordDate ||
     !/^[A-Z0-9][A-Z0-9._-]*$/i.test(instrumentNumber) ||
     !/[1-9]/.test(instrumentNumber)
   )
-    throw Error('Invalid Cobb security-deed index fields')
-  return { instrumentNumber, recordDate, book, page, grantors: values(5), legal: values(15) }
+    throw Error('Invalid Cobb security-deed detail')
+  const counts = [...text.matchAll(/var\s+imageCount\s*=\s*(\d+)\s*;/g)]
+  const count = Number(counts[0]?.[1])
+  if (
+    counts.length !== 1 ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 1000 ||
+    value('Number of Pages') !== String(count)
+  )
+    throw Error('Invalid Cobb image count')
+  return {
+    instrumentNumber,
+    recordDate,
+    book,
+    page,
+    count,
+    grantors: values('Grantor'),
+    legal: values('Doc. Legals'),
+    maturity: value('Maturity Date'),
+  }
 }
 
 // Only positively labelled collateral. In particular, a party's street, mailing or return
@@ -1696,12 +1710,16 @@ function deedFacts(pages, index) {
   const borrowers = (f.borrowers ?? []).filter((name) =>
     index.grantors.some((g) => partyKey(name) === partyKey(g)),
   )
+  // The detail page explicitly labels the maturity date. A disagreement with the
+  // original instrument cannot be resolved by preferring the clerk's summary.
+  const maturity = parseDate(index.maturity)
+  const maturities = new Set([maturity, ...readings.map((r) => r.maturity_date)].filter(Boolean))
   const loan = toLoan(
     {
       ...index,
       ...f,
       property_address: written,
-      end_date: f.maturity_date,
+      end_date: maturities.size === 1 ? [...maturities][0] : null,
       mortgage_type: {
         FHA: 'Fha',
         VA: 'Va',
@@ -1744,19 +1762,14 @@ export async function handler({ input, readCapture, ocr, writeJson, writeRelatio
       throw Error('Invalid Cobb POST provenance')
     return req.body
   }
-  const query = post('index-grid', '/Search/GetSearchResults')
-  if (!/^draw=\d+&start=\d+&length=\d+&search%5Bvalue%5D=&search%5Bregex%5D=false$/.test(query))
-    throw Error('Invalid Cobb grid request')
   const viewer = /^id=(\d+)&row=(\d+)&time=[^&]+&navigationType=$/.exec(
-    post('viewer-count', '/Document/Index'),
+    post('index-record', '/Document/Index'),
   )
   if (!viewer) throw Error('Missing Cobb viewer identity')
-  const index = readRecord(JSON.parse(await readCapture('index-grid')), viewer[1], viewer[2])
-  const count = Number(
-    /^var\s+imageCount\s*=\s*(\d+)\s*;$/.exec(await readCapture('viewer-count'))?.[1],
-  )
-  if (!Number.isSafeInteger(count) || count < 1 || count > 1000 || entries.length !== Math.min(4, count) + 2)
-    throw Error('Incomplete Cobb page set')
+  const text = await readCapture('index-record')
+  const index = readRecord(load(text), text, viewer[1], viewer[2])
+  const { count } = index
+  if (entries.length !== Math.min(4, count) + 1) throw Error('Incomplete Cobb page set')
   const pages = []
   for (let p = 1; p <= Math.min(4, count); p++) {
     const name = 'page-' + p
@@ -1800,7 +1813,7 @@ export async function handler({ input, readCapture, ocr, writeJson, writeRelatio
   const evidence = async (type, name, value) => {
     await writeJson(name, value)
     const refs = pages.map((_, i) => 'page_' + (i + 1))
-    if (type === 'deed' || type === 'loan' || type === 'person') refs.unshift('index_grid')
+    if (type !== 'normalized_address') refs.unshift('index_record')
     for (const ref of refs)
       await link(type + '_has_source_http_request', name, 'source_http_request_' + ref)
   }
@@ -1811,7 +1824,6 @@ export async function handler({ input, readCapture, ocr, writeJson, writeRelatio
   })
   await evidence('loan', 'loan_1', loan)
   await link('loan_has_deed', 'loan_1', 'deed_1')
-  await link('loan_has_source_http_request', 'loan_1', 'source_http_request_viewer_count')
   await evidence('normalized_address', 'normalized_address_1', address)
   await link('loan_has_address', 'loan_1', 'normalized_address_1')
   if (parcel) {
@@ -1819,9 +1831,9 @@ export async function handler({ input, readCapture, ocr, writeJson, writeRelatio
     await link('parcel_has_loan', 'parcel_1', 'loan_1')
   }
   const companies = new Set()
-  const parties = [...borrowers, ...[loan.lender_name, loan.trustee_name].filter(n => n && COMPANY.test(n))]
-  for (const [i, raw] of parties.entries()) {
-    const type = i >= borrowers.length || ORG.test(raw) ? 'company' : 'person'
+  // Only corroborated borrowers get a loan edge. The lender and trustee are fields on the loan.
+  for (const [i, raw] of borrowers.entries()) {
+    const type = ORG.test(raw) ? 'company' : 'person'
     if (type === 'company') {
       if (companies.has(companyKey(raw))) continue
       companies.add(companyKey(raw))

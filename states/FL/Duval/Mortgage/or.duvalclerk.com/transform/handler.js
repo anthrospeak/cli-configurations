@@ -1,4 +1,5 @@
-// Duval Mortgage. The fresh Acclaim grid, detail page and recorded PDF are the only evidence.
+// Duval Mortgage. Only the clerk's detail page and recorded PDF supply evidence.
+import { load } from 'cheerio'
 // ---- parser ----
 // Rule-based mortgage field parser: OCR boxes -> reading-order text -> loan fields.
 // No model calls. One parser for every OCR engine and county; the rules describe document
@@ -2109,85 +2110,57 @@ function hidden(html, id) {
   return value.replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&amp;/g, '&')
 }
 
-// Acclaim puts the code only on detail. In particular, MTGG's grid description
-// says "Government (Exempt from all Tax)" without naming the instrument.
-function detailField(html, label) {
-  const matches = [
-    ...html.matchAll(new RegExp(label + String.raw`\s*:\s*</div>\s*<div\b[^>]*>\s*([^<]+)`, 'gi')),
-  ]
-  if (matches.length > 1) throw new Error('Ambiguous Acclaim ' + label)
-  return matches[0]?.[1].trim().replace(/\s+/g, ' ')
-}
-
-function readRecord(grid, detail) {
+// The list establishes which instrument to fetch. Only the instrument detail
+// and recorded PDF are saved, so a package contains no unrelated search rows.
+function readRecord(detail) {
   const instrumentNumber = hidden(detail, 'hdnInstrumentNumber')
-  if (!/^\d+$/.test(instrumentNumber) || /^0+$/.test(instrumentNumber))
-    throw new Error('Invalid Acclaim instrument')
   const token = hidden(detail, 'hdnTransactionItemId')
-  if (!Array.isArray(grid.Data) || (grid.Total != null && Number(grid.Total) !== grid.Data.length))
-    throw new Error('Incomplete Acclaim grid')
-  const matches = grid.Data.filter(
-    (item) => String(item.InstrumentNumber ?? '').trim() === instrumentNumber,
-  )
-  if (matches.length !== 1) throw new Error('Missing or ambiguous Acclaim instrument')
-  const item = matches[0]
-  const detailType = detailField(detail, 'Doc Type')
-  const parts = /^([A-Z]+)\s*-\s*(.+)$/i.exec(detailType ?? '')
-  if (
-    detailType &&
-    (!parts ||
-      !/^(?:MTG(?:TF|CU|G|ND|NI)?|EMTG)$/i.test(parts[1]) ||
-      parts[2].toUpperCase() !==
-        String(item.DocTypeDescription ?? '')
-          .trim()
-          .toUpperCase())
-  )
-    throw new Error('Acclaim document type disagrees with grid')
-  const type = [item.DocTypeDescription, item.DocType].filter(Boolean).join(' ').toUpperCase()
-  const governmentMortgage =
-    parts?.[1].toUpperCase() === 'MTGG' &&
-    parts[2].toUpperCase() === 'GOVERNMENT (EXEMPT FROM ALL TAX)'
-  if (
-    (item.BookType && String(item.BookType).trim().toUpperCase() !== 'OR') ||
-    (!governmentMortgage && !/\b(?:MORTGAGE|MTG(?:TF|CU|G|ND|NI)?|EMTG)\b/.test(type)) ||
-    /\b(?:ASSIGNMENT|RELEASE|SATISFACTION|MODIFICATION|DISCHARGE|CANCELLATION)\b/.test(type)
-  )
+  const $ = load(detail)
+  const cell = (label) => {
+    const cells = $('.detailLabel')
+      .filter((_, el) => $(el).text().replace(/\s+/g, ' ').trim() === label + ':')
+      .next('.formInput, .listDocDetails')
+    if (cells.length > 1) throw new Error('Ambiguous Acclaim ' + label)
+    return cells
+  }
+  const value = (label) => cell(label).text().replace(/\s+/g, ' ').trim()
+  const entries = (label) => cell(label).children('span').toArray()
+    .map((el) => $(el).text().trim()).filter(Boolean)
+  if (!/^\d+$/.test(instrumentNumber) || /^0+$/.test(instrumentNumber) ||
+      value('Instrument Number') !== instrumentNumber)
+    throw new Error('Invalid or conflicting Acclaim instrument')
+  const type = value('Doc Type')
+  if (!/^OR\s*-/i.test(value('Book Type')) ||
+      !/^(?:MTG(?:TF|CU|G|ND|NI)?|EMTG)\s*-\s*\S/i.test(type) ||
+      /\b(?:ASSIGNMENT|RELEASE|SATISFACTION|MODIFICATION|DISCHARGE|CANCELLATION)\b/i.test(type))
     throw new Error('Not an original Duval mortgage')
-  const recordDate = String(item.RecordDate ?? '')
-    .slice(0, 10)
-    .replaceAll('/', '-')
-  if (!validDay(recordDate) || !/^\d{4}[-/]\d\d[-/]\d\d(?:[ T]|$)/.test(item.RecordDate))
-    throw new Error('Invalid Acclaim recording date')
-  const day = detailField(detail, 'Record Date')
-  if (day && parseDate(day) !== recordDate)
-    throw new Error('Acclaim recording date disagrees with grid')
-  return { instrumentNumber, recordDate, token, item }
+  const recordDate = parseDate(value('Record Date'))
+  if (!recordDate || !validDay(recordDate)) throw new Error('Invalid Acclaim recording date')
+  const [, book, page] = /^(\d+)\s*\/\s*(\d+)$/.exec(value('Book / Page')) ?? []
+  const pins = cell('PIN #').find('span.text').toArray().map((el) => $(el).text().trim()).filter(Boolean)
+  return {
+    instrumentNumber, token, recordDate, book, page,
+    grantors: entries('Grantor'),
+    legal: entries('DocLegals').join(' '),
+    pins,
+  }
 }
 
 function sources(input, record) {
   const captures = input.captures?.captures
-  if (!Array.isArray(captures) || captures.length !== 3)
-    throw new Error('Expected exactly the Duval grid, detail and PDF')
+  if (!Array.isArray(captures) || captures.length !== 2 ||
+      input.captures.request_identifier !== 'duval-or:' + record.instrumentNumber)
+    throw new Error('Expected the listed Duval instrument detail and PDF')
   const requests = {}
   for (const [name, path] of Object.entries({
-    'index-grid': '/Search/GridResults',
-    detail: '/details/JumpToInstrumentNumber/2/' + record.instrumentNumber,
+    'index-record': '/details/JumpToInstrumentNumber/2/' + record.instrumentNumber,
     document: '/Image/DocumentPdfAllPages/' + encodeURIComponent(record.token),
   })) {
     const capture = captures.find((c) => c.name === name)
     const request = capture?.request
-    const post = name === 'index-grid'
-    if (
-      !request ||
-      request.url !== root + path ||
-      request.method !== (post ? 'POST' : 'GET') ||
-      Object.keys(request).length !== (post ? 4 : 2) ||
-      (post &&
-        (request.body !== 'page=1&pageSize=5000&sort=&group=&filter=' ||
-          request.headers?.['content-type'] !== 'application/x-www-form-urlencoded' ||
-          Object.keys(request.headers).length !== 1)) ||
-      !input.capture_documents?.[name]
-    )
+    if (capture?.type !== (name === 'document' ? 'pdf' : 'html') ||
+        request?.url !== root + path || request.method !== 'GET' ||
+        Object.keys(request).length !== 2 || !input.capture_documents?.[name])
       throw new Error('Unexpected Duval source request or missing embedded capture: ' + name)
     requests[name] = request
   }
@@ -2216,7 +2189,7 @@ function checkStamp(pages, rec) {
   }
 }
 
-function collateral(pages, fields, item) {
+function collateral(pages, fields, index) {
   const texts = Object.values(textsOf(pages))
   const sites = texts.flatMap(propertyAddresses)
   const parsed = sites.map(({ line, written }) => ({
@@ -2231,7 +2204,7 @@ function collateral(pages, fields, item) {
     if (!p.address || Object.keys(address).some((k) => address[k] !== p.address[k]))
       throw new Error('Ambiguous mortgage property address or unit')
   }
-  const legal = [item.DocLegalDescription, fields.legal_description].filter(Boolean).join(' ')
+  const legal = [index.legal, fields.legal_description].filter(Boolean).join(' ')
   if (
     (fields.condominium_rider === true || /\b(?:CONDOMINIUM|CONDO)\b/i.test(legal)) &&
     !address.unit_identifier
@@ -2263,10 +2236,8 @@ function collateral(pages, fields, item) {
   if (ids.size > 1) throw new Error('Conflicting mortgage parcel numbers')
   const parcel = [...ids][0]
   for (const value of [
-    item.ParcelNumber,
-    item.ParcelId,
-    item.ParcelID,
-    ...parcelNumbers(String(item.DocLegalDescription ?? '')),
+    ...index.pins,
+    ...parcelNumbers(String(index.legal ?? '')),
   ]) {
     if (parcel && value && String(value).replace(/[-.\s]/g, '') !== parcel)
       throw new Error('Parcel disagrees with clerk index')
@@ -2274,9 +2245,6 @@ function collateral(pages, fields, item) {
   return { ...site, parcel }
 }
 
-// A lender or trustee that is a company, not a person.
-const COMPANY =
-  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
 const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
 
 // "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
@@ -2326,7 +2294,7 @@ export async function handler({
   writeJson,
   writeRelationship,
 }) {
-  const index = readRecord(JSON.parse(await readCapture('index-grid')), await readCapture('detail'))
+  const index = readRecord(await readCapture('index-record'))
   const requests = sources(input, index)
   const bytes = readCaptureBytes('document')
   if (bytes.subarray(0, 5).toString() !== '%PDF-') throw new Error('Expected mortgage PDF')
@@ -2334,7 +2302,7 @@ export async function handler({
   checkStamp(pages, index)
   const { fields, checks } = record(pages, index.recordDate)
   fields.trustee_name ??= printedTrustee(pages)
-  const { address, written, parcel } = collateral(pages, fields, index.item)
+  const { address, written, parcel } = collateral(pages, fields, index)
   if (checks.amount_words === 'fail') fields.loan_amount = fields.note_amount = null
   const loan = toLoan({ ...index, ...fields, property_address: written }, '12031')
   riderTerms(loan, pages)
@@ -2349,16 +2317,16 @@ export async function handler({
     await writeJson(stem, request)
     await link('source_http_request_has_source_document', stem, input.capture_documents[name])
   }
-  const [, book, page] = /^(\d+)\/(\d+)$/.exec(index.item.BookPage ?? '') ?? []
+  const { book, page } = index
   await writeJson('deed_1', {
     deed_type: 'Mortgage',
     instrument_number: index.instrumentNumber,
     ...(book && page ? { book, page } : {}),
   })
-  await link('deed_has_source_http_request', 'deed_1', 'request_index_grid')
+  await link('deed_has_source_http_request', 'deed_1', 'request_index_record')
   await writeJson('loan_1', loan)
   await link('loan_has_deed', 'loan_1', 'deed_1')
-  for (const stem of ['request_index_grid', 'request_detail', 'request_document'])
+  for (const stem of ['request_index_record', 'request_document'])
     await link('loan_has_source_http_request', 'loan_1', stem)
   await writeJson('normalized_address_1', address)
   await link('loan_has_address', 'loan_1', 'normalized_address_1')
@@ -2368,7 +2336,7 @@ export async function handler({
     await link('parcel_has_loan', 'parcel_1', 'loan_1')
     await source('parcel_1', 'parcel')
   }
-  // Link only companies named on the instrument. Never add a party from the index alone.
+  // Only borrowers get a has_loan link. The loan carries the lender and trustee names.
   const companies = new Set()
   async function company(raw) {
     const key = companyKey(raw)
@@ -2379,10 +2347,8 @@ export async function handler({
     await link('company_has_loan', name, 'loan_1')
     await link('company_has_source_http_request', name, 'request_document')
   }
-  for (const raw of [loan.lender_name, loan.trustee_name])
-    if (raw && COMPANY.test(raw)) await company(raw)
 
-  const grantors = [index.item.DirectName].filter((s) => typeof s === 'string')
+  const grantors = index.grantors
   let n = 0
   for (const raw of fields.borrower_names ?? []) {
     if (ORG.test(raw)) {

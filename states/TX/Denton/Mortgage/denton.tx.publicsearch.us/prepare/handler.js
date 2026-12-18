@@ -5,7 +5,6 @@ import { createHash } from 'crypto'
 
 const origin = 'https://denton.tx.publicsearch.us'
 const mortgages = ['DT', 'MTG', 'MDT', 'ASSUMED MORTGAG', 'COLLATERAL MTG', 'AMENDED MORTGAG']
-const digest = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 const needsBrowser =
   'Texas PublicSearch needs a browser: pass --cdp-url (Chrome; WebSocket frames are CDP-only)'
@@ -100,11 +99,11 @@ function validDate(date) {
   )
 }
 
-// A list row is only a selector. Keep the source document and request URL
+// A list row is only a selector. Keep the search result
 // privately during the search for fetch, never round-trip them through input.
-function entry(date, doc, url) {
+function entry(date, doc) {
   const docId = String(doc.docId ?? doc.id ?? '')
-  const instrumentNumber = String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim()
+  const instrumentNumber = String(doc.documentNumber ?? doc.docNumber ?? doc.instrumentNumber ?? '').trim()
   const recorded = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(doc.recordedDate)
   if (
     !recorded ||
@@ -113,7 +112,8 @@ function entry(date, doc, url) {
     !/^[1-9]\d*$/.test(docId) ||
     !/^\d{4}-\d+$/.test(instrumentNumber) ||
     !instrumentNumber.startsWith(date.slice(0, 4) + '-') ||
-    (doc.instrumentNumber != null && String(doc.instrumentNumber).trim() !== instrumentNumber)
+    (doc.docNumber != null && String(doc.docNumber) !== instrumentNumber) ||
+    (doc.instrumentNumber != null && !sameInstrument(instrumentNumber, doc.instrumentNumber))
   )
     throw Error('Unexpected Denton index identity or recording date')
   return {
@@ -125,7 +125,6 @@ function entry(date, doc, url) {
       docTypeCode: doc.docTypeCode,
     },
     doc,
-    url,
   }
 }
 
@@ -213,7 +212,7 @@ async function search(from, docTypes, tools) {
       const doc = data.byHash?.[id]
       if (!doc || !docTypes.includes(doc.docTypeCode))
         throw Error('Unexpected PublicSearch document type')
-      const row = entry(from, doc, origin + route)
+      const row = entry(from, doc)
       const { docId, instrumentNumber } = row.selector
       if (instruments.has(instrumentNumber) || seen.has(docId)) break pages
       instruments.add(instrumentNumber)
@@ -225,6 +224,20 @@ async function search(from, docTypes, tools) {
 }
 
 /** @param {BrowserFrame} frame */
+// Denton prefixes docNumber with the recording year. The site's
+// instrumentNumber and the clerk's cover sheet can use the exact suffix alone.
+function sameInstrument(full, printed) {
+  return String(printed) === full || String(printed) === full.slice(5)
+}
+
+function viewerDay(value) {
+  if (typeof value !== 'string') return null
+  const parts = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(value)
+  const day = parts ? parts[3] + '-' + parts[1].padStart(2, '0') + '-' + parts[2].padStart(2, '0') : value
+  return /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day)) &&
+    new Date(day).toISOString().slice(0, 10) === day ? day : null
+}
+
 function viewer(frame) {
   if (frame.direction !== 'received' || !frame.url?.startsWith('wss://denton.tx.publicsearch.us/'))
     return
@@ -263,6 +276,12 @@ export async function fetch({ input: row, params, tools }) {
   if (doc.isSecured === true) hold('secured viewer document')
   if (
     doc.isSecured !== false ||
+    viewerDay(doc.recordedDate) !== match.selector.recordDate ||
+    (doc.docType ?? doc.docTypeCode) !== match.selector.docTypeCode ||
+    (doc.docTypeCode != null && doc.docTypeCode !== match.selector.docTypeCode) ||
+    (doc.docId != null && String(doc.docId) !== String(doc.id)) ||
+    (doc.documentNumber != null && String(doc.documentNumber) !== instrumentNumber) ||
+    (doc.instrumentNumber != null && !sameInstrument(instrumentNumber, doc.instrumentNumber)) ||
     String(doc.id) !== String(docId) ||
     String(doc.docNumber) !== instrumentNumber ||
     !Array.isArray(doc.urls) ||
@@ -299,24 +318,21 @@ export async function fetch({ input: row, params, tools }) {
       throw Error('Page unavailable')
     images.push(image)
   }
-  const pdf = pdfFromPngs(images.map((image) => image.body))
-  const index = Buffer.from(JSON.stringify(match.doc))
-  // Project only public viewer fields. Signed image URLs must not be retained.
-  // Bind both captures to this retrieval, so swapping either fails offline.
-  const receipt = Buffer.from(
-    JSON.stringify({
-      id: doc.id,
-      docNumber: doc.docNumber,
-      pageCount: doc.pageCount,
-      totalPages: doc.totalPages,
-      isSecured: doc.isSecured,
-      documentSha256: digest(pdf),
-      indexSha256: digest(index),
-    }),
+  // Preserve the single-document WebSocket message, including its original formatting.
+  // Redact only visitor credentials. The search result and caller are not capture sources.
+  const record = Buffer.from(
+    frame.payload.replace(/("(?:authToken|ip)"\s*:\s*")(?:\\.|[^"\\])*"/g, '$1[redacted]"'),
   )
-  await save(tools.capture, 'document', 'application/pdf', detailUrl, pdf)
-  await save(tools.capture, 'viewer', 'application/json', detailUrl, receipt)
-  await save(tools.capture, 'index-record', 'application/json', match.url, index)
+  const pdf = pdfFromPngs(images.map((image) => image.body), record)
+  await savePdf(tools.capture, pdf, detailUrl)
+  await tools.capture.save('index-record', {
+    status: 200,
+    headers: {},
+    type: 'application/json',
+    url: detailUrl,
+    body: record,
+    encoded: base64(record),
+  })
 }
 
 /**
@@ -325,8 +341,9 @@ export async function fetch({ input: row, params, tools }) {
  * reads their compressed scanlines as they are. Others would need decompressing, which the CLI's
  * engine cannot do, so they fail. The same pages always give the same bytes.
  * @param {Uint8Array[]} pages
+ * @param {Buffer} record
  */
-export function pdfFromPngs(pages) {
+export function pdfFromPngs(pages, record) {
   /** @type {(string | Uint8Array)[][]} */
   const objects = [['<< /Type /Catalog /Pages 2 0 R >>'], []]
   /** @type {string[]} */
@@ -383,7 +400,7 @@ export function pdfFromPngs(pages) {
     kids.push(`${id + 2} 0 R`)
   }
   if (!kids.length) throw Error('No pages to join')
-  objects[1] = [`<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`]
+  objects[1] = [`<< /Type /Pages /Count ${kids.length} /Kids [${kids.join(' ')}] >>`]
   /** @type {Uint8Array[]} */
   const parts = []
   let length = 0
@@ -393,7 +410,10 @@ export function pdfFromPngs(pages) {
     parts.push(bytes)
     length += bytes.length
   }
-  add('%PDF-1.4\n')
+  // Reserve fixed space so the digest will not change the PDF offsets.
+  const prefix = '%PDF-1.4\n%PublicSearch-sha256 '
+  const offset = prefix.length + 64 + 1
+  add(prefix + '0'.repeat(64) + '\n')
   const offsets = objects.map((body, i) => {
     const offset = length
     for (const part of [`${i + 1} 0 obj\n`, ...body, '\nendobj\n']) add(part)
@@ -402,11 +422,25 @@ export function pdfFromPngs(pages) {
   add(
     `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`,
   )
-  return Buffer.concat(parts)
+  // Bind the two captures without altering the image data or the PDF offsets.
+  const rest = Buffer.concat(parts).subarray(offset)
+  const digest = createHash('sha256').update(record).update(rest).digest('hex')
+  return Buffer.concat([Buffer.from(prefix + digest + '\n'), rest])
 }
 
-async function save(capture, name, type, url, body) {
-  await capture.save(name, { status: 200, headers: {}, type, url, body, encoded: base64(body) })
+/**
+ * Saves the joined PDF as the capture "document". @param {NonNullable<CliTools['capture']>} capture
+ * @param {Buffer} body @param {string} sourceUrl
+ */
+async function savePdf(capture, body, sourceUrl) {
+  await capture.save('document', {
+    status: 200,
+    headers: {},
+    type: 'application/pdf',
+    url: sourceUrl,
+    body,
+    encoded: base64(body),
+  })
 }
 
 /** The CLI's Buffer cannot encode base64. @param {Uint8Array} bytes */

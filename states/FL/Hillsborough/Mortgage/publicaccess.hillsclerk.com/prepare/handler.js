@@ -46,8 +46,8 @@ function validateRecord(item) {
     throw new Error('Invalid Hillsborough mortgage record')
 }
 
-/** @param {HillsboroughRecord} item @param {string} capturedAt @param {object} request */
-function indexRow(item, capturedAt, request) {
+/** @param {HillsboroughRecord} item @param {string} capturedAt */
+function indexRow(item, capturedAt) {
   validateRecord(item)
   const instrumentNumber = String(item.Instrument)
   const match = /^\(([A-Z0-9]+)\)\s*(.*)$/.exec(item.DocType)
@@ -73,7 +73,6 @@ function indexRow(item, capturedAt, request) {
       documentKey: item.ID ?? null,
       uuid: item.UUID ?? null,
       capturedAt,
-      record: { type: 'application/json', text: JSON.stringify(item), url: searchUrl, request },
     },
   }
 }
@@ -110,14 +109,8 @@ export async function list({ from, to, params, tools }) {
   if (!data.Success || !Array.isArray(data.ResultList))
     throw new Error('Hillsborough search failed')
   const capturedAt = new Date().toISOString()
-  const request = {
-    method: 'POST',
-    url: searchUrl,
-    headers: { 'content-type': 'application/json' },
-    json: query,
-  }
   const rows = data.ResultList.map((item) => {
-    const row = indexRow(item, capturedAt, request)
+    const row = indexRow(item, capturedAt)
     if (row.recordDate < from || row.recordDate > to || !DocType.includes(item.DocType))
       throw new Error('Clerk returned an out-of-range record')
     return row
@@ -126,12 +119,12 @@ export async function list({ from, to, params, tools }) {
 }
 
 // The clerk rotates ID on every search. Resolve the instrument again and use the
-// new ID for the PDF. Neither the listed text nor any caller metadata is a capture.
+// new ID for the PDF. The response is captured intact.
 export async function fetch({ input: row, params, tools }) {
   if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (!tools.capture) throw new Error('fetch needs the CLI capture tools')
   const number = Number(row.instrumentNumber)
-  if (Object.keys(params ?? {}).length || row.schemaVersion !== 'elephant.mortgage-index.v1' ||
+  if (row.schemaVersion !== 'elephant.mortgage-index.v1' ||
       row.state !== 'FL' || row.county !== 'hillsborough' || row.source?.vendor !== 'hillsclerk-ori' ||
       row.requestIdentifier !== `hillsborough-or:${number}` ||
       !Number.isSafeInteger(number) || number <= 0 || String(number) !== row.instrumentNumber)
@@ -149,16 +142,14 @@ export async function fetch({ input: row, params, tools }) {
     throw new Error('Expected one clerk result for this instrument')
   const item = data.ResultList[0]
   validateRecord(item)
-  const expected = indexRow(item, row.source.capturedAt, row.source.record?.request)
-  // Reject stale or enriched selectors. Compare the stable listed fields only.
-  const listed = JSON.parse(row.source.record.text)
+  const expected = indexRow(item, row.source.capturedAt)
+  // Only the search-specific document key may differ from the list row.
   if (item.Instrument !== number || row.source.uuid !== item.UUID ||
-      row.source.documentKey !== listed.ID ||
+      typeof row.source.documentKey !== 'string' || !row.source.documentKey ||
+      Object.keys(row.source).some((key) => !Object.hasOwn(expected.source, key)) ||
       Object.keys(row).some((key) => !Object.hasOwn(expected, key)) ||
       Object.keys(expected).some((key) => key !== 'source' &&
-        JSON.stringify(row[key]) !== JSON.stringify(expected[key])) ||
-      Object.keys(item).some((key) => key !== 'ID' &&
-        JSON.stringify(item[key]) !== JSON.stringify(listed[key])))
+        JSON.stringify(row[key]) !== JSON.stringify(expected[key])))
     throw new Error('Listed mortgage disagrees with clerk lookup')
 
   const url = root + 'OverlayWatermark/api/Watermark/' + encodeURIComponent(item.ID)
