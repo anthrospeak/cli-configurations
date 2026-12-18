@@ -167,7 +167,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       !Number.isSafeInteger(p.SALE_DATE) ||
       p.SALE_DATE <= 0 ||
       typeof p.RECEPTION_NUM !== 'string' ||
-      !/^[1-9]\d+$/.test(p.RECEPTION_NUM)
+      !/^0*[1-9]\d*$/.test(p.RECEPTION_NUM)
     )
       throw Error('Invalid parcel sale');
     const date = new Date(p.SALE_DATE).toISOString().slice(0, 10);

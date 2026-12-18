@@ -298,7 +298,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       !Number.isSafeInteger(p.SALE_DATE) ||
       p.SALE_DATE <= 0 ||
       typeof p.RECEPTION_NUM !== 'string' ||
-      !/^[1-9]\d+$/.test(p.RECEPTION_NUM)
+      !/^0*[1-9]\d*$/.test(p.RECEPTION_NUM)
     )
       throw Error('Invalid parcel sale');
     const date = new Date(p.SALE_DATE).toISOString().slice(0, 10);
@@ -346,12 +346,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     throw Error('Incomplete parcel sale');
   // Require both independently rounded assessment bases and the 2026
   // publication vintage. A layer edit date alone does not identify a roll.
-  const req = request('publication');
-  const meta = JSON.parse(await readCapture('publication'));
-  const year = new Date(meta.editingInfo?.dataLastEditDate).getUTCFullYear();
   const value = p.APPRAISED_TOTAL_VALUE;
-  if (year === 2026 && /^SFR\b/i.test(p.D_CLASS_CN) && value > 0) {
+  if (/^SFR\b/i.test(p.D_CLASS_CN) && value > 0) {
+    const req = request('publication');
+    const meta = JSON.parse(await readCapture('publication'));
+    const year = new Date(meta.editingInfo?.dataLastEditDate).getUTCFullYear();
     if (
+      year !== 2026 ||
       req.method !== 'GET' ||
       req.url !== service + parcelPath ||
       meta.id !== 245 ||

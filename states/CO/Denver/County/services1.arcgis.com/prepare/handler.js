@@ -39,7 +39,7 @@ export async function fetch({ input, params, tools }) {
   // The parcel publication contains one sale summary. Check for a shared
   // reception in this same layer before using the reported consideration.
   if (p.SALE_DATE != null && p.SALE_PRICE > 0) {
-    if (typeof p.RECEPTION_NUM !== 'string' || !/^\d+$/.test(p.RECEPTION_NUM))
+    if (typeof p.RECEPTION_NUM !== 'string' || !/^0*[1-9]\d*$/.test(p.RECEPTION_NUM))
       throw Error('Missing sale reception');
     const total = await tools.http.request({
       url: layer + '/query',
@@ -54,6 +54,8 @@ export async function fetch({ input, params, tools }) {
       throw Error('Incomplete sale count');
     await tools.capture.save('receptions', total);
   }
+  // Publication metadata supports the residential assessment only.
+  if (!/^SFR\b/i.test(p.D_CLASS_CN) || !(p.APPRAISED_TOTAL_VALUE > 0)) return;
   const metadata = await tools.http.request({
     url: layer,
     method: 'GET',
