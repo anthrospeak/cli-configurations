@@ -1,4 +1,6 @@
 function parcelId(row) {
+  if (Object.keys(row).length !== 1 || (row.parcel && Object.keys(row.parcel).length !== 1))
+    throw Error('Provide only a parcel selector')
   const id = row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier
   if (typeof id !== 'string' || !/^\d{9}(?:0000)?$/.test(id)) {
     throw Error('Expected a nine-digit San Bernardino parcel number, optionally followed by 0000')
@@ -10,7 +12,8 @@ function parcelId(row) {
 // The CLI's crypto module has no cipher API. Reproduce the portal's single
 // AES-256 CBC block from its public config, without user credentials or cookies.
 function publicProfile(pc) {
-  if (typeof pc !== 'string' || !/^[\x20-\x7e]{32}$/.test(pc)) throw Error('Unexpected govPIMS config')
+  if (typeof pc !== 'string' || !/^[\x20-\x7e]{32}$/.test(pc))
+    throw Error('Unexpected govPIMS config')
   const key = Array.from(pc, (c) => c.charCodeAt(0))
   const iv = key.slice(0, 16)
   const twice = (n) => (n << 1) ^ (n & 128 ? 0x11b : 0)
@@ -60,14 +63,17 @@ function publicProfile(pc) {
     for (let i = 0; i < 16; i += 3) {
       const n = (bytes[i] << 16) | (bytes[i + 1] << 8) | (bytes[i + 2] || 0)
       encoded +=
-        chars[n >> 18] + chars[(n >> 12) & 63] + (i === 15 ? '==' : chars[(n >> 6) & 63] + chars[n & 63])
+        chars[n >> 18] +
+        chars[(n >> 12) & 63] +
+        (i === 15 ? '==' : chars[(n >> 6) & 63] + chars[n & 63])
     }
     return encoded
   }
   return { ProfileID: encode(state), IV: encode(iv) }
 }
 
-export async function fetch({ input, tools }) {
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Provide only a parcel selector')
   const apn = parcelId(input) + '0000'
   const config = await tools.http.get('https://arcpropertyinfo.sbcounty.gov/config.js')
   if (config.status !== 200) throw Error('govPIMS config HTTP ' + config.status)
@@ -79,9 +85,20 @@ export async function fetch({ input, tools }) {
   })
   if (response.status !== 200) throw Error('govPIMS report HTTP ' + response.status)
   const report = response.json()
-  if (!report.parcelMainData?.length || report.parcelMainData.some((row) => row.f_PARCEL_NBR !== apn)) {
+  if (
+    report.parcelMainData?.length !== 1 ||
+    report.parcelMainData.some((row) => row.f_PARCEL_NBR !== apn)
+  ) {
     throw Error('Missing or mismatched govPIMS parcel')
   }
-  if (!report.ownerHistoryList?.length) throw Error('Missing acquisition history')
+  if (
+    !report.parcelHistoryList?.some(
+      (row) =>
+        row.ph_ParcelNumber === apn &&
+        ['TOT', 'PRT'].includes(row.ph_EventGroup) &&
+        /^TRANSFER\s*-/i.test(row.ph_TableData),
+    )
+  )
+    throw Error('Missing acquisition history')
   await tools.capture.save('report', response)
 }

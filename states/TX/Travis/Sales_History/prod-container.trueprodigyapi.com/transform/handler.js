@@ -20,7 +20,8 @@ const street = (value) =>
       })[word]
   )
 
-function address(line, city, zip, county) {
+function address(line, city, zip, county, unit = null) {
+  if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw Error('Unresolved unit')
   const words = street(line).split(' ')
   const number = words.shift()
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
@@ -29,11 +30,15 @@ function address(line, city, zip, county) {
   if (suffix) words.pop()
   const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
     !words.length ||
-    !/^[A-Z '-]+$/.test(clean(city)) ||
-    !/^\d{5}(-\d{4})?$/.test(zip) ||
-    /#|\b(?:APT|UNIT|STE)\b/.test(line)
+    !/[A-Z]/.test(words.join(' ')) ||
+    /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
+      clean(line + ' ' + (city ?? ''))
+    ) ||
+    (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
+    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw Error('Unresolved street or unit')
   return {
@@ -43,8 +48,8 @@ function address(line, city, zip, county) {
     street_suffix_type: suffix ?? null,
     street_post_directional_text: null,
     route_number: null,
-    unit_identifier: null,
-    city_name: clean(city),
+    unit_identifier: unit,
+    city_name: clean(city) || null,
     state_code: 'TX',
     country_code: 'US',
     postal_code: zip.slice(0, 5),
@@ -55,6 +60,13 @@ function address(line, city, zip, county) {
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
+  if (
+    captures
+      .map((c) => c.name)
+      .sort()
+      .join() !== ['deeds', 'roll'].join()
+  )
+    throw Error('Unexpected TCAD captures')
   const request = (key) => captures.find((x) => x.name === key)?.request
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const sources = new Set()
@@ -72,10 +84,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const roll = JSON.parse(await readCapture('roll'))
   if (
     query?.url !== api + 'search' ||
+    query.method !== 'POST' ||
+    Object.keys(query.json ?? {}).join() !== 'pid' ||
     query.json?.pid?.operator !== '=' ||
     typeof id !== 'string' ||
-    !/^\d+$/.test(id) ||
+    !/^[1-9]\d*$/.test(id) ||
     (input.parcel && input.parcel.parcel_identifier !== id) ||
+    !Array.isArray(roll.results) ||
     roll.results.length !== Number(roll.totalProperty.propertyCount) ||
     roll.results.some((x) => String(x.pid) !== id || x.webSuppression || x.confidential)
   )
@@ -91,56 +106,68 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     site.state !== 'TX' ||
     !site.geoID ||
     new Set(years.map((x) => x.pYear)).size !== years.length ||
-    years.some(
+    roll.results.some(
       (x) =>
         x.geoID !== site.geoID ||
         x.streetPrimary !== site.streetPrimary ||
-        x.streetSecondary ||
-        x.condoUnit ||
+        x.propType !== 'R' ||
+        x.fullSitus !== site.fullSitus ||
+        x.primarySitus !== 1 ||
+        x.state !== 'TX' ||
+        x.mhSpaceNum ||
+        x.streetNum !== site.streetNum ||
+        x.streetName !== site.streetName ||
+        x.streetPrefix !== site.streetPrefix ||
+        x.streetSuffix !== site.streetSuffix ||
+        x.streetSecondary !== site.streetSecondary ||
+        x.condoUnit !== site.condoUnit ||
         x.zip !== site.zip ||
-        (x.city && site.city && x.city !== site.city)
+        x.city !== site.city
     )
   )
     throw Error('Conflicting TCAD history or unsupported unit')
-  const permitRows = request('permits') ? JSON.parse(await readCapture('permits')) : []
+  const line = [site.streetNum, site.streetPrefix, site.streetName, site.streetSuffix]
+    .filter(Boolean)
+    .join(' ')
+  const unit = clean(site.streetSecondary).match(/^(?:APT |UNIT |STE |SUITE |#\s*)([A-Z0-9-]+)$/)?.[1]
+  if ((site.streetSecondary && !unit) || (site.condoUnit && clean(site.condoUnit) !== unit))
+    throw Error('Unresolved TCAD unit')
+  const full = [
+    [site.streetPrimary, site.streetSecondary].filter(Boolean).join(' '),
+    site.city,
+    site.state,
+    site.zip,
+  ]
+    .filter(Boolean)
+    .join(', ')
   if (
-    request('permits') &&
-    (request('permits').url !== 'https://data.austintexas.gov/resource/3syk-w9eu.json' ||
-      request('permits').multiValueQueryString.tcad_id[0] !== site.geoID)
+    !site.streetName ||
+    street(line) !== street(site.streetPrimary) ||
+    (site.fullSitus && clean(site.fullSitus) !== clean(full))
   )
-    throw Error('Wrong permit query')
-  // Multiple storefronts may share a geographic ID. Both the modern
-  // address and the permit location must identify the same street. Older
-  // Austin exports right-pad the street before a letter and 00000.
-  if (permitRows.some((p) => p.tcad_id !== site.geoID)) throw Error('Austin permit geographic ID mismatch')
-  const permits = permitRows.filter((p) => street(p.original_address1) === street(site.streetPrimary))
-  const city = site.city || permits[0]?.original_city
-  if (
-    (permitRows.length && !permits.length) ||
-    permits.some(
-      (p) =>
-        street(p.permit_location?.replace(/\s{5,}[A-Z]\s+00000$/, '')) !== street(site.streetPrimary) ||
-        clean(p.original_city) !== clean(city) ||
-        p.original_state !== 'TX' ||
-        p.original_zip !== site.zip
-    )
-  )
-    throw Error('Austin permit situs conflict')
-  const situs = address(site.streetPrimary, city, site.zip, 'Travis')
+    throw Error('Conflicting TCAD address components')
+  // Some TCAD situs records have no city. Keep it null even when the mailing city is populated.
+  const situs = address(site.streetPrimary, site.city, site.zip, 'Travis', unit)
   await writeJson('normalized_address', situs)
   await evidence('roll', 'normalized_address')
-  if (permits.length) await evidence('permits', 'normalized_address')
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: unit ? 'Unit' : 'LandParcel',
     property_legal_description_text: site.legalDescription || null,
     zoning: site.zoning || null,
-    subdivision: site.legalDescription?.match(/^LOT \S+ (?:BLK \S+ )?(?:OLT \S+ DIV \S+ )?(.+)$/)?.[1] ?? null,
+    subdivision:
+      site.legalDescription?.match(/^LOT \S+ (?:BLK \S+ )?(?:OLT \S+ DIV \S+ )?(.+)$/)?.[1] ?? null,
   }
   await writeJson('property', property)
   await evidence('roll', 'property')
   await link('property_has_address', 'property', 'normalized_address')
-  const location = { block: site.block || null, lot: site.lot || null, township: null, range: null, section: null }
+  const location = {
+    block: site.block || null,
+    lot: site.lot || null,
+    township: null,
+    range: null,
+    section: null,
+  }
   if (site.latitude && site.longitude) {
     location.latitude = Number(site.latitude)
     location.longitude = Number(site.longitude)
@@ -149,8 +176,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await link('property_has_location', 'property', 'location')
   await evidence('roll', 'location')
 
-  if (request('deeds')?.url !== api + id + '/deeds') throw Error('TCAD deed parcel mismatch')
+  if (request('deeds')?.url !== api + id + '/deeds' || request('deeds').method !== 'GET')
+    throw Error('TCAD deed parcel mismatch')
   const deeds = JSON.parse(await readCapture('deeds')).results
+  if (
+    !Array.isArray(deeds) ||
+    !deeds.length ||
+    deeds.some((d) => !d.deedID || (d.pid != null && String(d.pid) !== id)) ||
+    new Set(deeds.map((d) => String(d.deedID))).size !== deeds.length ||
+    (site.deedDt && !deeds.some((d) => d.deedDt === site.deedDt))
+  )
+    throw Error('Missing or conflicting TCAD deed history')
   const types = {
     'WARRANTY DEED': 'Warranty Deed',
     'SPECIAL WARRANTY DEED': 'Special Warranty Deed',
@@ -167,6 +203,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const [index, d] of transfers.entries()) {
     const key = 'sales_history_' + index
     const date = d.deedDt.slice(0, 10)
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date
+    )
+      throw Error('Invalid TCAD deed date')
     await writeJson(key, { ownership_transfer_date: date })
     await evidence('deeds', 'sales_history', key)
     // This group allows a single direct edge. Keep every dated conveyance

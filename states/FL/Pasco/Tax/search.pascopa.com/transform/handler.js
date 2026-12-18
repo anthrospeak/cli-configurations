@@ -16,13 +16,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
 
   const $ = cheerio.load(await readCapture('history'));
   const id = $('#ContentPlaceHolder1_lblParcelID').text().trim();
-  const capture = input.captures.captures.find(item => item.name === 'history');
-  if (!id || capture.request.multiValueQueryString.parcel[0] !== id ||
-      (input.parcel && input.parcel.parcel_identifier !== id)) throw Error('Assessment parcel mismatch');
+  if (!/^\d{2}-\d{2}-\d{2}-[A-Z\d]{4}-[A-Z\d]{5}-[A-Z\d]{4}$/.test(id) ||
+      (input.captures.request_identifier && input.captures.request_identifier.toUpperCase() !== id)) {
+    throw Error('Pasco parcel selection mismatch');
+  }
+  checkRequest(input, 'parcel', 'https://search.pascopa.com/parcel.aspx', { parcel: id });
+  checkRequest(input, 'history', 'https://search.pascopa.com/assessment-history.aspx', { parcel: id });
+  if ($('#tblHistory > caption').text().trim() !== 'Property Value History for Parcel ' + id) {
+    throw Error('Assessment history table parcel mismatch');
+  }
   const history = await source('history');
   const request = await source('parcel');
 
-  // The appraiser lists situs addresses first, separate from the mailing address.
+  // Only a single physical address can establish the site.
   const card = cheerio.load(await readCapture('parcel'));
   if (card('#lblParcelID').text().trim() !== id) throw Error('Assessment card mismatch');
   const description = card('#lblLegalDescription').text().trim();
@@ -32,10 +38,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     parcel_identifier: id, property_type: 'LandParcel', property_legal_description_text: legal, subdivision: plat.subdivision,
   });
   await link('property_has_source_http_request', 'property', request);
-  const line = card('#lblPhysicalAddress').html()?.split(/<br\s*\/?\s*>/i)[0] || '';
-  const physical = cheerio.load(line).text().replace(/\s+/g, ' ').trim().toUpperCase();
-  const [street, ...place] = physical.split(/,\s*/);
-  await writeJson('normalized_address', address(street, place.join(' ')));
+  await writeJson('normalized_address', situs(card));
   await link('property_has_address', 'property', 'normalized_address');
   await link('normalized_address_has_source_http_request', 'normalized_address', request);
 
@@ -59,10 +62,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const authorities = new Map();
   let latestCounty;
   let count = 0;
-  for (const row of $('#tblHistory tr.table-secondary').toArray()) {
+  const years = new Set();
+  for (const row of $('#tblHistory > tbody > tr.table-secondary').toArray()) {
     const cells = $(row).children('td');
     const year = cells.eq(1).text().trim();
-    if (!/^\d{4}$/.test(year) || !/^\d{2}-\d{2}-\d{4}$/.test(cells.eq(2).text().trim())) continue;
+    const certified = cells.eq(2).text().trim();
+    if (!certified) continue;
+    const stamp = /^(\d{2})-(\d{2})-(\d{4})$/.exec(certified);
+    const iso = stamp && stamp[3] + '-' + stamp[1] + '-' + stamp[2];
+    const details = $(row).next('tr');
+    if (!/^\d{4}$/.test(year) || years.has(year) || !iso || !Number.isFinite(Date.parse(iso)) ||
+        new Date(iso).toISOString().slice(0, 10) !== iso || Number(stamp[3]) < Number(year) ||
+        details.attr('id') !== 'details-' + year || details.find('caption').text().trim() !== 'Taxing Authority Details for ' + year) {
+      throw Error('Invalid or unrelated assessment year');
+    }
+    years.add(year);
     const value = money(cells.eq(3).text());
     if (value === undefined) throw Error('Missing certified value for ' + year);
     const tax = {
@@ -72,7 +86,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       monthly_tax_amount: null, period_start_date: null, period_end_date: null,
     };
     const districts = new Set();
-    $('#details-' + year + ' tbody tr').each((_, tr) => {
+    details.find('tbody tr').each((_, tr) => {
       const tds = $(tr).children('td');
       const authority = tds.eq(0).text().trim();
       if (!authority || tds.length !== 4) return;
@@ -91,7 +105,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     });
     if (districts.size === 1) tax.special_district_taxable_value_amount = [...districts][0];
     if (tax.county_taxable_value_amount !== undefined) {
-      tax.property_taxable_value_amount = tax.county_taxable_value_amount;
       if (!latestCounty || tax.tax_year > latestCounty) latestCounty = tax.tax_year;
     }
     const stem = 'tax_' + year;
@@ -120,33 +133,62 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 }
 
+function parsePlat(legal) {
+  const match = /^(.+?) PB \d+ PGS? \d+(?:-\d+)?(?: BLOCK (\w+))? LOT (\w+)(?: OR \d+ PG \d+)?$/i.exec(
+    (legal || '').replace(/\s+/g, ' ').trim()
+  );
+  return match ? { subdivision: match[1], block: match[2], lot: match[3] } : {};
+}
+
 function address(street, locality) {
-  const place = /^([A-Z '\-]+?),?\s+FL\s+(\d{5})(?:-(\d{4}))?$/.exec(locality);
-  if (!street || !place) throw Error('Missing or unsupported Pasco physical address');
+  const place = /^([A-Z][A-Z .'\-]*?),?\s+FL\s+(\d{5})(?:-(\d{4}))?$/.exec(locality);
+  if (!street || !place || !/^3[34]\d{3}$/.test(place[2])) throw Error('Missing or unsupported Pasco physical address');
+  const unit = /(?:,?\s+)(?:(?:APT|UNIT|SUITE|STE|LOT|BLDG)\.?(?:\s+|(?=#))#?\s*|#\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(street);
+  if (unit) street = street.slice(0, unit.index);
+  if (/\b(?:APT|UNIT|SUITE|STE|BLDG|LOT|UNKNOWN|UNASSIGNED|VACANT|TBD|UNDETERMINED)\b|[#;,]|\b(?:NO ADDRESS|NOT ASSIGNED|UNNAMED|NOT AVAILABLE)\b/.test(street)) {
+    throw Error('Unsupported street or unit');
+  }
   const tokens = street.split(' ');
-  const number = /^\d+[A-Z]?(?:-\d+)?$/.test(tokens[0]) ? tokens.shift() : null;
+  const number = tokens.shift();
+  if (!/^[1-9]\d*[A-Z]?$/.test(number)) throw Error('Missing unique street number');
   const direction = /^(?:N|E|S|W|NE|SE|NW|SW)$/;
-  const pre = direction.test(tokens[0]) ? tokens.shift() : null;
-  const post = direction.test(tokens[tokens.length - 1]) ? tokens.pop() : null;
+  const pre = tokens.length > 1 && direction.test(tokens[0]) ? tokens.shift() : null;
+  const post = tokens.length > 1 && direction.test(tokens[tokens.length - 1]) ? tokens.pop() : null;
   const suffixes = {
     BOULEVARD: 'Blvd', DRIVE: 'Dr', STREET: 'St', AVENUE: 'Ave', ROAD: 'Rd', LANE: 'Ln',
     COURT: 'Ct', WAY: 'Way', TERRACE: 'Ter', PLACE: 'Pl', HIGHWAY: 'Hwy', CIRCLE: 'Cir',
     TRAIL: 'Trl', PARKWAY: 'Pkwy', LOOP: 'Loop', PATH: 'Path',
   };
-  const suffix = tokens.length > 1 && suffixes[tokens[tokens.length - 1]];
+  for (const short of Object.values(suffixes)) suffixes[short.toUpperCase()] = short;
+  const suffix = suffixes[tokens[tokens.length - 1]];
   if (suffix) tokens.pop();
-  if (!tokens.length) throw Error('No Pasco street name');
+  const name = tokens.join(' ');
+  if (!/[A-Z]/.test(name) || /\b(?:STREET|ROAD|DRIVE|LANE|AVENUE|CIRCLE|COURT|WAY|BOULEVARD|ST|RD|DR|LN|AVE|CIR|CT|BLVD)\s+\d+[A-Z]?$/.test(name) &&
+      !/^(?:STATE|COUNTY|US) ROAD \d+[A-Z]?$/.test(name)) throw Error('Ambiguous Pasco street');
   return {
-    street_number: number, street_name: tokens.join(' '), street_suffix_type: suffix || null,
+    street_number: number, street_name: name, street_suffix_type: suffix || null,
     street_pre_directional_text: pre, street_post_directional_text: post,
     city_name: place[1], state_code: 'FL', county_name: 'Pasco', country_code: 'US',
-    postal_code: place[2], plus_four_postal_code: place[3] || null, route_number: null, unit_identifier: null,
+    postal_code: place[2], plus_four_postal_code: place[3] || null, route_number: null, unit_identifier: unit?.[1] || null,
   };
 }
 
-function parsePlat(legal) {
-  const match = /^(.+?) PB \d+ PG \d+ BLOCK (\w+) LOT (\w+)(?: OR \d+ PG \d+)?$/i.exec(
-    (legal || '').replace(/\s+/g, ' ').trim()
-  );
-  return match ? { subdivision: match[1], block: match[2], lot: match[3] } : {};
+function situs(card) {
+  const fields = card('[id="lblPhysicalAddress"]');
+  const lines = (fields.html() || '').split(/<br\s*\/?\s*>/i)
+    .map(line => cheerio.load(line).text().replace(/\s+/g, ' ').trim().toUpperCase()).filter(Boolean);
+  if (fields.length !== 1 || lines.length !== 1) throw Error('Expected a unique Pasco situs');
+  const match = /^(.+?),\s*([^,]+),?\s+FL\s+(\d{5}(?:-\d{4})?)$/.exec(lines[0]);
+  if (!match) throw Error('Invalid Pasco situs');
+  return address(match[1], match[2].trim() + ' FL ' + match[3]);
+}
+
+function checkRequest(input, name, url, expected) {
+  const captures = input.captures.captures.filter(item => item.name === name);
+  const request = captures[0]?.request;
+  if (captures.length !== 1 || request?.url !== url || request.method !== 'GET' ||
+      !Object.entries(expected).every(([key, value]) => typeof value === 'string' && value &&
+        request.multiValueQueryString?.[key]?.length === 1 && request.multiValueQueryString[key][0] === value)) {
+    throw Error('Mismatched Pasco source: ' + name);
+  }
 }

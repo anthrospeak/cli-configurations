@@ -20,7 +20,8 @@ const street = (value) =>
       })[word]
   )
 
-function address(line, city, zip, county) {
+function address(line, city, zip, county, unit = null) {
+  if (unit && /^(?:0+|UNKNOWN|NONE|NULL|NA|TBD|-+)$/i.test(unit)) throw Error('Unresolved unit')
   const words = street(line).split(' ')
   const number = words.shift()
   const suffix = 'Dr St Ln Blvd Pl Way Trl Ave Ct Ter Loop Cir Rd Pkwy Cv Path Hwy Pass Run Sq Bnd Xing'
@@ -29,11 +30,15 @@ function address(line, city, zip, county) {
   if (suffix) words.pop()
   const pre = words.length > 1 && /^(?:N|S|E|W|NE|NW|SE|SW)$/.test(words[0]) ? words.shift() : null
   if (
-    !/^\d+[A-Z]?$/.test(number) ||
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
     !words.length ||
-    !/^[A-Z '-]+$/.test(clean(city)) ||
-    !/^\d{5}(-\d{4})?$/.test(zip) ||
-    /#|\b(?:APT|UNIT|STE)\b/.test(line)
+    !/[A-Z]/.test(words.join(' ')) ||
+    /\b(?:UNKNOWN|UNK|UNASSIGNED|NOT ASSIGNED|NONE|TBD|UNADDRESSED|NO SITUS|N\/?A|NULL|NO ADDRESS|NOT AVAILABLE|UNAVAILABLE|UNNAMED|UNDETERMINED)\b/.test(
+      clean(line + ' ' + (city ?? ''))
+    ) ||
+    (city != null && !/^[A-Z][A-Z '-]*$/.test(clean(city))) ||
+    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(zip) ||
+    /#|\b(?:APT|UNIT|STE|SUITE|BLDG|BUILDING|LOT|SPACE|PO BOX)\b/i.test(line)
   )
     throw Error('Unresolved street or unit')
   return {
@@ -43,8 +48,8 @@ function address(line, city, zip, county) {
     street_suffix_type: suffix ?? null,
     street_post_directional_text: null,
     route_number: null,
-    unit_identifier: null,
-    city_name: clean(city),
+    unit_identifier: unit,
+    city_name: clean(city) || null,
     state_code: 'TX',
     country_code: 'US',
     postal_code: zip.slice(0, 5),
@@ -80,6 +85,13 @@ function person(raw, surnameFirst) {
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
+  if (
+    captures
+      .map((c) => c.name)
+      .sort()
+      .join() !== ['deeds', 'roll'].join()
+  )
+    throw Error('Unexpected TCAD captures')
   const request = (key) => captures.find((x) => x.name === key)?.request
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   const sources = new Set()
@@ -97,10 +109,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const roll = JSON.parse(await readCapture('roll'))
   if (
     query?.url !== api + 'search' ||
+    query.method !== 'POST' ||
+    Object.keys(query.json ?? {}).join() !== 'pid' ||
     query.json?.pid?.operator !== '=' ||
     typeof id !== 'string' ||
-    !/^\d+$/.test(id) ||
+    !/^[1-9]\d*$/.test(id) ||
     (input.parcel && input.parcel.parcel_identifier !== id) ||
+    !Array.isArray(roll.results) ||
     roll.results.length !== Number(roll.totalProperty.propertyCount) ||
     roll.results.some((x) => String(x.pid) !== id || x.webSuppression || x.confidential)
   )
@@ -116,70 +131,70 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     site.state !== 'TX' ||
     !site.geoID ||
     new Set(years.map((x) => x.pYear)).size !== years.length ||
-    years.some(
+    roll.results.some(
       (x) =>
         x.geoID !== site.geoID ||
         x.streetPrimary !== site.streetPrimary ||
-        x.streetSecondary ||
-        x.condoUnit ||
+        x.propType !== 'R' ||
+        x.fullSitus !== site.fullSitus ||
+        x.primarySitus !== 1 ||
+        x.state !== 'TX' ||
+        x.mhSpaceNum ||
+        x.streetNum !== site.streetNum ||
+        x.streetName !== site.streetName ||
+        x.streetPrefix !== site.streetPrefix ||
+        x.streetSuffix !== site.streetSuffix ||
+        x.streetSecondary !== site.streetSecondary ||
+        x.condoUnit !== site.condoUnit ||
         x.zip !== site.zip ||
-        (x.city && site.city && x.city !== site.city)
+        x.city !== site.city
     )
   )
     throw Error('Conflicting TCAD history or unsupported unit')
-  const permitRows = request('permits') ? JSON.parse(await readCapture('permits')) : []
+  const line = [site.streetNum, site.streetPrefix, site.streetName, site.streetSuffix]
+    .filter(Boolean)
+    .join(' ')
+  const unit = clean(site.streetSecondary).match(/^(?:APT |UNIT |STE |SUITE |#\s*)([A-Z0-9-]+)$/)?.[1]
+  if ((site.streetSecondary && !unit) || (site.condoUnit && clean(site.condoUnit) !== unit))
+    throw Error('Unresolved TCAD unit')
+  const full = [
+    [site.streetPrimary, site.streetSecondary].filter(Boolean).join(' '),
+    site.city,
+    site.state,
+    site.zip,
+  ]
+    .filter(Boolean)
+    .join(', ')
   if (
-    request('permits') &&
-    (request('permits').url !== 'https://data.austintexas.gov/resource/3syk-w9eu.json' ||
-      request('permits').multiValueQueryString.tcad_id[0] !== site.geoID)
+    !site.streetName ||
+    street(line) !== street(site.streetPrimary) ||
+    (site.fullSitus && clean(site.fullSitus) !== clean(full))
   )
-    throw Error('Wrong permit query')
-  // Multiple storefronts may share a geographic ID. Both the modern
-  // address and the permit location must identify the same street. Older
-  // Austin exports right-pad the street before a letter and 00000.
-  if (permitRows.some((p) => p.tcad_id !== site.geoID)) throw Error('Austin permit geographic ID mismatch')
-  const permits = permitRows.filter((p) => street(p.original_address1) === street(site.streetPrimary))
-  const city = site.city || permits[0]?.original_city
-  if (
-    (permitRows.length && !permits.length) ||
-    permits.some(
-      (p) =>
-        street(p.permit_location?.replace(/\s{5,}[A-Z]\s+00000$/, '')) !== street(site.streetPrimary) ||
-        clean(p.original_city) !== clean(city) ||
-        p.original_state !== 'TX' ||
-        p.original_zip !== site.zip
-    )
-  )
-    throw Error('Austin permit situs conflict')
-  const situs = address(site.streetPrimary, city, site.zip, 'Travis')
+    throw Error('Conflicting TCAD address components')
+  // Some TCAD situs records have no city. Keep it null even when the mailing city is populated.
+  const situs = address(site.streetPrimary, site.city, site.zip, 'Travis', unit)
   await writeJson('normalized_address', situs)
   await evidence('roll', 'normalized_address')
-  if (permits.length) await evidence('permits', 'normalized_address')
-  if (!input.parcel) await writeJson('parcel', { parcel_identifier: id })
+  await writeJson('parcel', { parcel_identifier: id })
   await evidence('roll', 'parcel')
   const property = {
     parcel_identifier: id,
-    property_type: 'LandParcel',
+    property_type: unit ? 'Unit' : 'LandParcel',
     property_legal_description_text: site.legalDescription || null,
     zoning: site.zoning || null,
-    subdivision: site.legalDescription?.match(/^LOT \S+ (?:BLK \S+ )?(?:OLT \S+ DIV \S+ )?(.+)$/)?.[1] ?? null,
+    subdivision:
+      site.legalDescription?.match(/^LOT \S+ (?:BLK \S+ )?(?:OLT \S+ DIV \S+ )?(.+)$/)?.[1] ?? null,
   }
-  const homes = permits.filter(
-    (p) =>
-      p.permittype === 'BP' &&
-      p.work_class === 'New' &&
-      p.status_current === 'Final' &&
-      p.permit_class_mapped === 'Residential'
-  )
-  const home = homes.length === 1 ? homes[0] : null
-  if (home || permits.some((p) => p.permittype === 'BP' && /single.family residence/i.test(p.description)))
-    property.property_usage_type = 'Residential'
-  if (home && Number(home.housing_units) > 0) property.number_of_units = Number(home.housing_units)
   await writeJson('property', property)
   await evidence('roll', 'property')
-  if (permits.length) await evidence('permits', 'property')
   await link('property_has_address', 'property', 'normalized_address')
-  const location = { block: site.block || null, lot: site.lot || null, township: null, range: null, section: null }
+  const location = {
+    block: site.block || null,
+    lot: site.lot || null,
+    township: null,
+    range: null,
+    section: null,
+  }
   if (site.latitude && site.longitude) {
     location.latitude = Number(site.latitude)
     location.longitude = Number(site.longitude)
@@ -211,7 +226,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // Appraised and market values are distinct from tax levies or payments.
   for (const row of years) {
     const key = 'tax_' + row.pYear
-    if (!/^\d{4}$/.test(row.pYear) || !Number.isFinite(row.marketValue)) throw Error('Invalid TCAD valuation')
+    if (
+      !/^\d{4}$/.test(row.pYear) ||
+      ![row.landValue, row.improvementValue, row.marketValue, row.appraisedValue].every(Number.isFinite)
+    )
+      throw Error('Invalid TCAD valuation')
     await writeJson(key, {
       tax_year: Number(row.pYear),
       property_land_amount: row.landValue,
@@ -226,8 +245,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await evidence('roll', 'tax', key)
   }
 
-  if (request('deeds')?.url !== api + id + '/deeds') throw Error('TCAD deed parcel mismatch')
+  if (request('deeds')?.url !== api + id + '/deeds' || request('deeds').method !== 'GET')
+    throw Error('TCAD deed parcel mismatch')
   const deeds = JSON.parse(await readCapture('deeds')).results
+  if (
+    !Array.isArray(deeds) ||
+    !deeds.length ||
+    deeds.some((d) => !d.deedID || (d.pid != null && String(d.pid) !== id)) ||
+    new Set(deeds.map((d) => String(d.deedID))).size !== deeds.length ||
+    (site.deedDt && !deeds.some((d) => d.deedDt === site.deedDt))
+  )
+    throw Error('Missing or conflicting TCAD deed history')
   const parties = new Map()
   async function party(raw, surnameFirst = true) {
     const name = clean(raw).replace(/\s*&$/, '')
@@ -277,6 +305,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const [index, d] of transfers.entries()) {
     const key = 'sales_history_' + index
     const date = d.deedDt.slice(0, 10)
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date
+    )
+      throw Error('Invalid TCAD deed date')
     await writeJson(key, { ownership_transfer_date: date })
     await evidence('deeds', 'sales_history', key)
     await link('property_has_sales_history', 'property', key)
@@ -312,169 +346,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       await link('sales_history_has_' + actor.type, key, actor.key)
       if (!cited.has(actor.key)) await evidence('deeds', actor.type, actor.key)
       cited.add(actor.key)
-    }
-  }
-
-  const seen = new Set()
-  for (const [index, p] of permits.entries()) {
-    if (!p.permit_number || seen.has(p.permit_number)) throw Error('Missing or duplicate Austin permit')
-    seen.add(p.permit_number)
-    const key = 'property_improvement_' + index
-    let type = { EP: 'Electrical', PP: 'Plumbing', MP: 'MechanicalHVAC', DS: 'DrivewayPermit' }[p.permittype]
-    const description = p.description || ''
-    let action =
-      {
-        New: 'New',
-        'Addition and Remodel': 'Addition',
-        Addition: 'Addition',
-        Demolition: 'Remove',
-        'Change Out': 'Replacement',
-        Remodel: 'Alteration',
-        Repair: 'Repair',
-      }[p.work_class] ?? null
-    if (p.permittype === 'BP') {
-      type =
-        p.work_class === 'Demolition'
-          ? 'Demolition'
-          : action === 'Addition'
-            ? 'BuildingAddition'
-            : p.work_class === 'New' && p.permit_class_mapped === 'Residential'
-              ? 'ResidentialConstruction'
-              : 'GeneralBuilding'
-      if (/^replace windows/i.test(description)) {
-        type = 'ExteriorOpeningsAndFinishes'
-        action = 'Replacement'
-      }
-      if (/^repair\b/i.test(description)) action = 'Repair'
-    }
-    if (p.work_class === 'Irrigation') type = 'LandscapeIrrigation'
-    if (/install new solar/i.test(description)) type = 'Solar'
-    const trade = p.contractor_trade
-    const status = { Final: 'Completed', Active: 'Permitted', Cancelled: 'Cancelled', Withdrawn: 'Cancelled' }[
-      p.status_current
-    ]
-    const improvement = {
-      permit_number: p.permit_number,
-      application_received_date: p.applieddate?.slice(0, 10) ?? null,
-      permit_issue_date: p.issue_date?.slice(0, 10) ?? null,
-      improvement_type: type ?? null,
-      improvement_action: action,
-      improvement_status: status ?? null,
-      completion_date: null,
-      contractor_type:
-        trade === 'General Contractor'
-          ? 'GeneralContractor'
-          : /^(Plumbing|Mechanical|Electrical) Contractor$/.test(trade)
-            ? 'Specialist'
-            : null,
-    }
-    // Status transitions are not construction or final inspection dates.
-    if (p.status_current === 'Final' && p.statusdate) improvement.permit_close_date = p.statusdate.slice(0, 10)
-    await writeJson(key, improvement)
-    await link('property_has_property_improvement', 'property', key)
-    await evidence('permits', 'property_improvement', key)
-  }
-
-  // Only the final new-building permit describes the whole home. Trade
-  // permits often repeat the same footage, and additions cover just part.
-  if (home && home.certificate_of_occupancy === 'Yes') {
-    const structure = {
-      architectural_style_type: null,
-      attachment_type: null,
-      exterior_wall_material_primary: null,
-      exterior_wall_material_secondary: null,
-      exterior_wall_condition: null,
-      exterior_wall_insulation_type: null,
-      flooring_material_primary: null,
-      flooring_material_secondary: null,
-      subfloor_material: null,
-      flooring_condition: null,
-      interior_wall_structure_material: null,
-      interior_wall_surface_material_primary: null,
-      interior_wall_surface_material_secondary: null,
-      interior_wall_finish_primary: null,
-      interior_wall_finish_secondary: null,
-      interior_wall_condition: null,
-      roof_covering_material: null,
-      roof_underlayment_type: null,
-      roof_structure_material: null,
-      roof_design_type: null,
-      roof_condition: null,
-      roof_age_years: null,
-      gutters_material: null,
-      gutters_condition: null,
-      roof_material_type: null,
-      foundation_type: null,
-      foundation_material: null,
-      foundation_waterproofing: null,
-      foundation_condition: null,
-      ceiling_structure_material: null,
-      ceiling_surface_material: null,
-      ceiling_insulation_type: null,
-      ceiling_height_average: null,
-      ceiling_condition: null,
-      exterior_door_material: null,
-      interior_door_material: null,
-      window_frame_material: null,
-      window_glazing_type: null,
-      window_operation_type: null,
-      window_screen_material: null,
-      primary_framing_material: null,
-      secondary_framing_material: null,
-      structural_damage_indicators: null,
-      number_of_stories: Number(home.number_of_floors) > 0 ? Number(home.number_of_floors) : null,
-    }
-    await writeJson('structure', structure)
-    await evidence('permits', 'structure')
-    const layout = {
-      flooring_material_type: null,
-      has_windows: null,
-      window_design_type: null,
-      window_material_type: null,
-      window_treatment_type: null,
-      furnished: null,
-      paint_condition: null,
-      flooring_wear: null,
-      clutter_level: null,
-      visible_damage: null,
-      countertop_material: null,
-      cabinet_style: null,
-      fixture_finish_quality: null,
-      design_style: null,
-      natural_light_quality: null,
-      decor_elements: null,
-      pool_type: null,
-      pool_equipment: null,
-      spa_type: null,
-      safety_features: null,
-      view_type: null,
-      lighting_features: null,
-      condition_issues: null,
-      pool_condition: null,
-      pool_surface_type: null,
-      pool_water_quality: null,
-      space_type: 'Building',
-      space_type_index: '1',
-      is_finished: true,
-      is_exterior: false,
-      size_square_feet: Number(home.total_new_add_sqft) > 0 ? Number(home.total_new_add_sqft) : null,
-    }
-    await writeJson('layout', layout)
-    await evidence('permits', 'layout')
-    await link('property_has_structure', 'property', 'structure')
-    await link('property_has_layout', 'property', 'layout')
-    await link('layout_has_structure', 'layout', 'structure')
-    const bedrooms = Number(home.description?.match(/\b(\d+) bedrooms?\b/i)?.[1])
-    for (let i = 1; i <= bedrooms && i <= 30; i++) {
-      const room = 'layout_bedroom_' + i
-      await writeJson(room, {
-        ...layout,
-        space_type: 'Bedroom',
-        space_type_index: String(i),
-        size_square_feet: null,
-      })
-      await link('layout_has_layout', 'layout', room)
-      await evidence('permits', 'layout', room)
     }
   }
 }

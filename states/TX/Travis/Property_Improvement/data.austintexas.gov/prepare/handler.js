@@ -1,58 +1,101 @@
-const api = 'https://prod-container.trueprodigyapi.com'
+// City of Austin Development Services, Issued Construction Permits.
+// https://data.austintexas.gov/stories/s/ranj-cccq
+const url = 'https://data.austintexas.gov/resource/3syk-w9eu.json'
+const pageSize = 1000
+const travis = (id) => typeof id === 'string' && /^(?!0{10}$|9{10}$)\d{10}$/.test(id)
 
-function parcelId(row) {
-  const ids = [row.parcel_id, row.source_identifier, row.parcel?.parcel_identifier, row.request_identifier]
-    .filter(v => v != null)
-  let query = row.multiValueQueryString ?? row.source_http_request?.multiValueQueryString
-  if (typeof query === 'string') query = JSON.parse(query)
-  if (query?.where) {
-    const where = query.where
-    if (!Array.isArray(where) || where.length !== 1) throw Error('Ambiguous Travis seed')
-    ids.push(/^\s*PROP_ID\s*=\s*'?(\d+)'?\s*$/i.exec(where[0])?.[1])
-  }
-  if (new Set(ids).size !== 1 || typeof ids[0] !== 'string' || !/^\d+$/.test(ids[0]))
-    throw Error('Expected one Travis property ID as text')
-  return ids[0]
+function date(value) {
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value) ||
+    !Number.isFinite(Date.parse(value)) ||
+    new Date(value).toISOString().slice(0, 10) !== value
+  )
+    throw Error('Invalid Austin issue date')
+  return value
 }
 
-export async function fetch({ input, tools }) {
-  const id = parcelId(input)
-  // TCAD issues an anonymous office session on the public search page.
-  // Never capture the session response or forward it to other sites.
-  const session = await tools.http.request({
-    url: api + '/trueprodigy/cadpublic/auth/token', method: 'POST', json: { office: 'Travis' },
-  })
-  if (![200, 201].includes(session.status)) throw Error('TCAD unavailable ' + session.status)
-  const token = session.json().user?.token
-  if (!token) throw Error('TCAD public session unavailable')
-  const headers = { Authorization: token }
-  const search = await tools.http.request({
-    url: api + '/public/property/search', method: 'POST', headers,
-    json: { pid: { operator: '=', value: id } },
-  })
-  if (search.status !== 200) throw Error('TCAD search HTTP ' + search.status)
-  const { results, totalProperty } = search.json()
-  if (!results?.length || results.length !== Number(totalProperty?.propertyCount) ||
-      results.some(x => String(x.pid) !== id || x.webSuppression || x.confidential))
-    throw Error('Incomplete, suppressed or conflicting TCAD history')
-  const active = results.filter(x => x.valueReady === 1 && x.active === 'Yes')
-    .sort((a, b) => b.pYear - a.pYear)
-  const site = active[0]
-  if (!site || !site.streetPrimary || !site.geoID || site.primarySitus !== 1 ||
-      active.some(x => x.geoID !== site.geoID || x.streetPrimary !== site.streetPrimary ||
-        x.streetSecondary !== site.streetSecondary || x.zip !== site.zip))
-    throw Error('Unresolved TCAD parcel or conflicting historical situs')
-  await tools.capture.save('roll', search)
+function check(row) {
+  if (
+    !row ||
+    typeof row.project_id !== 'string' ||
+    !/^[1-9]\d*$/.test(row.project_id) ||
+    typeof row.permit_number !== 'string' ||
+    !/^\d{4}-\d+ [A-Z]+$/.test(row.permit_number) ||
+    typeof row.issue_date !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T00:00:00\.000$/.test(row.issue_date)
+  )
+    throw Error('Expected a listed Austin permit')
+  return date(row.issue_date.slice(0, 10))
+}
 
-  {
-    const permits = await tools.http.request({
-      url: 'https://data.austintexas.gov/resource/3syk-w9eu.json',
-      multiValueQueryString: { tcad_id: [site.geoID], $limit: ['50000'], $order: ['project_id'] },
+export async function list({ from, to, params = {}, tools }) {
+  if (Object.keys(params).length || date(from) > date(to)) throw Error('Use only an inclusive date range')
+  const rows = []
+  const seen = new Set()
+  for (let offset = 0; ; offset += pageSize) {
+    const response = await tools.http.request({
+      url,
+      multiValueQueryString: {
+        $select: ['project_id,permit_number,issue_date,tcad_id'],
+        $where: [
+          "issue_date between '" + from + "T00:00:00' and '" + to + "T23:59:59.999' and tcad_id is not null",
+        ],
+        $order: ['issue_date,project_id'],
+        $limit: [String(pageSize)],
+        $offset: [String(offset)],
+      },
     })
-    if (permits.status !== 200) throw Error('Austin permits HTTP ' + permits.status)
-    const rows = permits.json()
-    if (!Array.isArray(rows) || rows.length >= 50000) throw Error('Incomplete Austin permit history')
-    if (!rows.length) throw Error('No Austin permits for this TCAD ID')
-    await tools.capture.save('permits', permits)
+    if (response.status !== 200) throw Error('Austin permit list HTTP ' + response.status)
+    const page = response.json()
+    if (!Array.isArray(page) || page.length > pageSize) throw Error('Invalid Austin permit page')
+    for (const entry of page) {
+      // Austin spans multiple counties. Keep only Travis geographic IDs.
+      if (!travis(entry.tcad_id)) continue
+      const day = check(entry)
+      if (day < from || day > to || seen.has(entry.project_id)) throw Error('Conflicting Austin permit list')
+      seen.add(entry.project_id)
+      const { project_id, permit_number, issue_date } = entry
+      rows.push({ project_id, permit_number, issue_date })
+    }
+    if (page.length < pageSize) return rows
   }
+}
+
+export async function fetch({ input, params = {}, tools }) {
+  check(input)
+  if (
+    Object.keys(input).sort().join() !== 'issue_date,permit_number,project_id' ||
+    Object.keys(params).length
+  )
+    throw Error('Use an unchanged Austin permit list row')
+  const response = await tools.http.request({
+    url,
+    multiValueQueryString: {
+      project_id: [input.project_id],
+      permit_number: [input.permit_number],
+      issue_date: [input.issue_date],
+    },
+  })
+  if (response.status !== 200) throw Error('Austin permit HTTP ' + response.status)
+  const rows = response.json()
+  if (
+    !Array.isArray(rows) ||
+    rows.length !== 1 ||
+    !travis(rows[0]?.tcad_id) ||
+    Object.keys(input).some((key) => rows[0][key] !== input[key])
+  )
+    throw Error('Missing, ambiguous or conflicting Austin permit')
+  const permit = rows[0]
+  if (
+    !permit.original_address1 ||
+    !permit.permit_location ||
+    !permit.original_city ||
+    permit.original_state !== 'TX' ||
+    !/^(?!00000|99999)\d{5}(-\d{4})?$/.test(permit.original_zip) ||
+    !permit.permittype ||
+    !permit.permit_number.endsWith(' ' + permit.permittype)
+  )
+    throw Error('Missing or conflicting Austin permit details')
+  await tools.capture.save('permit', response)
 }
