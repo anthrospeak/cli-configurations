@@ -2241,7 +2241,8 @@ export function normalizeAddress(text, state, county) {
 // The Mortgage group of the Elephant lexicon, from the recorded PDF ("document") and the clerk's own
 // record of it ("index-record"). The CLI's ocr() reads the PDF: Apple Vision and LiveText on macOS,
 // Tesseract on Linux.
-//   loan -> normalized_address, deed          person, company, parcel -> loan
+//   loan -> normalized_address, deed          parcel -> loan
+//   person, company -> loan                   only the borrowers
 //   loan, deed, normalized_address, person, company, parcel -> the request of their source
 // A loan whose address is missing or cannot be split fails with the reason.
 
@@ -2319,7 +2320,7 @@ export function clerkInitial(name, grantors) {
 export const config = { timeoutMs: 300000 }
 
 // Write one loan and everything its two sources state about it: the address it secures, its borrowers,
-// its lender and trustee, the recorded instrument and, when printed, the parcel. Every record is
+// the recorded instrument and, when printed, the parcel. Every record is
 // linked to the request of the source it was read from.
 export async function writeLoan(helpers, fips, loan) {
   const { input, readCaptureBytes, ocr, writeJson, writeRelationship } = helpers
@@ -2373,8 +2374,8 @@ export async function writeLoan(helpers, fips, loan) {
   await link('deed_has_source_http_request', 'deed', index)
   await link('normalized_address_has_source_http_request', 'normalized_address', pdf)
 
-  // One record per company, however the document and the clerk spell it. The loan itself says which
-  // one is the lender and which the trustee.
+  // A company is linked to the loan only when it borrows, as a person is. The lender and the trustee
+  // are named on the loan itself. One record per company, however the two sources spell it.
   const companies = new Map()
   const company = async (name, from) => {
     const key = companyKey(name)
@@ -2412,15 +2413,8 @@ export async function writeLoan(helpers, fips, loan) {
     if (grantors.some((grantor) => sameWords(grantor, raw)))
       await link('person_has_source_http_request', entity, index)
   }
-  for (const name of [rec.lender_name, rec.trustee_name])
-    if (name && COMPANY.test(name)) await company(name, pdf)
-  // The clerk's parties confirm a company of the document, or add one that it lists.
-  for (const name of [...grantors, ...(loan.grantees ?? [])])
-    if (companies.has(companyKey(name)) || COMPANY.test(name) || MERS.test(name))
-      await company(
-        MERS.test(name) ? 'Mortgage Electronic Registration Systems, Inc.' : name,
-        index,
-      )
+  // The clerk's record confirms a borrowing company that it lists as a grantor.
+  for (const name of grantors) if (companies.has(companyKey(name))) await company(name, index)
 
   const parcel = loan.parcel ?? printedParcel(all)
   if (parcel) {
@@ -2430,14 +2424,8 @@ export async function writeLoan(helpers, fips, loan) {
   }
 }
 
-// A lender or trustee that is a company, not a person.
-const COMPANY =
-  /\b(?:LLC|L\.L\.C|INC|CORP|CORPORATION|COMPANY|LP|LLP|L\.L\.P|PLLC|LTD|BANK|N\.A|FSB|CREDIT UNION|MORTGAGE|LENDING|FUNDING|FINANC\w+|LOANS?|TRUST|SERVICES|AGENCY|ASSOCIATION|AUTHORITY|TITLE|HOLDINGS|INVESTMENTS?|CITY OF|COUNTY OF|SECRETARY OF|DEPARTMENT)\b/i
-const MERS = /^MERSN?\b|MORTGAGE ELECTRONIC REG/i
-
-// "Texas Bank and Trust Company" and the clerk's "TEXAS BANK & TRUST CO" are one company.
+// "Example Homes, Ltd." and the clerk's "EXAMPLE HOMES LTD" are one company.
 function companyKey(name) {
-  if (MERS.test(name)) return 'MERS'
   return name
     .toUpperCase()
     .replace(/&/g, ' AND ')
