@@ -1,25 +1,63 @@
 const base = 'https://services.arcgis.com/ewjSqmSyHJnkfBLL/ArcGIS/rest/services/';
-export async function fetch({ input, tools }) {
-  const ids = [
-    input.parcel_id,
-    input.parcel?.parcel_identifier,
-    input.source_identifier,
-    input.request_identifier,
-  ].filter((x) => x != null);
-  const id = ids[0];
+const clean = (s) =>
+  String(s ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+function addressOf(situs, city) {
+  const suffixes =
+    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'.split(
+      ' ',
+    );
+
+  const placeholder =
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|PENDING|UNNAMED|VACANT|NO ADDRESS|NOT ASSIGNED|NO SITUS|NO LOCATION|UNINCORPORATED|N A|NA|UNIT|APT|SUITE|STE|LOT|SPACE|BOX)\b/;
+  const parts = clean(situs).split(' ');
+  const number = parts.shift();
+  const dir = /^(?:N|E|W|S|NE|NW|SE|SW)$/.test(parts[0]) ? parts.shift() : null;
+  const suffixFor = (code) => suffixes.find((s) => s.toUpperCase() === code);
+  const town = clean(city);
+
+  const suffix = suffixFor(parts.pop());
+  const name = parts.join(' ');
   if (
-    typeof id !== 'string' ||
-    !/^\d{12}$/.test(id) ||
-    ids.some((x) => x !== id) ||
-    (input.county && input.county !== 'Weld')
+    !/^[1-9]\d*$/.test(number) ||
+    !suffix ||
+    !/^[A-Z0-9][A-Z0-9' -]*$/.test(name) ||
+    !/^[A-Z][A-Z' -]+$/.test(town) ||
+    placeholder.test(name) ||
+    placeholder.test(town) ||
+    /^(?:N|E|W|S|NE|NW|SE|SW)\b/.test(town)
   )
-    throw Error('Expected one Weld parcel number as twelve digits');
-  const query =
-    typeof input.multiValueQueryString === 'string'
-      ? JSON.parse(input.multiValueQueryString)
-      : input.multiValueQueryString;
-  if (query && (query.where?.length !== 1 || query.where[0] !== "PARCEL='" + id + "'"))
-    throw Error('Seed selection conflicts with parcel');
+    throw Error('Missing or ambiguous property situs');
+  return {
+    country_code: 'US',
+    state_code: 'CO',
+    county_name: 'Weld',
+    city_name: town,
+    street_number: number,
+    street_pre_directional_text: dir || null,
+    street_name: name,
+    street_suffix_type: suffix,
+    street_post_directional_text: null,
+    unit_identifier: null,
+    route_number: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+  };
+}
+export async function fetch({ input, tools }) {
+  if (
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input) ||
+    Object.keys(input).length !== 1 ||
+    !Object.hasOwn(input, 'parcel_id') ||
+    typeof input.parcel_id !== 'string' ||
+    !/^(?!0{12})\d{12}$/.test(input.parcel_id)
+  )
+    throw Error('Expected only parcel_id as a twelve-digit Weld parcel string');
+  const id = input.parcel_id;
   async function layer(name, path, key, value = id) {
     const reply = await tools.http.request({
       url: base + path + '/query',
@@ -27,7 +65,8 @@ export async function fetch({ input, tools }) {
       multiValueQueryString: {
         where: [key + "='" + value + "'"],
         outFields: ['*'],
-        returnGeometry: ['false'],
+        returnGeometry: [name === 'sales' ? 'true' : 'false'],
+        outSR: ['4326'],
         f: ['json'],
       },
     });
@@ -43,43 +82,20 @@ export async function fetch({ input, tools }) {
     await tools.capture.save(name, reply);
     return data.features.map((f) => f.attributes);
   }
-  const rows = await layer('parcel', 'Parcels_open_data/FeatureServer/0', 'PARCEL');
-  if (rows.length !== 1 || !/^R\d+$/.test(rows[0].ACCOUNTNO))
-    throw Error('Ambiguous parcel or missing real property account');
-  const p = rows[0];
-  const clean = (s) =>
-    String(s ?? '')
-      .trim()
-      .replace(/\s+/g, ' ')
-      .toUpperCase();
-  const street = clean([p.STREETNO, p.STREETDIR, p.STREETNAME, p.STREETSUF].join(' '));
+
+  const points = await layer('sales', 'Sales_Point_open_data/FeatureServer/1', 'PARCELNO');
+  const { ACCOUNTNO, PROPERTYADDRESS, PROPERTYCITY } = points[0];
+  addressOf(PROPERTYADDRESS, clean(PROPERTYCITY));
   if (
-    !clean(p.STREETNO) ||
-    !clean(p.STREETNAME) ||
-    !clean(p.LOCCITY) ||
-    clean(p.STREETALP) ||
-    clean(p.MHSPACE) ||
-    clean(p.AddressPre) ||
-    clean(p.SITUS) !== street + ' ' + clean(p.LOCCITY)
-  )
-    throw Error('Missing or ambiguous situs');
-  const accounts = await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO');
-  if (
-    accounts.length !== 1 ||
-    accounts[0].ACCOUNTNO !== p.ACCOUNTNO ||
-    clean(accounts[0].PROPERTYADDRESS) !== street ||
-    clean(accounts[0].PROPERTYCITY) !== clean(p.LOCCITY)
-  )
-    throw Error('Account situs mismatch');
-  const sales = await layer('sales', 'Sales_Point_open_data/FeatureServer/1', 'PARCELNO');
-  if (
-    sales.some(
+    !/^R\d+$/.test(ACCOUNTNO) ||
+    points.some(
       (r) =>
-        r.ACCOUNTNO !== p.ACCOUNTNO ||
-        clean(r.PROPERTYADDRESS) !== street ||
-        clean(r.PROPERTYCITY) !== clean(p.LOCCITY),
+        r.ACCOUNTNO !== ACCOUNTNO ||
+        clean(r.PROPERTYADDRESS) !== clean(PROPERTYADDRESS) ||
+        clean(r.PROPERTYCITY) !== clean(PROPERTYCITY),
     )
   )
-    throw Error('Conflicting transfer situs');
-  await layer('ledger', 'Sales2/FeatureServer/18', 'accountno', p.ACCOUNTNO);
+    throw Error('Ambiguous sales account or property address');
+  // The Weld assessor sales table is indexed by the account printed on the sale points.
+  await layer('ledger', 'Sales2/FeatureServer/18', 'accountno', ACCOUNTNO);
 }

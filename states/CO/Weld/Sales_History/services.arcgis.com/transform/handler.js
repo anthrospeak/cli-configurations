@@ -3,23 +3,56 @@ const clean = (s) =>
     .trim()
     .replace(/\s+/g, ' ')
     .toUpperCase();
-function suffix(text) {
-  const value = clean(text);
-  const result =
-    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'
-      .split(' ')
-      .find((s) => s.toUpperCase() === value);
-  if (value && !result) throw Error('Unrecognized street suffix');
-  return result ?? null;
+function addressOf(situs, city) {
+  const suffixes =
+    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'.split(
+      ' ',
+    );
+
+  const placeholder =
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|PENDING|UNNAMED|VACANT|NO ADDRESS|NOT ASSIGNED|NO SITUS|NO LOCATION|UNINCORPORATED|N A|NA|UNIT|APT|SUITE|STE|LOT|SPACE|BOX)\b/;
+  const parts = clean(situs).split(' ');
+  const number = parts.shift();
+  const dir = /^(?:N|E|W|S|NE|NW|SE|SW)$/.test(parts[0]) ? parts.shift() : null;
+  const suffixFor = (code) => suffixes.find((s) => s.toUpperCase() === code);
+  const town = clean(city);
+
+  const suffix = suffixFor(parts.pop());
+  const name = parts.join(' ');
+  if (
+    !/^[1-9]\d*$/.test(number) ||
+    !suffix ||
+    !/^[A-Z0-9][A-Z0-9' -]*$/.test(name) ||
+    !/^[A-Z][A-Z' -]+$/.test(town) ||
+    placeholder.test(name) ||
+    placeholder.test(town) ||
+    /^(?:N|E|W|S|NE|NW|SE|SW)\b/.test(town)
+  )
+    throw Error('Missing or ambiguous property situs');
+  return {
+    country_code: 'US',
+    state_code: 'CO',
+    county_name: 'Weld',
+    city_name: town,
+    street_number: number,
+    street_pre_directional_text: dir || null,
+    street_name: name,
+    street_suffix_type: suffix,
+    street_post_directional_text: null,
+    unit_identifier: null,
+    route_number: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+  };
 }
-export async function handler({
-  input,
-  readCapture,
-  readCaptureBytes,
-  writeJson,
-  writeRelationship,
-}) {
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures;
+  const expected = ['sales', 'ledger'];
+  if (
+    captures.length !== expected.length ||
+    expected.some((name) => !captures.some((c) => c.name === name && c.request?.method === 'GET'))
+  )
+    throw Error('Unexpected or missing captures');
   const requests = {};
   let serial = 0;
   for (const capture of captures) {
@@ -40,6 +73,8 @@ export async function handler({
     const rows = data.features?.map((f) => f.attributes);
     if (
       !rows?.length ||
+      req?.method !== 'GET' ||
+      req.multiValueQueryString?.outFields?.join() !== '*' ||
       data.error ||
       data.exceededTransferLimit ||
       req?.url !==
@@ -48,73 +83,46 @@ export async function handler({
       rows.some((r) => req.multiValueQueryString.where[0] !== field + "='" + r[field] + "'")
     )
       throw Error('Invalid or incomplete ' + name + ' selection');
+    if (name === 'sales') {
+      if (
+        data.spatialReference?.wkid !== 4326 ||
+        req.multiValueQueryString?.outSR?.join() !== '4326'
+      )
+        throw Error('Missing WGS84 coordinates');
+      return data.features.map((f) => ({ ...f.attributes, geometry: f.geometry }));
+    }
     return rows;
   }
-  const parcels = await layer('parcel', 'Parcels_open_data/FeatureServer/0', 'PARCEL');
-  const accounts = await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO');
-  const [p] = parcels,
-    [a] = accounts,
-    id = p.PARCEL;
-  const street = clean([p.STREETNO, p.STREETDIR, p.STREETNAME, p.STREETSUF].join(' '));
+
+  const points = await layer('sales', 'Sales_Point_open_data/FeatureServer/1', 'PARCELNO');
+  const p = points.reduce((a, b) => (a.SALEDATE > b.SALEDATE ? a : b));
+  const id = p.PARCELNO;
+  const street = clean(p.PROPERTYADDRESS);
+  const address = addressOf(street, clean(p.PROPERTYCITY));
+  const stable = ['SUBDIVISIONNAME', 'BLOCK', 'LOT', 'TOWNSHIP', 'RANGE', 'SECTION'];
   if (
-    parcels.length !== 1 ||
-    accounts.length !== 1 ||
     typeof id !== 'string' ||
-    !/^\d{12}$/.test(id) ||
+    !/^(?!0{12})\d{12}$/.test(id) ||
+    !/^R\d+$/.test(p.ACCOUNTNO) ||
     [input.parcel?.parcel_identifier, input.captures.request_identifier, input.parcel_id].some(
       (x) => x != null && x !== id,
     ) ||
-    a.PARCELNO !== id ||
-    a.ACCOUNTNO !== p.ACCOUNTNO ||
-    clean(a.PROPERTYADDRESS) !== street ||
-    clean(a.PROPERTYCITY) !== clean(p.LOCCITY) ||
-    clean(p.SITUS) !== street + ' ' + clean(p.LOCCITY) ||
-    clean(p.STREETALP) ||
-    clean(p.MHSPACE) ||
-    clean(p.AddressPre) ||
-    clean(a.LOT) !== clean(p.LOT) ||
-    (clean(a.BLOCK) || 'NONE') !== (clean(p.BLOCK) || 'NONE')
+    points.some((r) => stable.some((k) => clean(r[k]) !== clean(p[k])))
   )
-    throw Error('Parcel, account or situs mismatch');
-  const address = {
-    country_code: 'US',
-    state_code: 'CO',
-    county_name: 'Weld',
-    city_name: clean(p.LOCCITY),
-    street_number: clean(p.STREETNO),
-    street_pre_directional_text: clean(p.STREETDIR) || null,
-    street_name: clean(p.STREETNAME),
-    street_suffix_type: suffix(p.STREETSUF),
-    street_post_directional_text: null,
-    unit_identifier: null,
-    route_number: null,
-    postal_code: null,
-    plus_four_postal_code: null,
-  };
-  // A mailing ZIP applies only when the entire mailing street and city equal the situs.
-  if (
-    clean(p.ADDRESS1) === street &&
-    !clean(p.ADDRESS2) &&
-    clean(p.CITY) === address.city_name &&
-    p.STATE === 'CO' &&
-    /^\d{5}(\d{4})?$/.test(p.ZIPCODE)
-  ) {
-    address.postal_code = p.ZIPCODE.slice(0, 5);
-    address.plus_four_postal_code = p.ZIPCODE.slice(5) || null;
-  }
-  await add('normalized_address', 'normalized_address', address, 'parcel', 'account');
+    throw Error('Conflicting sales parcel');
+  await add('normalized_address', 'normalized_address', address, 'sales');
   const property = {
     parcel_identifier: id,
-    property_legal_description_text: clean(p.LEGAL) || null,
+    property_legal_description_text: null,
     property_type: 'LandParcel',
   };
-  if (clean(p.SUBNAME)) property.subdivision = clean(p.SUBNAME);
-  if (a.AcctType === 'Residential') property.property_usage_type = 'Residential';
-  if (a.IMPCOUNT === 1 && a.BLTASYEARBUILT > 0) {
-    property.property_structure_built_year = a.BLTASYEARBUILT;
+  if (clean(p.SUBDIVISIONNAME)) property.subdivision = clean(p.SUBDIVISIONNAME);
+  if (p.PROPERTYTYPE === 'Residential') property.property_usage_type = 'Residential';
+  if (p.IMPCOUNT === 1 && p.BLTASYEARBUILT > 0) {
+    property.property_structure_built_year = p.BLTASYEARBUILT;
     property.build_status = 'Improved';
   }
-  await add('property', 'property', property, 'parcel', 'account');
+  await add('property', 'property', property, 'sales');
   const value = (v) => (clean(v) && clean(v) !== 'NONE' ? clean(v) : null);
   await add(
     'location',
@@ -125,14 +133,13 @@ export async function handler({
       township: value(p.TOWNSHIP),
       range: value(p.RANGE),
       section: value(p.SECTION),
-      latitude: p.latitude,
-      longitude: p.longitude,
+      latitude: p.geometry?.y,
+      longitude: p.geometry?.x,
     },
-    'parcel',
+    'sales',
   );
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
-  const points = await layer('sales', 'Sales_Point_open_data/FeatureServer/1', 'PARCELNO');
   const ledger = await layer('ledger', 'Sales2/FeatureServer/18', 'accountno');
   const transfers = new Map();
   const day = (ms) => new Date(ms).toISOString().slice(0, 10);
@@ -142,9 +149,11 @@ export async function handler({
       r.ACCOUNTNO !== p.ACCOUNTNO ||
       clean(r.PROPERTYADDRESS) !== street ||
       clean(r.PROPERTYCITY) !== address.city_name ||
-      !r.RECEPTIONNO ||
+      typeof r.RECEPTIONNO !== 'string' ||
+      !/^\d+$/.test(r.RECEPTIONNO) ||
       transfers.has(r.RECEPTIONNO) ||
-      !Number.isFinite(r.SALEDATE)
+      !Number.isFinite(r.SALEDATE) ||
+      r.SALEDATE <= Date.UTC(1900, 0, 1)
     )
       throw Error('Mismatched or duplicate sale');
     transfers.set(r.RECEPTIONNO, { ...r, origin: 'sales', sources: ['sales'] });
@@ -153,11 +162,24 @@ export async function handler({
   // reception, not date. Ignore subdivision plats and placeholder sale dates.
   const seen = new Set();
   for (const r of ledger) {
-    if (r.accountno !== p.ACCOUNTNO || !r.recptno || seen.has(r.recptno))
+    if (
+      r.accountno !== p.ACCOUNTNO ||
+      typeof r.recptno !== 'string' ||
+      !/^\d+$/.test(r.recptno) ||
+      seen.has(r.recptno)
+    )
       throw Error('Conflicting account ledger');
+    if (
+      transfers.has(r.recptno) &&
+      (r.deedtype === 'PLT' || !Number.isFinite(r.saledt) || day(r.saledt) === '1900-01-01')
+    )
+      throw Error('Conflicting sale date');
     seen.add(r.recptno);
-    if (r.deedtype === 'PLT' || !Number.isFinite(r.saledt) || day(r.saledt) === '1900-01-01')
+    if (r.deedtype === 'PLT') continue;
+    if (!Number.isFinite(r.saledt) || day(r.saledt) === '1900-01-01') {
+      if (r.salep || r.grantor || r.grantee) throw Error('Missing transfer date');
       continue;
+    }
     const point = transfers.get(r.recptno);
     if (point) {
       if (
@@ -167,20 +189,22 @@ export async function handler({
       )
         throw Error('Sales sources disagree');
       point.sources.push('ledger');
-    } else if (/^(?:SWD|WD|QC|QCD|BSD|PRD)[EN]?$/.test(r.deedtype)) {
+    } else {
+      if (!/^(?:SWD|WD|QC|QCD|BSD|PRD)[EN]?$/.test(r.deedtype))
+        throw Error('Unrecognized ledger instrument');
       transfers.set(r.recptno, {
         RECEPTIONNO: r.recptno,
         SALEDATE: r.saledt,
         SALEPRICE: r.salep,
         DEEDCODE: r.deedtype,
-        GRANTOR: r.grantor,
-        GRANTEE: r.grantee,
         origin: 'ledger',
         sources: ['ledger'],
         excluded: r.excludereason,
       });
     }
   }
+  if (points.some((r) => !seen.has(r.RECEPTIONNO)))
+    throw Error('Missing mapped reception in sales history');
   const ordered = [...transfers.values()].sort(
     (x, y) => y.SALEDATE - x.SALEDATE || Number(y.RECEPTIONNO) - Number(x.RECEPTIONNO),
   );
@@ -204,7 +228,9 @@ export async function handler({
       request.url +
       '?where=' +
       encodeURIComponent(request.multiValueQueryString.where[0]).replace(/'/g, '%27') +
-      '&outFields=%2A&returnGeometry=false&f=json';
+      '&outFields=%2A&returnGeometry=' +
+      (source === 'sales' ? 'true' : 'false') +
+      '&outSR=4326&f=json';
     const name = 'file_' + source;
     await add(
       'file',

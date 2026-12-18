@@ -1,79 +1,102 @@
-const base = 'https://services.arcgis.com/ewjSqmSyHJnkfBLL/ArcGIS/rest/services/';
+const clean = (s) =>
+  String(s ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase();
+function addressOf(situs) {
+  const suffixes =
+    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'.split(
+      ' ',
+    );
+
+  const placeholder =
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|PENDING|UNNAMED|VACANT|NO ADDRESS|NOT ASSIGNED|NO SITUS|NO LOCATION|UNINCORPORATED|N A|NA|UNIT|APT|SUITE|STE|LOT|SPACE|BOX)\b/;
+  const parts = clean(situs).split(' ');
+  const number = parts.shift();
+  const dir = /^(?:N|E|W|S|NE|NW|SE|SW)$/.test(parts[0]) ? parts.shift() : null;
+  const suffixFor = (code) => suffixes.find((s) => s.toUpperCase() === code);
+
+  // The treasurer prints street and city together. Require a unique boundary.
+  const boundaries = parts
+    .map((part, i) => (i > 0 && i < parts.length - 1 && suffixFor(part) ? i : -1))
+    .filter((i) => i > 0);
+  if (boundaries.length !== 1) throw Error('Ambiguous tax situs');
+  const town = parts.splice(boundaries[0] + 1).join(' ');
+
+  const suffix = suffixFor(parts.pop());
+  const name = parts.join(' ');
+  if (
+    !/^[1-9]\d*$/.test(number) ||
+    !suffix ||
+    !/^[A-Z0-9][A-Z0-9' -]*$/.test(name) ||
+    !/^[A-Z][A-Z' -]+$/.test(town) ||
+    placeholder.test(name) ||
+    placeholder.test(town) ||
+    /^(?:N|E|W|S|NE|NW|SE|SW)\b/.test(town)
+  )
+    throw Error('Missing or ambiguous property situs');
+  return {
+    country_code: 'US',
+    state_code: 'CO',
+    county_name: 'Weld',
+    city_name: town,
+    street_number: number,
+    street_pre_directional_text: dir || null,
+    street_name: name,
+    street_suffix_type: suffix,
+    street_post_directional_text: null,
+    unit_identifier: null,
+    route_number: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+  };
+}
+function result(doc, id) {
+  const hits = doc('a[href^="account.jsp?account="]');
+  const account = hits.attr('href')?.match(/^account\.jsp\?account=(R\d+)$/)?.[1];
+  const street = clean(hits.find('td').eq(1).text());
+  if (
+    hits.length !== 1 ||
+    !account ||
+    clean(hits.find('font').text()) !== id ||
+    clean(hits.closest('tr').children('td').first().text()).replace(/\s/g, '') !==
+      'ACCOUNT' + account ||
+    !clean(doc('body').text()).includes('ONE ITEM FOUND.')
+  )
+    throw Error('Expected a single matching tax parcel');
+  addressOf(street);
+  return { account, street };
+}
+function summaryOf(doc, id, account, street) {
+  const fields = {};
+  doc('#taxAccountSummary .hasLabel').each((_, el) => {
+    const name = clean(doc(el).children('div').first().text());
+    if (!name) return;
+    if (Object.hasOwn(fields, name)) throw Error('Ambiguous tax summary');
+    fields[name] = clean(doc(el).find('fieldset').text());
+  });
+  if (
+    fields['ACCOUNT ID'] !== account ||
+    fields['PARCEL NUMBER'] !== id ||
+    fields['SITUS ADDRESS'] !== street
+  )
+    throw Error('Tax summary parcel or situs mismatch');
+  return fields;
+}
 export async function fetch({ input, tools }) {
-  const ids = [
-    input.parcel_id,
-    input.parcel?.parcel_identifier,
-    input.source_identifier,
-    input.request_identifier,
-  ].filter((x) => x != null);
-  const id = ids[0];
   if (
-    typeof id !== 'string' ||
-    !/^\d{12}$/.test(id) ||
-    ids.some((x) => x !== id) ||
-    (input.county && input.county !== 'Weld')
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input) ||
+    Object.keys(input).length !== 1 ||
+    !Object.hasOwn(input, 'parcel_id') ||
+    typeof input.parcel_id !== 'string' ||
+    !/^(?!0{12})\d{12}$/.test(input.parcel_id)
   )
-    throw Error('Expected one Weld parcel number as twelve digits');
-  const query =
-    typeof input.multiValueQueryString === 'string'
-      ? JSON.parse(input.multiValueQueryString)
-      : input.multiValueQueryString;
-  if (query && (query.where?.length !== 1 || query.where[0] !== "PARCEL='" + id + "'"))
-    throw Error('Seed selection conflicts with parcel');
-  async function layer(name, path, key, value = id) {
-    const reply = await tools.http.request({
-      url: base + path + '/query',
-      method: 'GET',
-      multiValueQueryString: {
-        where: [key + "='" + value + "'"],
-        outFields: ['*'],
-        returnGeometry: ['false'],
-        f: ['json'],
-      },
-    });
-    if (reply.status !== 200) throw Error(name + ' HTTP ' + reply.status);
-    const data = reply.json();
-    if (
-      data.error ||
-      data.exceededTransferLimit ||
-      !data.features?.length ||
-      data.features.some((f) => f.attributes[key] !== value)
-    )
-      throw Error('Incomplete or mismatched ' + name);
-    await tools.capture.save(name, reply);
-    return data.features.map((f) => f.attributes);
-  }
-  const rows = await layer('parcel', 'Parcels_open_data/FeatureServer/0', 'PARCEL');
-  if (rows.length !== 1 || !/^R\d+$/.test(rows[0].ACCOUNTNO))
-    throw Error('Ambiguous parcel or missing real property account');
-  const p = rows[0];
-  const clean = (s) =>
-    String(s ?? '')
-      .trim()
-      .replace(/\s+/g, ' ')
-      .toUpperCase();
-  const street = clean([p.STREETNO, p.STREETDIR, p.STREETNAME, p.STREETSUF].join(' '));
-  if (
-    !clean(p.STREETNO) ||
-    !clean(p.STREETNAME) ||
-    !clean(p.LOCCITY) ||
-    clean(p.STREETALP) ||
-    clean(p.MHSPACE) ||
-    clean(p.AddressPre) ||
-    clean(p.SITUS) !== street + ' ' + clean(p.LOCCITY)
-  )
-    throw Error('Missing or ambiguous situs');
-  const accounts = await layer('account', 'Account_Point_open_data/FeatureServer/0', 'PARCELNO');
-  if (
-    accounts.length !== 1 ||
-    accounts[0].ACCOUNTNO !== p.ACCOUNTNO ||
-    clean(accounts[0].PROPERTYADDRESS) !== street ||
-    clean(accounts[0].PROPERTYCITY) !== clean(p.LOCCITY)
-  )
-    throw Error('Account situs mismatch');
-  // The public "Search Tax Accounts" button starts an anonymous guest session.
-  const site = 'https://www.weldtax.com/treasurer/';
-  const login = await tools.http.get(site + 'web/login.jsp');
+    throw Error('Expected only parcel_id as a twelve-digit Weld parcel string');
+  const id = input.parcel_id;
+  const base = 'https://www.weldtax.com/treasurer/';
+  const login = await tools.http.get(base + 'web/login.jsp');
   if (
     login.status !== 200 ||
     !tools.cheerio.load(login.text())(
@@ -81,59 +104,44 @@ export async function fetch({ input, tools }) {
     ).length
   )
     throw Error('Public tax search unavailable');
-  const start = await tools.http.request({
-    url: site + 'web/loginPOST.jsp',
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: 'guest=true&submit=',
-  });
-  if (![200, 302, 303].includes(start.status)) throw Error('Tax search HTTP ' + start.status);
-  for (const name of ['summary', 'transactions']) {
-    const response = await tools.http.get(
-      site +
-        'treasurerweb/account.jsp?account=' +
-        p.ACCOUNTNO +
-        (name === 'transactions' ? '&action=tx' : ''),
-    );
-    if (
-      response.status !== 200 ||
-      !response.text().includes('account.jsp?account=' + p.ACCOUNTNO + '&action=tx')
-    )
-      throw Error('Tax account unavailable');
-    const $ = tools.cheerio.load(response.text());
-    if (name === 'summary') {
-      const values = $('#taxAccountSummary fieldset')
-        .toArray()
-        .map((el) => clean($(el).text()));
-      if (!values.includes(id) || !values.includes(clean(p.SITUS)) || !values.includes(p.ACCOUNTNO))
-        throw Error('Treasurer parcel mismatch');
-    } else if (!$('table.account.stripe tbody tr').length) throw Error('No tax transactions');
-    await tools.capture.save(name, response);
-  }
-  if (!/^\d+$/.test(p.AREAID)) throw Error('Missing tax area');
-  const members = await layer(
-    'districts',
-    'Tax_Area_Auths_030624/FeatureServer/20',
-    'TAXDISTRICT',
-    p.AREAID,
-  );
-  const codes = [...new Set(members.map((m) => m.TAXINGAUTHORITY))].sort();
-  if (!codes.every((c) => /^\d+$/.test(c))) throw Error('Unexpected taxing authority');
-  const info = await tools.http.request({
-    url: base + 'Auth_Group/FeatureServer/13/query',
-    method: 'GET',
-    multiValueQueryString: {
-      where: ["TAXAUTHORITY IN ('" + codes.join("','") + "')"],
-      outFields: ['*'],
-      returnGeometry: ['false'],
-      f: ['json'],
-    },
-  });
+  const post = (path, body) =>
+    tools.http.request({
+      url: base + path,
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body,
+    });
+  const start = await post('web/loginPOST.jsp', 'guest=true&submit=');
+  if (![200, 302, 303].includes(start.status)) throw Error('Guest search unavailable');
+  const redirect = await post('treasurerweb/searchPOST.jsp', 'TaxAParcelID=' + id);
+  const next = new URL(redirect.headers.location || '', base + 'treasurerweb/searchPOST.jsp');
   if (
-    info.status !== 200 ||
-    info.json().features?.length !== codes.length ||
-    info.json().exceededTransferLimit
+    ![302, 303].includes(redirect.status) ||
+    next.origin + next.pathname !== base + 'treasurerweb/searchResults.jsp' ||
+    !/^\?searchId=\d+$/.test(next.search)
   )
-    throw Error('Missing tax authority names');
-  await tools.capture.save('authorities', info);
+    throw Error('No parcel results page');
+  const search = await tools.http.get(next.href);
+  if (search.status !== 200) throw Error('Parcel search HTTP ' + search.status);
+  const { account, street } = result(tools.cheerio.load(search.text()), id);
+  await tools.capture.save('search', search);
+  for (const [key, action] of [
+    ['summary', ''],
+    ['billing', '&action=billing'],
+    ['transactions', '&action=tx'],
+  ]) {
+    const reply = await tools.http.get(
+      base + 'treasurerweb/account.jsp?account=' + account + action,
+    );
+    if (reply.status !== 200) throw Error(key + ' HTTP ' + reply.status);
+    const doc = tools.cheerio.load(reply.text());
+    if (!doc('#accountLinks a[href="../treasurerweb/account.jsp?account=' + account + '"]').length)
+      throw Error('Incorrect tax account');
+    if (key === 'summary') summaryOf(doc, id, account, street);
+    if (key === 'billing' && clean(doc('#middle fieldset').first().text()) !== account)
+      throw Error('Billing account mismatch');
+    if (key === 'transactions' && !doc('table.account.stripe tbody tr').length)
+      throw Error('No tax transactions');
+    await tools.capture.save(key, reply);
+  }
 }

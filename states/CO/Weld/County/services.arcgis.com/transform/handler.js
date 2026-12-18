@@ -3,23 +3,56 @@ const clean = (s) =>
     .trim()
     .replace(/\s+/g, ' ')
     .toUpperCase();
-function suffix(text) {
-  const value = clean(text);
-  const result =
-    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'
-      .split(' ')
-      .find((s) => s.toUpperCase() === value);
-  if (value && !result) throw Error('Unrecognized street suffix');
-  return result ?? null;
+function addressOf(situs, city) {
+  const suffixes =
+    'Blvd Pike Vw Cv Hwy Est Ave Rdg Cir Trl Way Aly Pkwy Cmn Dr Pt Hts Rd Ter Bnd Cres St Ln Park Gdns Gln Pl Path Vis Run Xing Pass Mnr Sq Ct Loop Grv'.split(
+      ' ',
+    );
+
+  const placeholder =
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|PENDING|UNNAMED|VACANT|NO ADDRESS|NOT ASSIGNED|NO SITUS|NO LOCATION|UNINCORPORATED|N A|NA|UNIT|APT|SUITE|STE|LOT|SPACE|BOX)\b/;
+  const parts = clean(situs).split(' ');
+  const number = parts.shift();
+  const dir = /^(?:N|E|W|S|NE|NW|SE|SW)$/.test(parts[0]) ? parts.shift() : null;
+  const suffixFor = (code) => suffixes.find((s) => s.toUpperCase() === code);
+  const town = clean(city);
+
+  const suffix = suffixFor(parts.pop());
+  const name = parts.join(' ');
+  if (
+    !/^[1-9]\d*$/.test(number) ||
+    !suffix ||
+    !/^[A-Z0-9][A-Z0-9' -]*$/.test(name) ||
+    !/^[A-Z][A-Z' -]+$/.test(town) ||
+    placeholder.test(name) ||
+    placeholder.test(town) ||
+    /^(?:N|E|W|S|NE|NW|SE|SW)\b/.test(town)
+  )
+    throw Error('Missing or ambiguous property situs');
+  return {
+    country_code: 'US',
+    state_code: 'CO',
+    county_name: 'Weld',
+    city_name: town,
+    street_number: number,
+    street_pre_directional_text: dir || null,
+    street_name: name,
+    street_suffix_type: suffix,
+    street_post_directional_text: null,
+    unit_identifier: null,
+    route_number: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+  };
 }
-export async function handler({
-  input,
-  readCapture,
-  readCaptureBytes,
-  writeJson,
-  writeRelationship,
-}) {
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures;
+  const expected = ['parcel', 'account', 'owners', 'inventory'];
+  if (
+    captures.length !== expected.length ||
+    expected.some((name) => !captures.some((c) => c.name === name && c.request?.method === 'GET'))
+  )
+    throw Error('Unexpected or missing captures');
   const requests = {};
   let serial = 0;
   for (const capture of captures) {
@@ -40,6 +73,8 @@ export async function handler({
     const rows = data.features?.map((f) => f.attributes);
     if (
       !rows?.length ||
+      req?.method !== 'GET' ||
+      req.multiValueQueryString?.outFields?.join() !== '*' ||
       data.error ||
       data.exceededTransferLimit ||
       req?.url !==
@@ -48,6 +83,14 @@ export async function handler({
       rows.some((r) => req.multiValueQueryString.where[0] !== field + "='" + r[field] + "'")
     )
       throw Error('Invalid or incomplete ' + name + ' selection');
+    if (name === 'parcel') {
+      if (
+        data.spatialReference?.wkid !== 4326 ||
+        req.multiValueQueryString?.outSR?.join() !== '4326'
+      )
+        throw Error('Missing WGS84 coordinates');
+      return data.features.map((f) => ({ ...f.attributes, geometry: f.geometry }));
+    }
     return rows;
   }
   const parcels = await layer('parcel', 'Parcels_open_data/FeatureServer/0', 'PARCEL');
@@ -60,7 +103,7 @@ export async function handler({
     parcels.length !== 1 ||
     accounts.length !== 1 ||
     typeof id !== 'string' ||
-    !/^\d{12}$/.test(id) ||
+    !/^(?!0{12})\d{12}$/.test(id) ||
     [input.parcel?.parcel_identifier, input.captures.request_identifier, input.parcel_id].some(
       (x) => x != null && x !== id,
     ) ||
@@ -76,32 +119,16 @@ export async function handler({
     (clean(a.BLOCK) || 'NONE') !== (clean(p.BLOCK) || 'NONE')
   )
     throw Error('Parcel, account or situs mismatch');
-  const address = {
-    country_code: 'US',
-    state_code: 'CO',
-    county_name: 'Weld',
-    city_name: clean(p.LOCCITY),
-    street_number: clean(p.STREETNO),
-    street_pre_directional_text: clean(p.STREETDIR) || null,
-    street_name: clean(p.STREETNAME),
-    street_suffix_type: suffix(p.STREETSUF),
-    street_post_directional_text: null,
-    unit_identifier: null,
-    route_number: null,
-    postal_code: null,
-    plus_four_postal_code: null,
-  };
-  // A mailing ZIP applies only when the entire mailing street and city equal the situs.
+
+  const address = addressOf(street, clean(p.LOCCITY));
   if (
-    clean(p.ADDRESS1) === street &&
-    !clean(p.ADDRESS2) &&
-    clean(p.CITY) === address.city_name &&
-    p.STATE === 'CO' &&
-    /^\d{5}(\d{4})?$/.test(p.ZIPCODE)
-  ) {
-    address.postal_code = p.ZIPCODE.slice(0, 5);
-    address.plus_four_postal_code = p.ZIPCODE.slice(5) || null;
-  }
+    !/^R\d+$/.test(p.ACCOUNTNO) ||
+    address.street_name !== clean(p.STREETNAME) ||
+    address.street_number !== clean(p.STREETNO) ||
+    clean(a.SUBDIVISIONNAME) !== clean(p.SUBNAME) ||
+    ['TOWNSHIP', 'RANGE', 'SECTION'].some((k) => Number(a[k]) !== Number(p[k]))
+  )
+    throw Error('Conflicting parcel description');
   await add('normalized_address', 'normalized_address', address, 'parcel', 'account');
   const property = {
     parcel_identifier: id,
@@ -143,6 +170,8 @@ export async function handler({
     Number(b.YRBLT) !== a.BLTASYEARBUILT ||
     b.SF !== a.GLA ||
     b.BEDROOMS !== a.BEDROOMCOUNT ||
+    b.BATHS !== a.BATHCOUNT ||
+    b.EXTERIOR !== a.IMPEXTERIOR ||
     b.OCCUPANCY !== a.OCCCODEDESCRIPTION1 ||
     b.BLTASDESC !== a.BLTASDESCRIPTION ||
     b.MULTIBLTASFLAG !== 'NO'
@@ -150,6 +179,8 @@ export async function handler({
     throw Error('Building inventory mismatch');
   if (
     !single ||
+    !Number.isInteger(a.BEDROOMCOUNT) ||
+    a.BEDROOMCOUNT < 0 ||
     a.PROPERTYTYPE !== 'Residential' ||
     !Number.isInteger(a.BLTASYEARBUILT) ||
     a.BLTASYEARBUILT < 1000 ||
@@ -265,15 +296,6 @@ export async function handler({
   building.built_year = a.BLTASYEARBUILT;
   building.livable_area_sq_ft = a.GLA;
   await add('layout', 'layout', building, 'account', 'inventory');
-  const improvement = {
-    improvement_type: 'ResidentialConstruction',
-    improvement_action: 'New',
-    improvement_status: 'Completed',
-    completion_date: null,
-    contractor_type: null,
-  };
-  await add('property_improvement', 'property_improvement', improvement, 'account', 'inventory');
-  await link('property_has_property_improvement', 'property', 'property_improvement');
   if (['Forced Air', 'Central Air to Air'].includes(b.HEATTYPE)) {
     const utility = {
       cooling_system_type: null,
@@ -297,95 +319,38 @@ export async function handler({
     // HEATTYPE does not specify the fuel or a separate cooling system.
     utility.heating_system_type = 'Central';
     await add('utility', 'utility', utility, 'inventory');
+    await link('layout_has_utility', 'layout', 'utility');
     await link('property_has_utility', 'property', 'utility');
   }
   await add('parcel', 'parcel', { parcel_identifier: id }, 'parcel');
-  const points = await layer('sales', 'Sales_Point_open_data/FeatureServer/1', 'PARCELNO');
-  const ledger = await layer('ledger', 'Sales2/FeatureServer/18', 'accountno');
-  const transfers = new Map();
-  const day = (ms) => new Date(ms).toISOString().slice(0, 10);
-  for (const r of points) {
-    if (
-      r.PARCELNO !== id ||
-      r.ACCOUNTNO !== p.ACCOUNTNO ||
-      clean(r.PROPERTYADDRESS) !== street ||
-      clean(r.PROPERTYCITY) !== address.city_name ||
-      !r.RECEPTIONNO ||
-      transfers.has(r.RECEPTIONNO) ||
-      !Number.isFinite(r.SALEDATE)
-    )
-      throw Error('Mismatched or duplicate sale');
-    transfers.set(r.RECEPTIONNO, { ...r, origin: 'sales', sources: ['sales'] });
+
+  const rings = p.geometry?.rings;
+  if (rings?.length === 1) {
+    const polygon = rings[0].map(([longitude, latitude]) => ({ latitude, longitude }));
+    if (polygon.length < 4 || JSON.stringify(polygon[0]) !== JSON.stringify(polygon.at(-1)))
+      throw Error('Open parcel boundary');
+    await add(
+      'geometry',
+      'geometry',
+      { polygon, latitude: p.latitude, longitude: p.longitude },
+      'parcel',
+    );
+    await link('parcel_has_geometry', 'parcel', 'geometry');
   }
-  // Sales2 includes pre-map history and no-consideration deeds. Join by
-  // reception, not date. Ignore subdivision plats and placeholder sale dates.
-  const seen = new Set();
-  for (const r of ledger) {
-    if (r.accountno !== p.ACCOUNTNO || !r.recptno || seen.has(r.recptno))
-      throw Error('Conflicting account ledger');
-    seen.add(r.recptno);
-    if (r.deedtype === 'PLT' || !Number.isFinite(r.saledt) || day(r.saledt) === '1900-01-01')
-      continue;
-    const point = transfers.get(r.recptno);
-    if (point) {
-      if (
-        day(point.SALEDATE) !== day(r.saledt) ||
-        point.SALEPRICE !== r.salep ||
-        clean(point.DEEDCODE) !== clean(r.deedtype)
-      )
-        throw Error('Sales sources disagree');
-      point.sources.push('ledger');
-    } else if (/^(?:SWD|WD|QC|QCD|BSD|PRD)[EN]?$/.test(r.deedtype)) {
-      transfers.set(r.recptno, {
-        RECEPTIONNO: r.recptno,
-        SALEDATE: r.saledt,
-        SALEPRICE: r.salep,
-        DEEDCODE: r.deedtype,
-        GRANTOR: r.grantor,
-        GRANTEE: r.grantee,
-        origin: 'ledger',
-        sources: ['ledger'],
-        excluded: r.excludereason,
-      });
-    }
-  }
-  const ordered = [...transfers.values()].sort(
-    (x, y) => y.SALEDATE - x.SALEDATE || Number(y.RECEPTIONNO) - Number(x.RECEPTIONNO),
-  );
-  for (const [i, row] of ordered.entries()) {
-    const sale = { ownership_transfer_date: day(row.SALEDATE) };
-    // Multi-account consideration belongs to the transaction as a whole.
-    if (
-      (row.AccountsInSale === 1 || (row.origin === 'ledger' && !row.excluded)) &&
-      Number.isFinite(row.SALEPRICE) &&
-      row.SALEPRICE > 0
-    )
-      sale.purchase_price_amount = row.SALEPRICE;
-    const key = i === 0 ? 'sales_history' : 'sales_history_' + i;
-    await add('sales_history', key, sale, ...row.sources);
-    await link('property_has_sales_history', 'property', key);
-    const deed = { instrument_number: row.RECEPTIONNO };
-    const kind = {
-      WD: 'Warranty Deed',
-      SWD: 'Special Warranty Deed',
-      QCD: 'Quitclaim Deed',
-      QCN: 'Quitclaim Deed',
-      WDN: 'Warranty Deed',
-      SWDN: 'Special Warranty Deed',
-    }[clean(row.DEEDCODE)];
-    if (kind) deed.deed_type = kind;
-    await add('deed', 'deed_' + i, deed, row.origin);
-    await link('sales_history_has_deed', key, 'deed_' + i);
-    // These are parties to a sale. Only the separate owner roll establishes ownership.
-    for (const raw of new Set(
-      [row.GRANTOR, row.GRANTEE].flatMap((v) => clean(v).split(/\s*;\s*/)),
-    )) {
-      // Do not infer a missing surname in a shared-name entry.
-      const party = await identify(
-        / &($| )/.test(raw) && !/\b(?:LLC|INC|CORP)\b/.test(raw) ? raw.split(/ &(?:$| )/)[0] : raw,
-        row.origin,
-      );
-      if (party) await link('sales_history_has_' + party.type, key, party.name);
+  // The parcel publishes a single latest sale. No sales-history lookup.
+  if (Number.isFinite(p.SALEDT) && p.SALEDT > Date.UTC(1900, 0, 1)) {
+    const sale = { ownership_transfer_date: new Date(p.SALEDT).toISOString().slice(0, 10) };
+    if (Number.isFinite(p.SALEP) && p.SALEP > 0) sale.purchase_price_amount = p.SALEP;
+    await add('sales_history', 'sales_history', sale, 'parcel');
+    await link('property_has_sales_history', 'property', 'sales_history');
+    if (/^\d+$/.test(clean(p.RECEPTION_))) {
+      const deed = { instrument_number: clean(p.RECEPTION_) };
+      const kind = { WD: 'Warranty Deed', SWD: 'Special Warranty Deed', QCD: 'Quitclaim Deed' }[
+        clean(p.DEEDTYPE)
+      ];
+      if (kind) deed.deed_type = kind;
+      await add('deed', 'deed', deed, 'parcel');
+      await link('sales_history_has_deed', 'sales_history', 'deed');
     }
   }
   async function identify(raw, source) {
@@ -424,13 +389,20 @@ export async function handler({
   const primary = owners.filter((o) => o.primaryowner === 1);
   if (
     primary.length !== 1 ||
+    !/^(19|20)\d{2}$/.test(primary[0].Taxyear) ||
+    new Set(owners.map((o) => clean(o.ownername1))).size !== owners.length ||
     clean(primary[0].ownername1) !== clean(p.NAME) ||
     owners.some(
       (o) =>
         o.PARCEL !== id ||
         o.accountno !== p.ACCOUNTNO ||
         clean(o.SITUS) !== clean(p.SITUS) ||
-        o.Taxyear !== primary[0].Taxyear,
+        o.Taxyear !== primary[0].Taxyear ||
+        o.Assessedval !== primary[0].Assessedval ||
+        o.Actualval !== primary[0].Actualval ||
+        o.Totalmilllevy !== primary[0].Totalmilllevy ||
+        clean(o.Legal) !== clean(p.LEGAL) ||
+        o.Taxarea !== p.AREAID,
     )
   )
     throw Error('Conflicting ownership snapshot');
@@ -438,21 +410,28 @@ export async function handler({
     const party = await identify(clean(owner.ownername1), 'owners');
     if (!party) continue;
     await link(party.type + '_has_property', party.name, 'property');
-    // No address is assigned to a secondary owner with blank mailing fields.
+
+    // Owner mailing and property situs are separate records even if the street matches.
     if (
-      clean(owner.mailaddress1) === street &&
-      !clean(owner.mailaddress2) &&
-      clean(owner.mailcity) === address.city_name &&
-      owner.mailstate === 'CO' &&
-      owner.mailzipcode === p.ZIPCODE
-    ) {
-      await link(party.type + '_has_mailing_address', party.name, 'normalized_address');
-      await link(
-        'normalized_address_has_source_http_request',
-        'normalized_address',
-        requests.owners,
-      );
+      !clean(owner.mailaddress1) ||
+      clean(owner.mailaddress2) ||
+      clean(owner.mailstate) !== 'CO' ||
+      !/^\d{5}(?:\d{4})?$/.test(owner.mailzipcode)
+    )
+      continue;
+    let mail;
+    try {
+      mail = addressOf(owner.mailaddress1, clean(owner.mailcity));
+    } catch {
+      continue;
     }
+    // A Colorado mailing address may be in another county.
+    delete mail.county_name;
+    mail.postal_code = owner.mailzipcode.slice(0, 5);
+    mail.plus_four_postal_code = owner.mailzipcode.slice(5) || null;
+    const key = 'normalized_address_' + ++serial;
+    await add('normalized_address', key, mail, 'owners');
+    await link(party.type + '_has_mailing_address', party.name, key);
   }
   const o = primary[0];
   // Use the explicitly dated roll. The live parcel feed may already show
