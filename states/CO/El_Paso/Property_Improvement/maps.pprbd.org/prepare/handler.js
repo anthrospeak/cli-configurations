@@ -1,31 +1,9 @@
-function parcelId(input) {
-  const id = input.parcel_id ?? input.request_identifier ?? input.parcel?.parcel_identifier;
-  if (typeof id !== 'string' || !/^\d{10}$/.test(id))
-    throw Error('Expected a ten-digit El Paso schedule number');
-  if (
-    [input.request_identifier, input.parcel?.parcel_identifier].some(
-      (value) => value != null && value !== id,
-    )
-  ) {
-    throw Error('Conflicting parcel identifiers');
-  }
-  if (input.county && input.county !== 'El Paso') throw Error('Unexpected county');
-  return id;
-}
-
-function seeds({ params }) {
-  const rows = params.rows ?? params.parcel_ids?.map((parcel_id) => ({ parcel_id }));
-  if (!Array.isArray(rows) || !rows.length) throw Error('Supply params.rows or params.parcel_ids');
-  return rows.map((row) => ({ ...row, request_identifier: parcelId(row) }));
-}
-
-async function permits(input, tools) {
-  const id = parcelId(input);
+async function permits(where, tools) {
   const query = {
     method: 'GET',
     url: 'https://maps.pprbd.org/server/rest/services/Permits_Full_B_WM/MapServer/0/query',
     multiValueQueryString: {
-      where: ["parcel='" + id + "'"],
+      where: [where],
       returnGeometry: ['false'],
       f: ['json'],
       outFields: [
@@ -42,20 +20,7 @@ async function permits(input, tools) {
   const data = response.json();
   if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
     throw Error('Incomplete permits response ' + (data.error?.message ?? 'or transfer limit'));
-  if (
-    !data.features.every(
-      (f) =>
-        f.attributes.parcel === id &&
-        f.attributes.PermitDept === 'B' &&
-        f.attributes.EPC_BOCC_DistrictNum > 0,
-    )
-  ) {
-    throw Error('Unexpected permit or parcel');
-  }
-  const rows = data.features
-    .map((f) => f.attributes)
-    .sort((a, b) => b.PermitDate - a.PermitDate || b.OBJECTID - a.OBJECTID);
-  return { rows, response };
+  return { rows: data.features.map(f => f.attributes), response };
 }
 
 // ArcGIS returns epoch milliseconds. Use Denver's local calendar date at issuance.
@@ -72,48 +37,39 @@ function issueDate(ms) {
   return new Date(ms - offset * 3600000).toISOString().slice(0, 10);
 }
 
-// Each Property Improvement group has one permit-to-address link.
-export async function list({ params, tools, from, to }) {
+function eligible(p) {
+  return p.PermitDept === 'B' && p.EPC_BOCC_DistrictNum > 0 && p.StreetState === 'CO' &&
+    typeof p.PermitNum === 'string' && /^[A-Z0-9]+$/.test(p.PermitNum);
+}
+
+export async function list({ tools, from, to, params = {} }) {
+  if (Object.keys(params).length || from > to ||
+      ![from, to].every(s => /^\d{4}-\d\d-\d\d$/.test(s) && new Date(s).toISOString().startsWith(s)))
+    throw Error('Expected only valid permit dates');
+  const next = new Date(Date.parse(to + 'T00:00:00Z') + 86400000).toISOString().slice(0, 10);
+  // The ArcGIS layer uses Mountain time for date literals.
+  const { rows } = await permits("PermitDate >= DATE '" + from + "' AND PermitDate < DATE '" + next + "'", tools);
+  const seen = new Set();
   const out = [];
-  for (const seed of seeds({ params })) {
-    const { rows } = await permits(seed, tools);
-    for (const row of rows) {
-      const day = issueDate(row.PermitDate);
-      if (day >= from && day <= to) out.push({ ...seed, permit_number: row.PermitNum });
-    }
+  for (const row of rows) {
+    if (!eligible(row)) continue;
+    const day = issueDate(row.PermitDate);
+    if (day < from || day > to) throw Error('Permit outside requested range');
+    if (seen.has(row.PermitNum)) throw Error('Ambiguous permit number');
+    seen.add(row.PermitNum);
+    out.push({ request_identifier: row.PermitNum, issue_date: day });
   }
   return out;
 }
 
-export async function fetch({ input, tools }) {
-  const { rows, response } = await permits(input, tools);
-  const number = input.permit_number ?? rows[0]?.PermitNum;
-  if (!/^[A-Z0-9]+$/.test(number) || rows.filter((r) => r.PermitNum === number).length !== 1) {
+export async function fetch({ input, tools, params = {} }) {
+  const number = input.request_identifier;
+  if (Object.keys(params).length || Object.keys(input).sort().join() !== 'issue_date,request_identifier' || typeof number !== 'string' || !/^[A-Z0-9]+$/.test(number))
+    throw Error('Expected an unchanged PPRBD list row');
+  const selected = await permits("PermitNum='" + number + "'", tools);
+  const [permit] = selected.rows;
+  if (selected.rows.length !== 1 || !eligible(permit) || permit.PermitNum !== number)
     throw Error('Missing or ambiguous building permit');
-  }
-  await tools.capture.save('permit-' + number.toLowerCase(), response);
-  await captureSitus(parcelId(input), tools);
-}
-
-async function captureSitus(id, tools) {
-  const base = 'https://property.spatialest.com/co/elpaso/';
-  const home = await tools.http.get(base);
-  if (home.status !== 200) throw Error('Assessor homepage HTTP ' + home.status);
-  const token = tools.cheerio.load(home.text())('meta[name="csrf-token"]').attr('content');
-  if (!token) throw Error('Assessor session unavailable');
-  const response = await tools.http.request({
-    url: base + 'api/v1/recordcard/' + id,
-    method: 'GET',
-    headers: {
-      Referer: base,
-      Accept: 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-      'X-CSRF-TOKEN': token,
-    },
-  });
-  if (response.status !== 200) throw Error('Assessor record HTTP ' + response.status);
-  const card = response.json();
-  if (card.id !== id || card.parcel?.header?.par !== id || !card.active)
-    throw Error('Inactive or mismatched parcel');
-  await tools.capture.save('card', response);
+  if (issueDate(permit.PermitDate) !== input.issue_date) throw Error('Permit issue date mismatch');
+  await tools.capture.save('permit', selected.response);
 }

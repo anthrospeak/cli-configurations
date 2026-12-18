@@ -37,6 +37,11 @@ function street(value) {
   if (
     !/^[1-9]\d*[A-Z]?$/.test(street_number) ||
     !tokens.length ||
+    /[;,&/]|\bP\.?O\.? BOX\b/i.test(value) ||
+    !/[A-Z]/.test(tokens.join(' ')) ||
+    /\b(UNKNOWN|UNASSIGNED|VACANT|TBD|NONE|NULL|NA|N\/A|NO ADDRESS|NO SITUS|NOT AVAILABLE|UNDETERMINED|UNNAMED|UNADDRESSED|NO NAME|NOT ASSIGNED|NO STREET|ADDRESS PENDING|UNAVAILABLE)\b/.test(
+      upper(value),
+    ) ||
     /#|\b(APT|STE|SUITE|UNIT|BLDG)\b/i.test(value)
   )
     throw Error('Missing street or ambiguous unit')
@@ -48,47 +53,96 @@ function street(value) {
     street_post_directional_text: post,
   }
 }
-function sameStreet(value, address) {
-  return Object.entries(street(value)).every(([k, v]) => address[k] === v)
-}
-async function context({ input, readCapture, writeJson, writeRelationship }) {
-  const captures = input.captures.captures
-  const req = (name) => captures.find((c) => c.name === name)?.request
-  const read = async (name) => JSON.parse(await readCapture(name))
-  const gis = await read('gis')
-  const row = gis.features?.[0]?.attributes
-  const id = row?.PARCELID
+function situs(card) {
+  const city = upper(card.PropCity)
+  const zip = /^(\d{5})(?:-?(\d{4}))?$/.exec(tidy(card.PropZip))
   if (
-    typeof id !== 'string' ||
-    !/^\d{16}$/.test(id) ||
-    gis.features.length !== 1 ||
-    gis.exceededTransferLimit ||
-    parcelKey(row.ParcelNo) !== id ||
-    req('gis')?.url !==
-      'https://jccgis.jccal.org/server/rest/services/BOE/JCParcelsWMS/MapServer/0/query' ||
-    req('gis').multiValueQueryString.where.join() !== "PARCELID='" + id + "'" ||
-    (input.parcel && input.parcel.parcel_identifier !== id)
+    upper(card.PropState) !== 'AL' ||
+    !zip ||
+    /^(00000|99999)$/.test(zip[1]) ||
+    (city &&
+      (!/^[A-Z][A-Z '-]+$/.test(city) ||
+        /^(UNKNOWN|NONE|NULL|NA|N A|UNASSIGNED|NOT AVAILABLE|TBD)$/.test(city)))
   )
-    throw Error('BOE parcel mismatch')
-  const address = {
-    ...street(row.ADDRAPT_PS),
-    unit_identifier: null,
-    city_name: upper(row.Property_City),
-    state_code: 'AL',
-    postal_code: tidy(row.ZIP),
-    plus_four_postal_code: null,
+    throw Error('Invalid property locality')
+  let line = upper(card.PropAddr1)
+  const unit = /(?:^|\s)(?:APT\.?|UNIT|STE\.?|SUITE|#)\s*#?([A-Z0-9-]+)$/
+  const inline = unit.exec(line)
+  const second = upper(card.PropAddr2)
+  const other = unit.exec(second)
+  if ((second && (!other || other.index !== 0)) || (inline && other && inline[1] !== other[1]))
+    throw Error('Ambiguous property unit')
+  if (inline) line = line.slice(0, inline.index)
+  const unit_identifier = inline?.[1] || other?.[1] || null
+  if (unit_identifier && /^(0+|NONE|NA|TBD|UNKNOWN|NULL)$/.test(unit_identifier))
+    throw Error('Invalid property unit')
+  return {
+    ...street(line),
+    unit_identifier,
+    city_name: city || null,
+    state_code: upper(card.PropState),
+    postal_code: zip[1],
+    plus_four_postal_code: zip[2] && zip[2] !== '0000' ? zip[2] : null,
     county_name: 'Jefferson',
     country_code: 'US',
     route_number: null,
   }
+}
+async function assessment({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  if (new Set(captures.map((c) => c.name)).size !== captures.length)
+    throw Error('Duplicate captures')
+  const req = (name) => captures.find((c) => c.name === name)?.request
+  const parcelno = req('years')?.json?.parcelno
   if (
-    tidy(row.APARTMENT) ||
-    upper(row.Property_State) !== 'AL' ||
-    !address.city_name ||
-    !/^\d{5}$/.test(address.postal_code) ||
-    (tidy(row.ADDR_APR) && !sameStreet(row.ADDR_APR, address))
+    typeof parcelno !== 'string' ||
+    !/^\d{2} \d{2} \d{2} \d \d{3} \d{3}\.\d{3}$/.test(parcelno) ||
+    req('years').json.proptype !== 'RP'
   )
-    throw Error('Conflicting Jefferson situs')
+    throw Error('Invalid parcel request')
+  const id = parcelKey(parcelno)
+  const host = 'https://jeffersonexpress.capturecama.com'
+  async function rows(name, method, year, building) {
+    const request = req(name),
+      body = request?.json
+    const records = JSON.parse(await readCapture(name))
+    if (
+      request?.url !== host + '/Get' + method ||
+      request.method !== 'POST' ||
+      body?.parcelno !== parcelno ||
+      body.tenantUrl !== 'https://eringcapture.jccal.org' ||
+      body.expressUrl !== host ||
+      (year != null && body.recordyear !== year) ||
+      (building && body.bldgid !== building.Id) ||
+      !Array.isArray(records) ||
+      records.some(
+        (r) =>
+          (name !== 'years' && !r.ParcelNo && !r.ParcelNum) ||
+          [r.ParcelNo, r.ParcelNum].some(
+            (v) => v != null && (typeof v !== 'string' || v.trim() !== parcelno),
+          ) ||
+          (year != null && r.RecordYear !== year) ||
+          (building &&
+            (r.BldgNo !== building.BldgNo ||
+              [r.BuildingId, r.BldgId].some((v) => v != null && v !== building.Id))),
+      )
+    )
+      throw Error('Conflicting ' + name + ' evidence')
+    return records
+  }
+  const years = await rows('years', 'ParcelSpecificSearchYears')
+  const values = years.map((r) => r.RecordYear)
+  if (
+    !values.length ||
+    values.some((y) => !Number.isInteger(y) || y < 1900) ||
+    new Set(values).size !== values.length
+  )
+    throw Error('Missing or ambiguous assessment years')
+  const year = Math.max(...values)
+  const cards = await rows('current', 'ParcelDetail', year)
+  if (cards.length !== 1) throw Error('Missing or duplicate current parcel')
+  const current = cards[0],
+    address = situs(current)
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
   const source = (name) => 'source_http_request_' + name.replace(/-/g, '_')
@@ -105,86 +159,47 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     await writeJson(name, fields)
     for (const n of sources) await link(type + '_has_source_http_request', name, source(n))
   }
-  await emit('normalized_address', 'normalized_address', address, 'gis')
-  return { read, req, emit, link, row, id, address, captures }
-}
-
-async function assessment(ctx) {
-  const base = await context(ctx)
-  const { emit, link, row, req, read, id, address } = base
-  async function rows(name, method, year, building) {
-    const request = req(name),
-      body = request?.json
-    const records = await read(name)
-    if (
-      request?.url !== 'https://jeffersonexpress.capturecama.com/Get' + method ||
-      parcelKey(body?.parcelno) !== id ||
-      (year != null && body.recordyear !== year) ||
-      (building && body.bldgid !== building.Id) ||
-      !Array.isArray(records) ||
-      records.some(
-        (r) =>
-          (name !== 'years' && parcelKey(r.ParcelNo ?? r.ParcelNum) !== id) ||
-          (year != null && r.RecordYear !== year) ||
-          (building &&
-            (r.BldgNo !== building.BldgNo ||
-              (r.BuildingId ?? r.BldgId ?? building.Id) !== building.Id)),
-      )
-    )
-      throw Error('Conflicting ' + name + ' evidence')
-    return records
-  }
-  const years = await rows('years', 'ParcelSpecificSearchYears')
-  const year = Math.max(...years.map((r) => r.RecordYear))
-  const cards = await rows('current', 'ParcelDetail', year),
-    current = cards[0]
-  const city = upper(current?.PropCity).replace(/^BHAM$/, 'BIRMINGHAM')
-  if (
-    cards.length !== 1 ||
-    !sameStreet(current.PropAddr1, address) ||
-    tidy(current.PropAddr2) ||
-    (city && city !== address.city_name) ||
-    (tidy(current.PropZip) && tidy(current.PropZip).slice(0, 5) !== address.postal_code) ||
-    (tidy(current.PropState) && upper(current.PropState) !== 'AL')
-  )
-    throw Error('CAPture situs mismatch')
+  await emit('normalized_address', 'normalized_address', address, 'current')
   async function property(extra = {}, ...sources) {
+    const legal = tidy(current.MetesBounds)
     await emit(
       'property',
       'property',
       {
         parcel_identifier: id,
         property_type: 'LandParcel',
-        property_legal_description_text: tidy(row.Legal_Desc) || tidy(current.MetesBounds) || null,
-        subdivision: tidy(row.SUBDIV_NAME) || undefined,
+        property_legal_description_text: legal || null,
+        subdivision: tidy(current.SubDiv1) || undefined,
         ...extra,
       },
-      'gis',
       'current',
       ...sources,
     )
     await link('property_has_address', 'property', 'normalized_address')
-    const field = (value) => (tidy(value) && tidy(value) !== '0' ? tidy(value) : null)
+    const field = (v) => (tidy(v) && !/^0+(\.0+)?$/.test(tidy(v)) ? tidy(v) : null)
+    const printedLot = /\bLOTS?\s+([0-9]+[A-Z]?)(?=\s|$)/i.exec(legal)?.[1]
+    if (printedLot && field(current.Lot1) && printedLot !== field(current.Lot1))
+      throw Error('Conflicting lot')
     const lot =
-      /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(row.Legal_Desc)?.[1] || field(current.Lot1)
+      /\bLOTS\s+([\dA-Z]+\s*&\s*[\dA-Z]+)/i.exec(legal)?.[1] ||
+      [field(current.Lot1), field(current.Lot2)].filter(Boolean).join(' & ') ||
+      null
     await emit(
       'location',
       'location',
       {
         lot,
-        block: field(current.Block1) || /\bBLK (\w+)/.exec(row.Legal_Desc)?.[1] || null,
+        block: field(current.Block1) || /\bBLK (\w+)/.exec(legal)?.[1] || null,
         section: field(current.Sec1),
         township: field(current.Township1),
         range: field(current.Range1),
       },
       'current',
-      'gis',
     )
     await link('property_has_location', 'property', 'location')
   }
-  return { ...base, rows, year, years, current, property }
+  return { id, req, emit, link, rows, year, years, current, address, property }
 }
-
 function assessmentValues(r) {
   return {
     property_building_amount: r.TotalBldgValue ?? null,
@@ -202,12 +217,31 @@ async function charges(c, card, tax, edges) {
   const source = 'charges-' + card.RecordYear
   if (c.req(source)?.json?.receiptnum !== card.ReceiptNo) throw Error('Receipt mismatch')
   const items = await c.rows(source, 'TaxDetail', card.RecordYear)
-  if (!items.length) return []
+  if (
+    !items.length ||
+    items.some(
+      (r) =>
+        ![r.ItemTotalTax, r.ItemValue, r.ItemExmtValue].every(Number.isFinite) ||
+        !tidy(r.MillageRate) ||
+        !Number.isFinite(Number(r.MillageRate)) ||
+        Number(r.MillageRate) < 0,
+    )
+  )
+    throw Error('Missing tax distribution')
   if (cents(items.reduce((sum, r) => sum + r.ItemTotalTax, 0)) !== cents(card.TotalTax))
     throw Error('Tax distribution mismatch')
   const active = items.filter((r) => Number(r.MillageRate) > 0)
   const taxable = (r) => r.ItemValue - r.ItemExmtValue
-  if (active.length && active.every((r) => r.ItemValue === card.AssessedValue)) {
+  if (
+    active.some(
+      (r) =>
+        r.ItemValue !== card.AssessedValue || r.ItemExmtValue < 0 || r.ItemExmtValue > r.ItemValue,
+    )
+  )
+    throw Error('Inconsistent tax basis')
+  if (active.length) {
+    if (active.every((r) => r.ItemExmtValue === active[0].ItemExmtValue))
+      tax.property_exemption_amount = active[0].ItemExmtValue
     tax.millage_rate = Number(active.reduce((sum, r) => sum + Number(r.MillageRate), 0).toFixed(6))
     for (const [pattern, field] of [
       [/^CITY$/, 'city_taxable_value_amount'],
@@ -288,13 +322,22 @@ export async function handler(ctx) {
     return r.fields
   }
   // The ownership roll includes preliminary valuations beyond the collection year.
+  const rolls = new Set()
+  const receipts = new Map()
+  if (c.req('payments')?.json?.recordyear !== c.year) throw Error('Payment query year mismatch')
   for (const r of await c.rows('rolls', 'OwnershipHistory')) {
-    if (r.RecordYear <= c.year) Object.assign(entry(r.RecordYear, 'rolls'), assessmentValues(r))
+    if (rolls.has(r.RecordYear)) throw Error('Duplicate assessment year')
+    rolls.add(r.RecordYear)
+    Object.assign(entry(r.RecordYear, 'rolls'), assessmentValues(r))
   }
-  for (const r of await c.rows('payments', 'TaxPmts')) {
-    if (!Number.isFinite(r.TotalTax)) throw Error('Missing annual tax')
+  const payments = await c.rows('payments', 'TaxPmts')
+  if (!payments.length) throw Error('Missing payment history')
+  for (const r of payments) {
+    if (!Number.isFinite(r.TotalTax) || r.TotalTax < 0) throw Error('Missing annual tax')
+    if (receipts.has(r.RecordYear)) throw Error('Ambiguous annual receipts')
+    receipts.set(r.RecordYear, r.ReceiptNo)
     const tax = entry(r.RecordYear, 'payments')
-    tax.yearly_tax_amount = cents((tax.yearly_tax_amount || 0) + r.TotalTax)
+    tax.yearly_tax_amount = cents(r.TotalTax)
   }
   for (const { RecordYear: y } of c.years) {
     const name = y === c.year ? 'current' : 'year-' + y
@@ -302,7 +345,24 @@ export async function handler(ctx) {
     if (cards.length !== 1) throw Error('Missing annual card')
     const r = cards[0],
       tax = entry(y, name)
-    Object.assign(tax, assessmentValues(r))
+    const address = situs(r)
+    if (
+      Object.entries(address).some(
+        ([k, v]) =>
+          (v != null && c.address[k] != null && v !== c.address[k]) ||
+          (k === 'unit_identifier' && v !== c.address[k]),
+      )
+    )
+      throw Error('Conflicting historical situs')
+    if (
+      receipts.has(y) &&
+      (receipts.get(y) !== r.ReceiptNo || tax.yearly_tax_amount !== cents(r.TotalTax))
+    )
+      throw Error('Conflicting receipt')
+    const fields = assessmentValues(r)
+    if (Object.entries(fields).some(([k, v]) => tax[k] != null && v !== tax[k]))
+      throw Error('Conflicting assessment')
+    Object.assign(tax, fields)
     for (const source of await charges(c, r, tax, records.get(y).edges)) entry(y, source)
     if (tax.yearly_tax_amount == null && Number.isFinite(r.TotalTax))
       tax.yearly_tax_amount = cents(r.TotalTax)
@@ -310,7 +370,7 @@ export async function handler(ctx) {
   for (const [year, { fields, sources, edges }] of records) {
     await c.emit('tax', 'tax_' + year, fields, ...sources)
     for (const [type, to] of edges) await c.link(type, 'tax_' + year, to)
-    await c.link('tax_has_file', 'tax_' + year, 'file')
+    if (sources.has('payments')) await c.link('tax_has_file', 'tax_' + year, 'file')
     await c.link('property_has_tax', 'property', 'tax_' + year)
   }
 }

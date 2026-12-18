@@ -1,15 +1,11 @@
 function parcelId(input) {
+  const keys = Object.keys(input);
+  if (keys.length !== 1 || !['parcel_id', 'request_identifier', 'parcel'].includes(keys[0]) ||
+      (keys[0] === 'parcel' && Object.keys(input.parcel ?? {}).join() !== 'parcel_identifier'))
+    throw Error('Expected only one direct parcel selector');
   const id = input.parcel_id ?? input.request_identifier ?? input.parcel?.parcel_identifier;
   if (typeof id !== 'string' || !/^\d{10}$/.test(id))
     throw Error('Expected a ten-digit El Paso schedule number');
-  if (
-    [input.request_identifier, input.parcel?.parcel_identifier].some(
-      (value) => value != null && value !== id,
-    )
-  ) {
-    throw Error('Conflicting parcel identifiers');
-  }
-  if (input.county && input.county !== 'El Paso') throw Error('Unexpected county');
   return id;
 }
 
@@ -32,7 +28,8 @@ export async function fetch({ input, tools }) {
   });
   if (response.status !== 200) throw Error('Assessor record HTTP ' + response.status);
   const card = response.json();
-  if (card.id !== id || card.parcel?.header?.par !== id || !card.active)
+  if (card.id !== id || card.parcel?.header?.par !== id || card.active !== true ||
+      card.parcel?.sections?.[0]?.[0]?.[0]?.id !== id)
     throw Error('Inactive or mismatched parcel');
   await tools.capture.save('card', response);
 }
