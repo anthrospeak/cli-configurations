@@ -45,6 +45,13 @@ const suffix = {
   LOOP: 'Loop',
 }
 function address(street, city, state, zip, unit = null) {
+  const placeholder =
+    /\b(?:UNKNOWN|UNASSIGNED|UNAVAILABLE|UNDETERMINED|UNDEFINED|UNADDRESSED|VACANT|TBA|UNNAMED|NONE|NULL|TBD|NA|N\/A|NOT (?:AVAILABLE|ASSIGNED)|NO ADDRESS|TEST|INVALID)\b/
+  if (
+    [street, city, unit].some((v) => placeholder.test(clean(v))) ||
+    (clean(unit) && !/^[A-Z0-9]+(?:[- ]?[A-Z0-9]+)*$/.test(clean(unit)))
+  )
+    throw Error('Placeholder or unsupported address')
   const parts = clean(street).replace(/\./g, '').split(' ')
   const number = parts.shift()
   const direction = /^(?:N|NE|E|SE|S|SW|W|NW)$/
@@ -54,10 +61,13 @@ function address(street, city, state, zip, unit = null) {
   const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(zip))
   if (
     !/^\d+[A-Z]?$/.test(number) ||
+    !/[1-9]/.test(number) ||
     !type ||
     !parts.length ||
     !postal ||
-    !/^[A-Z '-]+$/.test(clean(city)) ||
+    /^(?:00000|99999)$/.test(postal[1]) ||
+    !/^[A-Z0-9][A-Z0-9 '-]*$/.test(parts.join(' ')) ||
+    !/^[A-Z][A-Z '-]+$/.test(clean(city)) ||
     !/^[A-Z]{2}$/.test(clean(state))
   )
     throw Error('Incomplete or ambiguous street address')
@@ -79,7 +89,8 @@ function address(street, city, state, zip, unit = null) {
 function person(given, family) {
   const title = (s) => s.toLowerCase().replace(/(^|[-' ])[a-z]/g, (x) => x.toUpperCase())
   const names = clean(given).split(' ')
-  const suffix = { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[names.at(-1).replace(/\.$/, '')] ?? null
+  const suffix =
+    { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[names.at(-1).replace(/\.$/, '')] ?? null
   if (suffix) names.pop()
   const first = names.shift()?.replace(/\.$/, '')
   if (
@@ -103,31 +114,47 @@ function person(given, family) {
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   const parcel = captures.find((c) => c.name.startsWith('parcel-'))
-  const id = parcel?.name.slice(7)
+  const id = parcel?.name.slice(7).toUpperCase()
+  if (
+    !/^\d{5}[A-Z0-9]{6,10}$/.test(id) ||
+    captures.length !== 3 ||
+    new Set(captures.map((c) => c.name)).size !== 3
+  )
+    throw Error('Invalid parcel captures')
   const data = JSON.parse(await readCapture(parcel.name))
   const p = data.features?.[0]?.attributes
   if (
-    parcel.request.url !== 'https://maps.nashville.gov/arcgis/rest/services/Cadastral/Parcels/MapServer/0/query' ||
+    parcel.request.url !==
+      'https://maps.nashville.gov/arcgis/rest/services/Cadastral/Parcels/MapServer/0/query' ||
     data.error ||
     data.exceededTransferLimit ||
     data.features?.length !== 1 ||
     p.APN !== id ||
     p.STANPAR !== id ||
+    parcel.request.multiValueQueryString?.where?.length !== 1 ||
     parcel.request.multiValueQueryString?.where?.[0] !== "STANPAR='" + id + "'" ||
-    !Number.isInteger(p.ParID)
+    !Number.isSafeInteger(p.ParID) ||
+    p.ParID <= 0
   )
     throw Error('Conflicting Davidson APN or PIN')
+  const street = clean(p.PropHouse + ' ' + p.PropStreet)
+  const suite = clean(p.PropSuite)
+  const full = clean(p.PropAddr)
   if (
     clean(p.PropState) !== 'TN' ||
+    !p.PropHouse ||
+    !p.PropStreet ||
     p.PropFraction ||
-    clean(p.PropAddr) !== clean(p.PropHouse + ' ' + p.PropStreet)
+    (clean(p.UnitID) && clean(p.UnitID) !== clean(p.PropSuite)) ||
+    (full !== street && (!suite || full !== street + ' #' + suite))
   )
     throw Error('Conflicting or unsupported situs')
   const situs = {
-    ...address(p.PropAddr, p.PropCity, p.PropState, p.PropZip, p.PropSuite),
+    ...address(street, p.PropCity, p.PropState, p.PropZip, p.PropSuite),
     county_name: 'Davidson',
   }
-  const link = (type, from, to) => writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'relationship_' + from + '_' + to })
   const sources = {}
   for (const [i, c] of captures.entries()) {
     const name = 'source_http_request_' + i
@@ -148,13 +175,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       ref.request.url !== 'https://maps.nashville.gov/parcelservice/' + kind + 'history/' + p.ParID ||
       !Array.isArray(rows) ||
       !rows.length ||
-      rows.some((x) => String(x.pin) !== String(p.ParID)) ||
+      rows.some((x) => x.pin !== String(p.ParID)) ||
       rows.filter((x) => x.status === 'Current').length !== 1
     )
       throw Error('Invalid ' + kind + ' history or parcel conflict')
     return rows
   }
   function iso(s) {
+    if (!/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(s)) throw Error('Invalid Metro date')
     const [m, d, y] = s.split('/')
     const value = y + '-' + m.padStart(2, '0') + '-' + d.padStart(2, '0')
     if (new Date(value).toISOString().slice(0, 10) !== value) throw Error('Invalid Metro date')
@@ -181,21 +209,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
   if (propertyType) property.property_usage_type = 'Residential'
   if (plat && !/\b(?:LOT|LOTS|PT|PART|TRACT)\b/.test(plat[3])) property.subdivision = plat[3]
-  const buildings = JSON.parse(await readCapture('buildings'))
-  const cards = buildings.features.map((f) => f.attributes).filter((c) => c.AssessorCardNumber != null)
-  if (
-    buildings.error ||
-    buildings.exceededTransferLimit ||
-    cards.some((c) => c.APN !== id || c.ParcelID !== p.ParID) ||
-    new Set(cards.map((c) => c.AssessorCardNumber)).size !== cards.length
-  )
-    throw Error('Invalid or conflicting CAMA cards')
-  if (cards.length === 1 && cards[0].YearBuilt > 0) {
-    property.property_structure_built_year = cards[0].YearBuilt
-    property.build_status = 'Improved'
-  }
-  await entity('property', 'property', property, parcel.name, 'buildings')
-  await entity('parcel', 'parcel', { parcel_identifier: id }, parcel.name, 'buildings')
+  await entity('property', 'property', property, parcel.name)
+  await entity('parcel', 'parcel', { parcel_identifier: id }, parcel.name)
   await link('property_has_parcel', 'property', 'parcel')
   const acres = p.Acres ?? p.DeededAcreage
   if (acres > 0 || p.Front > 0 || p.Side > 0) {
@@ -221,109 +236,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     }
     await entity('lot', 'lot', lot, parcel.name)
     await link('property_has_lot', 'property', 'lot')
-  }
-  for (const [i, c] of cards.entries()) {
-    if (!(c.FinishedArea > 0)) continue
-    const name = 'layout_' + i
-    // Model only the finished portion. No assertion of total or heated area.
-    const layout = {
-      flooring_material_type: null,
-      has_windows: null,
-      window_design_type: null,
-      window_material_type: null,
-      window_treatment_type: null,
-      furnished: null,
-      paint_condition: null,
-      flooring_wear: null,
-      clutter_level: null,
-      visible_damage: null,
-      countertop_material: null,
-      cabinet_style: null,
-      fixture_finish_quality: null,
-      design_style: null,
-      natural_light_quality: null,
-      decor_elements: null,
-      pool_type: null,
-      pool_equipment: null,
-      spa_type: null,
-      safety_features: null,
-      view_type: null,
-      lighting_features: null,
-      condition_issues: null,
-      pool_condition: null,
-      pool_surface_type: null,
-      pool_water_quality: null,
-      space_type: 'Building',
-      space_type_index: String(i + 1),
-      size_square_feet: c.FinishedArea,
-      is_finished: true,
-      is_exterior: false,
-    }
-    if (c.YearBuilt > 0) layout.built_year = c.YearBuilt
-    await entity('layout', name, layout, 'buildings')
-    await link('property_has_layout', 'property', name)
-    // FRAME alone does not identify a cladding or framing material.
-    const exterior = {
-      BRICK: 'Brick',
-      STUCCO: 'Stucco',
-      VINYL: 'Vinyl Siding',
-      'CONCRETE BLOCK': 'Concrete Block',
-    }[clean(c.Exterior)]
-    if (exterior) {
-      const structure = 'structure_' + i
-      await entity(
-        'structure',
-        structure,
-        {
-          architectural_style_type: null,
-          attachment_type: null,
-          exterior_wall_material_secondary: null,
-          exterior_wall_condition: null,
-          exterior_wall_insulation_type: null,
-          flooring_material_primary: null,
-          flooring_material_secondary: null,
-          subfloor_material: null,
-          flooring_condition: null,
-          interior_wall_structure_material: null,
-          interior_wall_surface_material_primary: null,
-          interior_wall_surface_material_secondary: null,
-          interior_wall_finish_primary: null,
-          interior_wall_finish_secondary: null,
-          interior_wall_condition: null,
-          roof_covering_material: null,
-          roof_underlayment_type: null,
-          roof_structure_material: null,
-          roof_design_type: null,
-          roof_condition: null,
-          roof_age_years: null,
-          gutters_material: null,
-          gutters_condition: null,
-          roof_material_type: null,
-          foundation_type: null,
-          foundation_material: null,
-          foundation_waterproofing: null,
-          foundation_condition: null,
-          ceiling_structure_material: null,
-          ceiling_surface_material: null,
-          ceiling_insulation_type: null,
-          ceiling_height_average: null,
-          ceiling_condition: null,
-          exterior_door_material: null,
-          interior_door_material: null,
-          window_frame_material: null,
-          window_glazing_type: null,
-          window_operation_type: null,
-          window_screen_material: null,
-          primary_framing_material: null,
-          secondary_framing_material: null,
-          structural_damage_indicators: null,
-          exterior_wall_material_primary: exterior,
-        },
-        'buildings',
-      )
-      await link('layout_has_structure', name, structure)
-      if (cards.length === 1) await link('property_has_structure', 'property', structure)
-    }
   }
   // A single ring maps to a polygon without dropping holes or combining lots.
   const rings = data.features[0].geometry?.rings
@@ -371,8 +283,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
         market !== p.TotlAppr
       )
         throw Error('Assessor roll changed')
-      if (Number.isFinite(p.TotlAssd) && p.TotlAssd === p.LandAssd + p.ImprAssd)
+      if ([p.TotlAssd, p.LandAssd, p.ImprAssd].every(Number.isFinite)) {
+        if (p.TotlAssd !== p.LandAssd + p.ImprAssd) throw Error('Assessed components disagree')
         tax.property_assessed_value_amount = p.TotlAssd
+      }
       sources.push(parcel.name)
     }
     const key = JSON.stringify(tax)
@@ -398,12 +312,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (const [i, r] of (await history('owner')).entries()) {
     const sale = { ownership_transfer_date: iso(r.ownerDate) }
     // Zero is also used for unpriced transfers, including quitclaims.
+    if (r.saleAmount && !/^\d+(?:\.\d+)?$/.test(r.saleAmount)) throw Error('Invalid sale amount')
     if (Number(r.saleAmount) > 0) sale.purchase_price_amount = Number(r.saleAmount)
     const current = r.status === 'Current'
     if (
       current &&
-      (r.ownerDocument !== p.OwnInstr ||
-        (Number(r.saleAmount) > 0 && p.SalePrice > 0 && Number(r.saleAmount) !== p.SalePrice) ||
+      (clean(r.ownerName) !== clean(p.Owner) ||
+        r.ownerDocument !== p.OwnInstr ||
+        (Number(r.saleAmount) > 0 && p.SalePrice != null && Number(r.saleAmount) !== p.SalePrice) ||
         sale.ownership_transfer_date !== new Date(p.OwnDate).toISOString().slice(0, 10))
     )
       throw Error('Current owner record disagrees with parcel')
@@ -423,10 +339,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       // Preserve the exact Metro-provided Register reference. Do not follow
       // the link or claim that a full deed image was retrieved.
       const [label, url] = String(r.ownerDocumentHref ?? '').split('~')
+      const reference = deed.book ? 'book=' + deed.book + '&page=' + deed.page : 'file=' + doc[2] + doc[3]
       if (
-        label === r.ownerDocument &&
-        /^https:\/\/www\.davidsonportal\.com\/gis\/file\.php\?(?:file=\d+|book=\d+&page=\d+)$/.test(url)
-      ) {
+        url &&
+        (label !== r.ownerDocument || url !== 'https://www.davidsonportal.com/gis/file.php?' + reference)
+      )
+        throw Error('Conflicting Metro deed reference')
+      if (url) {
         const file = 'file_' + i
         await entity('file', file, { name: label, original_url: url }, 'owner')
         await link('deed_has_file', key, file)

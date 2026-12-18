@@ -36,7 +36,6 @@ var MONTHS = [
 ]
 var DATE = String.raw`([A-Za-z]{3,10}\.?\s*\d{1,2}\s*[,.]?\s*\d{4})`
 var WATERMARKS = ['UNCERTIFIED', 'UNOFFICIAL', 'COPY']
-var KEEP = new Set(['LLC', 'INC', 'CORP', 'CO', 'OF', 'IN', 'ED', 'AL', 'TIFFANY'])
 function luhn(digits) {
   let total = 0
   ;[...digits].reverse().forEach((c, k) => {
@@ -49,58 +48,21 @@ function luhn(digits) {
   })
   return total % 10 === 0
 }
-function similarity(a, b) {
-  const matches = (alo, ahi, blo, bhi) => {
-    let best = 0
-    let bi = alo
-    let bj = blo
-    for (let i = alo; i < ahi; i++)
-      for (let j = blo; j < bhi; j++) {
-        let k = 0
-        while (i + k < ahi && j + k < bhi && a[i + k] === b[j + k]) k++
-        if (k > best) [best, bi, bj] = [k, i, j]
-      }
-    if (!best) return 0
-    return best + matches(alo, bi, blo, bj) + matches(bi + best, ahi, bj + best, bhi)
-  }
-  const total = a.length + b.length
-  return total ? (2 * matches(0, a.length, 0, b.length)) / total : 1
-}
 function parseDate(s) {
   const m = /^([A-Za-z]{3,10})\.?\s*(\d{1,2})\s*[,.]?\s*(\d{4})/.exec(s.trim())
   if (!m) return null
   const word = m[1].toUpperCase()
-  let month = -1
-  let score = 0.6
-  for (const [i, name] of MONTHS.entries()) {
-    const r = similarity(word, name)
-    if (r > score || (r === score && (month < 0 || name > MONTHS[month]))) [month, score] = [i, r]
-  }
+  const month = MONTHS.findIndex((m) => word === m || word === m.slice(0, 3))
   const [day, year] = [Number(m[2]), Number(m[3])]
   if (month < 0 || day < 1 || day > 31 || year < 1900 || year > 2100) return null
-  const pad = (n, w) => String(n).padStart(w, '0')
-  return `${pad(year, 4)}-${pad(month + 1, 2)}-${pad(day, 2)}`
-}
-function termFromDates(note, maturity) {
-  if (!note || !maturity) return null
-  const [y1, m1] = note.split('-').map(Number)
-  const [y2, m2] = maturity.split('-').map(Number)
-  let months = (y2 - y1) * 12 + (m2 - m1)
-  const rem = ((months % 12) + 12) % 12
-  months += rem <= 2 ? -rem : rem >= 10 ? 12 - rem : 0
-  return months > 0 ? months : null
+  const date = new Date(Date.UTC(year, month, day))
+  return date.getUTCDate() === day ? date.toISOString().slice(0, 10) : null
 }
 var deaccent = (s) => s.normalize('NFKD').replace(/\p{M}/gu, '')
-function stripWatermark(s, minLength = 2) {
+function stripWatermark(s) {
   return s
     .split(/\s+/)
-    .filter(Boolean)
-    .filter((tok) => {
-      const t = tok.toUpperCase().replace(/[^A-Z]/g, '')
-      const frag =
-        t.length >= minLength && WATERMARKS.some((w) => w.includes(t) || similarity(t, w) >= 0.75)
-      return !(frag && !KEEP.has(t))
-    })
+    .filter((t) => !WATERMARKS.includes(t.toUpperCase()))
     .join(' ')
 }
 function cleanName(s) {
@@ -224,22 +186,40 @@ function tidyLender(value) {
   let v = stripWatermark(value).split(
     /(?:^|[\s.]+)Lender\s*is\s*an?\b|\s+Lender'?s address|\.\s+Lender\b|,\s+an?\s+(?=[A-Za-z])|\s+as\s+(?:beneficiary|lender|mortgagee)\b|\s*\((?:herein\w*|the)?\s*["“”]|\.?\s+(?:ICE Mortgage Technology|Wolters Kluwer|DocMagic|Ellie Mae)\b|\s+whose address\b/i,
   )[0]
-  v = v
-    .replace(/^[ .,;:]+|[ .,;:]+$/g, '')
-    .replace(/,\s*In$/, ', Inc')
-    .replace(
-      /,?\s+(?:L\.?\s?L\.?\s?C|I\.\s?I\.\s?C|L[IU1]C|I[LI1]C|LL[CO(]?)\.?$/i,
-      // OCR reads L as I
-      ', LLC',
-    )
+  v = v.replace(/^[ .,;:]+|[ .,;:]+$/g, '')
   if (!v || /^an?\s+(?!&)|organized and existing/i.test(v)) return null
   return v.replace(/[^A-Za-z]/g, '').length >= 5 ? v : null
 }
-var MONEY = String.raw`(\d{1,3}(?:\s?[.,]\s?\d{3})+|\d{4,9})(?:\s?[.,/]\s?(\d{1,2}))?(?!\d)`
-function amountOf(whole, decimals) {
-  const value = Number(whole.replace(/\D/g, '') + '.' + (decimals?.length === 2 ? decimals : '00'))
-  return value >= 1e3 ? value : null
+// A ceiling on future draws does not establish a funded principal or a note.
+function creditFacility(text) {
+  return /\b(?:HELOC|line of credit|credit (?:line|limit)|revolving (?:credit|line)|open end (?:line|credit)|maximum (?:principal|credit|indebtedness)|reverse mortgage)\b/i.test(
+    text.replace(/[\s‐‑–—-]+/g, ' '),
+  )
 }
+
+function principal(text) {
+  if (creditFacility(text)) return null
+  const values = new Set()
+  // Require the repayment clause or an explicit principal label. A bare dollar
+  // figure, recording fee, outstanding balance or reference to a prior loan is insufficient.
+  const label = /\b(?:borrower owes lender|to pay lender|principal (?:sum|amount)|note amount)\b/gi
+  for (const match of text.matchAll(label)) {
+    const before = text.slice(Math.max(0, match.index - 70), match.index)
+    if (/\b(?:prior|previous|existing|maximum|outstanding|unpaid|not to exceed)\b[^.;]*$/i.test(before))
+      continue
+    const clause = text
+      .slice(match.index + match[0].length, match.index + match[0].length + 320)
+      .split(/\b(?:fees?|taxes|late charge|interest|escrow|balance|credit|maximum|prior loan|not to exceed)\b/i)[0]
+    const money = /\$\s*((?:\d{1,3}(?:,\s*\d{3})+|\d+)(?:\.\s*\d{2})?)(?![\d,.])/g
+    for (const amount of clause.matchAll(money)) {
+      const value = Number(amount[1].replace(/[,\s]/g, ''))
+      if (Number.isFinite(value) && value > 0) values.add(value)
+    }
+  }
+  if (values.size > 1) throw Error('Conflicting recorded principal amounts')
+  return [...values][0] ?? null
+}
+
 function extract(input) {
   const text = deaccent(input)
   const flat = text.replace(/\s+/g, ' ')
@@ -248,54 +228,11 @@ function extract(input) {
     const digits = m2[1].replace(/\D/g, '')
     if (digits.length !== 18 || !luhn(digits)) continue
     const label = /MIN\b[^0-9]{0,30}$/.test(flat.slice(Math.max(0, m2.index - 40), m2.index))
-    if (label || digits.startsWith('1')) mins.push({ label, at: m2.index, digits })
+    if (label) mins.push({ label, at: m2.index, digits })
   }
   mins.sort((x, y) => Number(y.label) - Number(x.label) || x.at - y.at)
   const mers_min = mins[0]?.digits ?? null
-  let loan_amount = null
-  const us = new RegExp(
-    String.raw`U\.?\s?S\.?(?!\.?\s?C\b)[^\d$]{0,4}[$S]\s*` + MONEY,
-    // OCR may read "$" as "S"
-  ).exec(flat)
-  if (us) loan_amount = amountOf(us[1], us[2])
-  if (loan_amount === null) {
-    const lost = /Dollars\s*\(?\s*U\.?\s?S\.?\s*\$\s*(?!\s*\d)/i.exec(flat)
-    if (lost) loan_amount = amountInWords(flat.slice(Math.max(0, lost.index - 260), lost.index + 7))
-  }
-  if (loan_amount === null) {
-    const n = /promissory note|"Note" means/i.exec(flat)
-    if (n) {
-      const window = flat.slice(n.index, n.index + 900).split(/later than|"Riders"/i)[0]
-      const m2 = new RegExp(String.raw`\$\s?` + MONEY).exec(window)
-      if (m2) loan_amount = amountOf(m2[1], m2[2])
-    }
-  }
-  if (loan_amount === null) {
-    const m2 = new RegExp(
-      String.raw`(?:principal (?:amou\w*|sum|balance)|Note Amount|in the (?:sum|amount) of|credit limit|Maximum Principal Balance|Maximum Credit)[^$]{0,140}?\$\s?` +
-        MONEY,
-      'i',
-    ).exec(flat)
-    if (m2) loan_amount = amountOf(m2[1], m2[2])
-  }
-  if (loan_amount === null) {
-    for (const m2 of flat.matchAll(
-      new RegExp(
-        // "Dollars (U.S. $1,000.00)", "dollars & no cents (U.S. ) 146,000.00)" (the $ read as a
-        // bracket): safe only because the words must equal the figures.
-        String.raw`Dollars(?:\s*(?:&|and)\s*no\s*cents)?\W{0,8}(?:U\.?\s?S\.?\s*)?[$)(]?\s?` +
-          MONEY,
-        'gi',
-      ),
-    )) {
-      const value = amountOf(m2[1], m2[2])
-      const words = amountInWords(flat.slice(Math.max(0, m2.index - 260), m2.index + 7))
-      if (value !== null && words !== null && Math.abs(words - value) < 0.5) {
-        loan_amount = value
-        break
-      }
-    }
-  }
+  const loan_amount = principal(flat)
   const dated = flat.replace(
     /\b(\d{1,2})\s*(?:st|nd|rd|th)?\s+day\s+of\s+([A-Za-z]{3,10})\.?,?\s*(\d{4})/gi,
     '$2 $1, $3',
@@ -303,14 +240,7 @@ function extract(input) {
   const noteMatch =
     new RegExp(String.raw`promissory note dated\s+` + DATE, 'i').exec(dated) ??
     new RegExp(String.raw`\bnote,?\s+dated\s+` + DATE, 'i').exec(dated) ??
-    new RegExp(String.raw`\bis dated\s+(?:as of\s+)?` + DATE, 'i').exec(dated) ??
-    new RegExp(String.raw`(?:Note|Agreement)\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated) ?? // The instrument's own date: "THIS MORTGAGE is made on May 9, 2025", "THIS HOMESTEAD
-    // LIEN CONTRACT AND DEED OF TRUST dated March 18, 2026", "This Mortgage is made this
-    // 9th day of May, 2025".
-    new RegExp(
-      String.raw`\b(?:THIS|This)\s+(?:[A-Z][A-Za-z,'-]*\s+){1,9}?(?:is\s+|was\s+)?(?:made|dated|executed)\b[^.]{0,20}?` +
-        DATE,
-    ).exec(dated)
+    new RegExp(String.raw`\bNote\b[^.]{0,60}?\bdated\s+` + DATE, 'i').exec(dated)
   const note_date = noteMatch ? parseDate(noteMatch[1]) : null
   const maturityMatch =
     new RegExp(String.raw`later than\s+` + DATE, 'i').exec(dated) ??
@@ -419,35 +349,21 @@ function extract(input) {
       }
     }
   }
-  const program =
-    /FHA Case|Modified for FHA|HUD Handbook|\bFHA\s+(?:[A-Z][a-z]+\s+){0,2}(?:Deed of Trust|Mortgage)\b|\bFHA\s+DEED OF TRUST\b/i.test(
-      flat,
-    )
-      ? 'FHA'
-      : /VA Case|Modified for VA|Veterans Affairs|VA Guaranteed|\b\d{2}-\d{2}-\d-\d{6,8}\b/i.test(
-            flat,
-          )
-        ? 'VA'
-        : /Rural Housing|Rural Development|USDA/i.test(flat)
-          ? 'USDA'
-          : /Fannie\s*Mae\s*\/\s*Freddie\s*Mac|UNIFORM INSTRUMENT/i.test(flat)
-            ? 'GSE'
-            : null
-  const prepayment_penalty =
-    /Prepayment\s+(Fee\s+|Penalty\s+)?Rider|Prepayment\s+(Fee|Penalty)\b[^.]{0,60}?\bRider/i.test(
-      flat,
-    )
-      ? true
-      : program
-        ? false
+  const program = /FHA Case|Modified for FHA|FHA DEED OF TRUST/i.test(flat)
+    ? 'FHA'
+    : /VA Case|Modified for VA|VA Guaranteed/i.test(flat)
+      ? 'VA'
+      : /USDA (?:Rural Development|Guaranteed)/i.test(flat)
+        ? 'USDA'
         : null
+  const prepayment_penalty = riderTicked(flat, 'Prepayment Penalty Rider')
   return {
     borrowers,
     lender,
     loan_amount,
     note_date,
     maturity_date,
-    term_months: termFromDates(note_date, maturity_date),
+    term_months: null,
     mers_min,
     program,
     prepayment_penalty,
@@ -456,7 +372,6 @@ function extract(input) {
   }
 }
 var CHECKED = /^[[(|]?[xX×☒☑✓✔Ⓧ*][\])|IlJ1]?$/
-var EMPTY = /^(?:\[\s*[\]J|]?|\[\]|\(\s*\)|[\]|IlJLCUD0Oo•·_—–☐□口▢-]|L\/|LJ|LI|_+)$/
 function riderMark(window, name) {
   const words = name
     .replace(/\./g, String.raw`\.?`)
@@ -466,7 +381,7 @@ function riderMark(window, name) {
   if (!m) return null
   const mark = m[1]
   if (CHECKED.test(mark)) return true
-  if (EMPTY.test(mark)) return false
+  if (/^(?:☐|□|\[\s*\])$/.test(mark)) return false
   if (mark === '' || /^(?:ider|der|er|r|s)$/i.test(mark)) return 'absent'
   return null
 }
@@ -525,6 +440,7 @@ function instrumentFacts(text) {
   for (const a of flat.matchAll(
     /\bhas the address of\s+(.+?)(?=\(\s*(?:herein\s+)?["“]{0,2}Property Address|TO HAVE AND TO HOLD|TOGETHER WITH|Borrower covenants|\bhas the address of|$)/gi,
   )) {
+    if (!/\bProperty Address\b/i.test(flat.slice(a.index, a.index + 250))) continue
     const before = flat
       .slice(Math.max(0, a.index - 160), a.index)
       .split(/[.;]\s/)
@@ -575,16 +491,14 @@ function instrumentFacts(text) {
   const condominium_rider = riderTicked(flat, 'Condominium Rider')
   const pud_rider = riderTicked(flat, 'Planned Unit Development Rider')
   const arm = riderTicked(flat, 'Adjustable Rate Rider')
-  const interest_rate_type = arm === true ? 'Adjustable' : arm === false ? 'Fixed' : null
+  const interest_rate_type = arm === true ? 'Adjustable' : null
   const second = riderTicked(flat, 'Second Home Rider')
-  const loan_purpose = /PURCHASE MONEY/i.test(flat)
+  const loan_purpose = /this (?:is a )?purchase money (?:deed of trust|mortgage)/i.test(flat)
     ? 'Purchase'
-    : /renewal and extension|\brefinanc/i.test(flat)
-      ? 'Refinance'
-      : null
-  const lien_priority = /\b(?:subordinate|second|junior)\s+lien\b/i.test(flat)
+    : null
+  const lien_priority = /this (?:instrument|deed of trust) (?:is|creates) a second lien/i.test(flat)
     ? 'SecondLien'
-    : /\bfirst lien\b/i.test(flat)
+    : /this (?:instrument|deed of trust) (?:is|creates) a first lien/i.test(flat)
       ? 'FirstLien'
       : null
   return {
@@ -674,14 +588,7 @@ function numberWord(token) {
   if (t.length < 3) return t === 'AND' ? 'AND' : null
   if (t === 'AND') return 'AND'
   if (WORDS.includes(t)) return t
-  if (t[0] === 'I' && WORDS.includes('T' + t.slice(1))) return 'T' + t.slice(1)
-  let best = null
-  let score = 0.85
-  for (const w of WORDS) {
-    const r = similarity(t, w)
-    if (r >= score) [best, score] = [w, r]
-  }
-  return best
+  return null
 }
 function amountInWords(text) {
   const flat = text.replace(/\s+/g, ' ')
@@ -1001,7 +908,13 @@ var suffixOf = (word) => {
 }
 var UNIT = /^(?:APT|APARTMENT|UNIT|STE|SUITE|#|LOT|BLDG|NO)\.?$/i
 function toAddress(printed, place) {
-  const tokens = (printed ?? '').toUpperCase().replace(/,/g, ' , ').split(/\s+/).filter(Boolean)
+  const tokens = (printed ?? '')
+    .replace(/•/g, ' ')
+    .replace(/#(?=\w)/g, '# ')
+    .toUpperCase()
+    .replace(/,/g, ' , ')
+    .split(/\s+/)
+    .filter(Boolean)
   let postal = null
   let plus = null
   const zip = /^(\d{5})(?:-(\d{4}))?$/.exec(tokens.at(-1) ?? '')
@@ -1051,7 +964,20 @@ function toAddress(printed, place) {
   if (street.length > 1 && suffixOf(street.at(-1))) suffix = suffixOf(street.pop())
   let pre = null
   if (street.length > 1 && DIRECTIONS[street[0]]) pre = DIRECTIONS[street.shift()]
-  const name = street.filter((t) => !/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(t)).join(' ')
+  if (
+    !suffix &&
+    !/^(?:AVENIDA|CAMINO|CALLE|VIA|PASEO|PLACITA|VISTA|PLAZA|VEREDA|SENDERO)\b/.test(
+      street.join(' '),
+    )
+  )
+    throw Error('Unresolved street type')
+  const name = street.join(' ')
+  if (
+    /\b(?:N|S|E|W|NE|NW|SE|SW|UNIT|APT|SUITE)\b|#/.test(name) ||
+    !city.length ||
+    city.some((c) => !/^[A-Z'-]+$/.test(c))
+  )
+    throw Error('Ambiguous property address')
   const cityName = city
     .join(' ')
     .replace(/[^A-Z\s\-']/g, '')
@@ -1066,7 +992,7 @@ function toAddress(printed, place) {
     unit_identifier: unit,
     route_number: null,
     city_name: cityName || null,
-    state_code: state ?? place?.state ?? null,
+    state_code: state,
     postal_code: postal,
     plus_four_postal_code: plus,
     country_code: 'US',
@@ -1079,7 +1005,6 @@ var mortgageType = {
   FHA: 'Fha',
   VA: 'Va',
   USDA: 'UsdaRuralDevelopment',
-  GSE: 'Conventional',
 }
 var nextPageFields = [
   'loan_amount',
@@ -1161,7 +1086,7 @@ function coverParcel(reading, texts) {
 }
 function finish(reading, recordDate, texts) {
   const f = reading.fields
-  const term = termFromDates(f.note_date, f.maturity_date) ?? f.term_months
+  const term = f.term_months
   const review = reading.review.filter(
     (r) => !keyFields.some((k) => r === 'missing ' + k && !isBlank(f[k])),
   )
@@ -1217,7 +1142,6 @@ function textsOf(pages) {
 }
 // Keep the definition parser confined to the opening pages. Later riders may
 // amend those definitions and have their own percentages, dates and parties.
-const pagesToRead = 24
 function record(pages, recordDate) {
   const cover = pages.length > 1 && isCoverSheet(pages[0].vision ?? pages[0].livetext ?? '')
   const start = cover ? 1 : 0
@@ -1247,7 +1171,7 @@ function supplement(fields, pages) {
     if (/^[A-Za-z'-]+(?: [A-Za-z'-]+){1,2}$/.test(name) && !/\b(?:and|trust|LLC|inc)\b/i.test(name))
       fields.borrower_names = [name.toUpperCase()]
   }
-  const full = vision.join(' ').replace(/\s+/g, ' ')
+
   const riders = vision.slice(4).join(' ').replace(/\s+/g, ' ')
   if (/\bPLANNED UNIT DEVELOPMENT RIDER\b/i.test(riders)) fields.pud_rider = true
   if (/\bCONDOMINIUM RIDER\b/i.test(riders)) fields.condominium_rider = true
@@ -1257,18 +1181,6 @@ function supplement(fields, pages) {
     const rate = /\binitial (?:fixed )?interest rate of\s*(\d{1,2}(?:\.\d{1,6})?)\s*%/i.exec(riders)
     if (rate) fields.note_rate_percent = Number(rate[1])
   }
-  // The standard occupancy covenant can be removed by a later rider.
-  if (
-    !fields.occupancy &&
-    pages.length < pagesToRead &&
-    /Borrower (?:will|shall|must) occupy, establish, and use the Property as Borrower['’]s principal residence/i.test(
-      full,
-    ) &&
-    !/occupancy of the Property is (?:deleted|waived)|second home rider|1-4 family rider|investment property rider/i.test(
-      riders,
-    )
-  )
-    fields.occupancy = 'PrimaryResidence'
 }
 
 async function parties(fields, writeJson, writeRelationship) {
@@ -1318,28 +1230,104 @@ async function parties(fields, writeJson, writeRelationship) {
 var config = { timeoutMs: 3e5 }
 async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelationship }) {
   const id = /^pima-or:(\d+)$/.exec(input.captures?.request_identifier ?? '')
-  const pdf = input.captures?.captures.find((c) => c.type === 'pdf')
+  const files = input.captures?.captures
+  const pdf = files?.[0]
   const capture = /^document-(\d+)-(\d{4}-\d{2}-\d{2})$/.exec(pdf?.name ?? '')
-  if (!id || !capture || capture[1] !== id[1]) throw Error('Missing or inconsistent Pima recording')
-  const [, instrumentNumber, recordDate] = capture
-  const pages = ocr(readCaptureBytes(pdf.name), { engines: true, pages: pagesToRead }).map((p) =>
+  const source =
+    /^https:\/\/pimacountyaz-web\.tylerhost\.net\/web\/document\/servepdf\/DEGRADED-DOC(?:\d+S\d+|C\d+)\.\d+\.pdf\/(\d+)\.pdf$/.exec(
+      pdf?.request?.url ?? '',
+    )
+  if (
+    files?.length !== 1 ||
+    pdf.type !== 'pdf' ||
+    !id ||
+    !capture ||
+    source?.[1] !== id[1] ||
+    capture[1] !== id[1]
+  )
+    throw Error('Missing or inconsistent Pima recording')
+  const pages = ocr(readCaptureBytes(pdf.name), { engines: true, pages: 4 }).map((p) =>
     p.tesseract ? { vision: p.tesseract } : p,
   )
-  const text = pages.map((p) => [p.vision, p.livetext].filter(Boolean).join('\n')).join('\n')
-  if (!/\b(?:DEED\s+OF\s+TRUST|TRUST\s+DEED|MORTGAGE)\b/i.test(text)) {
-    throw Error('No readable security instrument')
+  const stamp = (pages[0]?.vision || pages[0]?.livetext || '').slice(0, 400).replace(/\s+/g, ' ')
+  const stamped = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\s+\d{1,2}:\d{2}\s*[AP]M\s+Page 1 of \d+/i.exec(
+    stamp,
+  )
+  const instrumentNumber = stamp.match(/\b\d{11}\b/)?.[0]
+  if (!stamped || !/OFFICIAL RECORDS OF PIMA COUNTY, AZ/i.test(stamp) || instrumentNumber !== id[1])
+    throw Error('No matching Pima recorder stamp')
+  const recordDate = [stamped[3], stamped[1].padStart(2, '0'), stamped[2].padStart(2, '0')].join(
+    '-',
+  )
+  if (new Date(recordDate).toISOString().slice(0, 10) !== recordDate || recordDate !== capture[2])
+    throw Error('Recording date mismatch')
+  const text = pages.map((p) => p.vision || p.livetext || '').join('\n')
+  const title = /^(?:[ \t]*)((?:OPEN[ -]END |RESIDENTIAL 1-4 |FHA CASE NO:\s*)?DEED OF TRUST|TRUST DEED|MORTGAGE)(?: COVER PAGE)?\s*$/im.exec(
+    text.slice(0, 4500),
+  )
+  if (
+    !title ||
+    /^(?:RELEASE|ASSIGNMENT|MODIFICATION|RECONVEYANCE)\b/im.test(text.slice(0, title.index))
+  )
+    throw Error('No readable security instrument title')
+  const { fields, checks } = record(pages, recordDate)
+  // A credit clause may occur after the definition pages or be clear to only one engine.
+  if (
+    pages.some((page) =>
+      Object.values(page).some((s) => typeof s === 'string' && creditFacility(s)),
+    )
+  ) {
+    fields.loan_amount = null
+    fields.note_amount = null
   }
-  const { fields } = record(pages.slice(0, 4), recordDate)
+  if (
+    checks.dates === 'fail' ||
+    checks.engines === 'fail' ||
+    checks.amount_words === 'fail' ||
+    fields.note_date > recordDate
+  )
+    throw Error('Conflicting dates or principal')
   supplement(fields, pages)
+  // A commercial form identifies the two roles after separate charter clauses.
+  const opening = text.slice(0, 3500).replace(/\s+/g, ' ')
+  const lender =
+    /; ([A-Z][A-Za-z &.'-]+), chartered [^;]{1,350}\(referred to below sometimes as "Lender" and sometimes as "Beneficiary"\)/.exec(
+      opening,
+    )
+  const trustee =
+    /; and ([A-Z][A-Za-z &.'-]+), organized [^;]{1,350}\(referred to below as "Trustee"\)/.exec(
+      opening,
+    )
+  if (lender) fields.lender_name = lender[1]
+  if (trustee) fields.trustee_name = trustee[1]
+  const ids = new Set(
+    [
+      ...text.matchAll(
+        /\b(?:A\.?P\.?N\.?|Tax\s+ID|(?:Assessor.s\s+)?Parcel\s+(?:ID|Number|No\.?)|Real Property tax identification number is)\s*(?:No\.?|Number)?[ #:.]*([0-9]{3}-?\d{2}-?\d{3}[0-9A-Z])\b/gi,
+      ),
+    ].map((m) => m[1].replace(/-/g, '').toUpperCase()),
+  )
+  if (ids.size > 1 || /\b\d{3}-\d{2}-\d{3}[A-Z0-9]\s*(?:,|and|&)\s*\d{3}-\d{2}-\d{3}/i.test(text))
+    throw Error('Multiple parcels require review')
+  fields.parcel_id = [...ids][0] ?? null
+  if (!/\bProperty Address\b|Real Property or its address is commonly known as/i.test(text))
+    throw Error('Missing collateral designation')
   const address = toAddress(fields.property_address, { state: 'AZ', county: 'Pima' })
-  if (address.state_code !== 'AZ' || !address.street_number || !address.street_name) {
+  if (
+    address.state_code !== 'AZ' ||
+    !address.street_number ||
+    !address.street_name ||
+    !address.city_name ||
+    !address.postal_code ||
+    /\b(?:UNKNOWN|NONE|TBD|UNASSIGNED)\b/.test(address.street_name)
+  ) {
     throw Error('Review the collateral address in the recorded instrument')
   }
   const loan = toLoan({ ...fields, instrumentNumber, recordDate }, '04019')
   if (!loan.loan_amount && !loan.lender_name) throw Error('No readable principal or lender')
   await writeJson('loan', loan)
   await parties(fields, writeJson, writeRelationship)
-  const trust = /\b(?:DEED\s+OF\s+TRUST|TRUST\s+DEED)\b/i.test(text)
+  const trust = title[1].toUpperCase() !== 'MORTGAGE'
   await writeJson('deed', {
     instrument_number: instrumentNumber,
     deed_type: trust ? 'Deed of Trust' : 'Mortgage',

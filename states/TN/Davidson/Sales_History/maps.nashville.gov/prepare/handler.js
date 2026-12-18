@@ -1,12 +1,30 @@
 const metro = 'https://maps.nashville.gov/'
 
-function parcelId(input) {
-  const raw =
-    input.parcel_id ?? input.parcel?.parcel_identifier ?? input.source_identifier ?? input.request_identifier
-  if (typeof raw !== 'string') throw Error('Supply the Davidson parcel number as a string')
-  const id = raw.toUpperCase().replace(/[ .-]/g, '')
-  if (!/^\d{5}[A-Z0-9]{6,10}$/.test(id)) throw Error('Invalid Davidson parcel number')
-  return id
+function parcelId(input, params) {
+  if (
+    !input ||
+    Array.isArray(input) ||
+    Object.keys(input).length !== 1 ||
+    typeof input.parcel_id !== 'string' ||
+    !/^\d{5}[A-Z0-9]{6,10}$/.test(input.parcel_id) ||
+    Object.keys(params ?? {}).length
+  )
+    throw Error('Expected only parcel_id with the exact Davidson APN string')
+  return input.parcel_id
+}
+
+async function captureHistory(tools, kind, pin) {
+  const response = await tools.http.get(metro + 'parcelservice/' + kind + 'history/' + pin)
+  if (response.status !== 200) throw Error('Metro ' + kind + ' history HTTP ' + response.status)
+  const rows = response.json()
+  if (
+    !Array.isArray(rows) ||
+    !rows.length ||
+    rows.some((r) => r.pin !== String(pin)) ||
+    rows.filter((r) => r.status === 'Current').length !== 1
+  )
+    throw Error('Missing or conflicting ' + kind + ' history')
+  await tools.capture.save(kind, response)
 }
 
 async function query(tools, url, where) {
@@ -22,16 +40,21 @@ async function query(tools, url, where) {
   return { response, rows: data.features.map((f) => f.attributes) }
 }
 
-export async function fetch({ input, tools }) {
-  const id = parcelId(input)
+export async function fetch({ input, params, tools }) {
+  const id = parcelId(input, params)
   const url = metro + 'arcgis/rest/services/Cadastral/Parcels/MapServer/0/query'
   const { response, rows } = await query(tools, url, "STANPAR='" + id + "'")
   const p = rows[0]
-  if (rows.length !== 1 || p.STANPAR !== id || p.APN !== id || !p.PropAddr || !Number.isInteger(p.ParID)) {
+  if (
+    rows.length !== 1 ||
+    p.STANPAR !== id ||
+    p.APN !== id ||
+    !p.PropAddr ||
+    !Number.isSafeInteger(p.ParID) ||
+    p.ParID <= 0
+  ) {
     throw Error('Expected one matching Davidson ownership parcel and PIN')
   }
-  await tools.capture.save('parcel-' + id, response)
-  const owner = await tools.http.get(metro + 'parcelservice/ownerhistory/' + p.ParID)
-  if (owner.status !== 200 || !owner.json()?.length) throw Error('No Metro owner history, HTTP ' + owner.status)
-  await tools.capture.save('owner', owner)
+  await tools.capture.save('parcel-' + id.toLowerCase(), response)
+  await captureHistory(tools, 'owner', p.ParID)
 }

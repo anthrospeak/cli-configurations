@@ -1,8 +1,17 @@
 function address(street, city, zip) {
-  const parts = String(street || '').trim().toUpperCase().replace(/\./g, '').split(/\s+/);
+  const parts = String(street || '').trim().toUpperCase().replace(/[.,]/g, '').split(/\s+/);
+  const abbreviations = { NORTH: 'N', SOUTH: 'S', EAST: 'E', WEST: 'W', STREET: 'ST',
+    AVENUE: 'AVE', BOULEVARD: 'BLVD', DRIVE: 'DR', ROAD: 'RD', COURT: 'CT', PLACE: 'PL',
+    LANE: 'LN', CIRCLE: 'CIR', TERRACE: 'TER', HIGHWAY: 'HWY', PARKWAY: 'PKWY', TRAIL: 'TRL' };
   const number = /^\d+[A-Z]?(?:-\d+[A-Z]?)?$/.test(parts[0]) ? parts.shift() : null;
-  const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE)$|#)/.test(s));
-  const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APT|STE|#)\s*/, '') : null;
+  const unitAt = parts.findIndex(s => /^(?:(?:UNIT|APT|STE|SUITE|APARTMENT)$|#)/.test(s));
+  const unit = unitAt >= 0 ? parts.splice(unitAt).join(' ').replace(/^(UNIT|APARTMENT|APT|STE|SUITE|#)\s*/, '') : null;
+  if (unitAt >= 0 && !unit) throw Error('Incomplete address unit');
+  if (parts.length > 1) {
+    parts[0] = abbreviations[parts[0]] || parts[0];
+    const last = parts.length - 1;
+    parts[last] = abbreviations[parts[last]] || parts[last];
+  }
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
   const pre = direction.test(parts[0]) ? parts.shift() : null;
   const post = direction.test(parts[parts.length - 1]) ? parts.pop() : null;
@@ -20,27 +29,51 @@ function address(street, city, zip) {
   };
 }
 
+function assessor(input, parcel) {
+  const requests = input.captures.captures.filter(c => c.name === 'detail');
+  const request = requests[0]?.request;
+  const ain = parcel?.AIN;
+  const query = request?.multiValueQueryString?.ain;
+  if (requests.length !== 1 || request?.method !== 'GET' ||
+      request.url !== 'https://portal.assessor.lacounty.gov/api/parceldetail' ||
+      typeof ain !== 'string' || !/^\d{10}$/.test(ain) || !Array.isArray(query) ||
+      query.length !== 1 || query[0] !== ain ||
+      (input.parcel && input.parcel.parcel_identifier.replace(/-/g, '') !== ain))
+    throw Error('Assessor parcel identity mismatch');
+  const situs = address(parcel.SitusStreet, parcel.SitusCity, parcel.SitusZipCode);
+  if (!situs.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
+      !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
+      !situs.city_name || !/\sCA$/i.test(parcel.SitusCity.trim()) ||
+      (situs.unit_identifier && /^(?:UNKNOWN|N\/A|NONE)$/.test(situs.unit_identifier)))
+    throw Error('Incomplete assessor situs');
+  return situs;
+}
+
 function positiveInteger(value) {
+  if (!/^\d+$/.test(value)) return null;
   const n = Number(value);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 function assessorProperty(parcel) {
   const legal = parcel.LegalDescription?.trim() || null;
+  // The assessor identifies a parcel directly. Only classify a building
+  // when the data includes measured building area.
+  const building = positiveInteger(parcel.SqftMain);
+  if (!building && !positiveInteger(parcel.SqftLot) && !/vacant land/i.test(parcel.UseType))
+    throw Error('Missing building and land evidence');
   const property = {
     parcel_identifier: parcel.AIN,
     property_legal_description_text: legal,
-    property_type: positiveInteger(parcel.SqftMain) ? 'Building' : 'LandParcel',
+    property_type: building ? 'Building' : 'LandParcel',
     property_structure_built_year: positiveInteger(parcel.YearBuilt),
     number_of_units: positiveInteger(parcel.NumOfUnits),
     zoning: parcel.ZoningPDB?.trim() || null,
   };
-  if (/family residence|apartment|residential/i.test(parcel.UseType))
+  if (parcel.UseCode1stDigit === 'Residential' || /family residence|apartment/i.test(parcel.UseType))
     property.property_usage_type = 'Residential';
   if (property.property_structure_built_year && property.property_type === 'Building')
     property.build_status = 'Improved';
-  if (parcel.ParcelType === 'Regular Fee Parcel') property.ownership_estate_type = 'FeeSimple';
-  if (parcel.UseCode2ndDigit === 'Double, Duplex, or Two Units') property.structure_form = 'Duplex';
   const tract = /^(TRACT\s+(?:NO\.?|#)\s*\d+)\b/i.exec(legal) ||
     /^([A-Z][A-Z .'-]+?)\s+LOT\s+\w+\s+BLK\b/i.exec(legal);
   if (tract) property.subdivision = tract[1];
@@ -51,9 +84,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const parcel = JSON.parse(await readCapture('detail')).Parcel;
   const ain = parcel.AIN;
   const request = name => input.captures.captures.find(c => c.name === name).request;
-  if (!/^\d{10}$/.test(ain) || request('detail').multiValueQueryString.ain[0] !== ain ||
-      (input.parcel && input.parcel.parcel_identifier.replace(/-/g, '') !== ain))
-    throw Error('Parcel identity mismatch');
+  const situs = assessor(input, parcel);
+  const selector = input.captures.request_identifier;
+  if (selector && selector.replace(/-/g, '') !== ain) throw Error('Parcel selector mismatch');
 
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
@@ -67,18 +100,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return stem;
   }
 
-  const detail = await source('detail');
   const property = assessorProperty(parcel);
+  const detail = await source('detail');
   await writeJson('property', property);
   await link('property_has_source_http_request', 'property', detail);
 
-  const situs = address(parcel.SitusStreet, parcel.SitusCity, parcel.SitusZipCode);
   await writeJson('normalized_address', situs);
   await link('property_has_address', 'property', 'normalized_address');
   await link('normalized_address_has_source_http_request', 'normalized_address', detail);
 
   const location = {
-    latitude: parcel.Latitude, longitude: parcel.Longitude,
+    latitude: Number.isFinite(parcel.Latitude) && parcel.Latitude > 0 && parcel.Latitude <= 90 ? parcel.Latitude : null,
+    longitude: Number.isFinite(parcel.Longitude) && parcel.Longitude < 0 && parcel.Longitude >= -180 ? parcel.Longitude : null,
     township: null, range: null, section: null,
     block: /\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)\b/i.exec(parcel.LegalDescription)?.[1] || null,
     lot: /\bLOT\s+([A-Z0-9-]+)\b/i.exec(parcel.LegalDescription)?.[1] || null,
@@ -104,61 +137,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('lot_has_source_http_request', 'lot', detail);
   }
 
-  // SqftMain describes the main building, without a heated/gross area split.
-  // The assessor's aggregate bath count does not distinguish bathroom types.
-  async function layout(type, index, size, year) {
-    const name = 'layout_' + type.toLowerCase() + '_' + index;
-    await writeJson(name, {
-      space_type: type, space_type_index: String(index), size_square_feet: size,
-      built_year: year,
-      flooring_material_type: null,
-      has_windows: null,
-      window_design_type: null,
-      window_material_type: null,
-      window_treatment_type: null,
-      is_finished: true,
-      furnished: null,
-      paint_condition: null,
-      flooring_wear: null,
-      clutter_level: null,
-      visible_damage: null,
-      countertop_material: null,
-      cabinet_style: null,
-      fixture_finish_quality: null,
-      design_style: null,
-      natural_light_quality: null,
-      decor_elements: null,
-      pool_type: null,
-      pool_equipment: null,
-      spa_type: null,
-      safety_features: null,
-      view_type: null,
-      lighting_features: null,
-      condition_issues: null,
-      is_exterior: false,
-      pool_condition: null,
-      pool_surface_type: null,
-      pool_water_quality: null,
-    });
-    await link('property_has_layout', 'property', name);
-    await link('layout_has_source_http_request', name, detail);
-    return name;
-  }
+  // Layout requires explicit finished/exterior flags. Neither building
+  // area nor room counts establish these booleans in the assessor feed.
   const parts = parcel.SubParts?.length ? parcel.SubParts : [parcel];
-  let bedrooms = 0;
-  for (const [i, part] of parts.entries()) {
-    const size = positiveInteger(part.SqftMain);
-    if (!size) continue;
-    const building = await layout('Building', i + 1, size, positiveInteger(part.YearBuilt));
-    const count = positiveInteger(part.NumOfBeds);
-    for (let b = 0; b < count; b++) {
-      const bedroom = await layout('Bedroom', ++bedrooms, null, null);
-      await link('layout_has_layout', building, bedroom);
-    }
-  }
-
   const sewer = parcel.LotSewer === 'Y';
-  const central = parts.some(part => part.DesignType3rdDigit === 'Central Heat');
+  const central = parts.some(part => ['Central Heat', 'Central Refrigeration and Heat'].includes(part.DesignType3rdDigit));
   if (sewer || central) {
     await writeJson('utility', {
       public_utility_type: sewer ? 'SewerAvailable' : null,

@@ -1,13 +1,10 @@
-// An elephant-cli `prepare` workflow (CLI 2.5.0+): `list` searches a date range, `fetch`
-// saves one listed security deed's page images, joined into one PDF, as the capture "document".
-// Each CLI call is its own session, so both accept the disclaimer first, and `fetch` repeats
-// the day's search to find the record's row in the viewer.
+// Each approved session searches the clerk's security-deed index. List returns selectors only.
+// Fetch repeats the search and saves the clerk's single-record detail page and up to four lossless page images.
+import { createHash } from 'node:crypto'
+
 const root = 'https://superiorcourtclerk.cobbcounty.gov/LandmarkWeb'
 const resultsPath = '/Search/GetSearchResults'
-const resultsUrl = root + resultsPath
 const searchPath = '/search/index?theme=.blue&section=searchCriteriaDocuments&quickSearchSelection='
-/** @type {WeakMap<object,{date:string, rows:Map<string,{instrument:string,num:string}>}>} */
-const current = new WeakMap()
 const approval = 'Cobb requires params.disclaimerApproved === true'
 
 /** Form-encode fields as a browser does; the CLI's engine has no URLSearchParams. @param {Record<string,string>} fields */
@@ -57,7 +54,6 @@ async function reply(tools, path, fields) {
       (path !== searchPath && /id=["']idAcceptYes/i.test(sample)) ||
       (path !== searchPath && sample.length < 3000 && /disclaimer/i.test(sample)))
   ) {
-    current.delete(tools.session)
     tools.session.cobbAccepted = false
     throw Error('Cobb disclaimer session expired')
   }
@@ -73,8 +69,17 @@ async function reply(tools, path, fields) {
 /** @param {Context} input */
 async function open({ params, tools }) {
   if (params?.disclaimerApproved !== true) throw Error(approval)
+  if (Object.keys(params).some((k) => k !== 'disclaimerApproved'))
+    throw Error('Unexpected Cobb parameters')
   if (tools.session.cobbAccepted) return
   const $ = tools.cheerio.load(await request(tools, '/'))
+  // Only the reviewed clerk notice is covered by the explicit approval.
+  const notice = $('#disclaimer .modal-body').text().replace(/\s+/g, ' ').trim()
+  if (
+    createHash('sha256').update(notice).digest('hex') !==
+    '9031e123c2e1a7de19eb23ac82a768e17c876b34bd04fcffd93485e615e8f206'
+  )
+    throw Error('Changed Cobb disclaimer. Review required before acceptance')
   const button = $('#disclaimer #idAcceptYes')
   if (
     button.length !== 1 ||
@@ -107,93 +112,181 @@ async function open({ params, tools }) {
   tools.session.cobbAccepted = true
 }
 
-/** @typedef {{state:string, county:string, recordDate:string, instrumentNumber:string, requestIdentifier:string, docType:string, pageCount?:unknown, source:{vendor:string,docId?:string,rowNum?:string}}} Row */
-/**
- * Joins the page images into one PDF, saved as the capture "document". Throws on any failure:
- * "missing: ..." for a row that is not a Cobb security deed, anything else is worth retrying.
- * @param {CliFetchInput<Row>} input
- */
+function validDate(date) {
+  return (
+    typeof date === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(date) &&
+    Number.isFinite(Date.parse(date)) &&
+    new Date(date).toISOString().slice(0, 10) === date
+  )
+}
+
 export async function fetch({ params, tools: cli, input: row }) {
+  if (Object.keys(params ?? {}).some((k) => k !== 'disclaimerApproved'))
+    throw Error('Only the operator consent flag is accepted')
   if (!cli.capture) throw Error('fetch needs the CLI capture tools')
   const tools = session(cli)
-  const docId = row.source?.docId
+  const docId = row?.source?.docId
   if (params?.disclaimerApproved !== true) throw Error(approval)
   if (
+    !row ||
+    Object.keys(row).some(
+      (key) =>
+        ![
+          'state',
+          'county',
+          'docType',
+          'requestIdentifier',
+          'instrumentNumber',
+          'recordDate',
+          'source',
+        ].includes(key),
+    ) ||
     row.state !== 'GA' ||
     row.county !== 'cobb' ||
     row.docType !== 'SECURITY DEED' ||
+    typeof row.instrumentNumber !== 'string' ||
+    !validInstrument(row.instrumentNumber) ||
     row.requestIdentifier !== 'cobb-or:' + row.instrumentNumber ||
     row.source?.vendor !== 'landmark' ||
-    !/^\d{4}-\d\d-\d\d$/.test(row.recordDate) ||
-    !docId ||
+    Object.keys(row.source).some((key) => !['vendor', 'docId'].includes(key)) ||
+    !validDate(row.recordDate) ||
+    typeof docId !== 'string' ||
     !/^\d+$/.test(docId)
   )
     throw Error('missing: Invalid Cobb security deed')
   /** @type {CliReply[]} */
   const pages = []
-  try {
-    await open({ params, tools })
-    const date = row.recordDate
-    if (current.get(tools.session)?.date !== date) {
-      await search({ params, tools, window: { from: date, to: date } })
-    }
-    const match = current.get(tools.session)?.rows.get(docId)
-    if (!match || match.instrument !== row.instrumentNumber)
-      throw Error('Cobb search did not match')
-    const viewer = (
-      await request(tools, '/Document/Index', {
-        id: docId,
-        row: match.num,
-        time: new Date().toString(),
-        navigationType: '',
-      })
-    ).toString()
-    const count = Number(/var\s+imageCount\s*=\s*(\d+)\s*;/.exec(viewer)?.[1])
-    if (
-      !Number.isSafeInteger(count) ||
-      count < 1 ||
-      (row.pageCount != null && row.pageCount !== count)
+  const date = row.recordDate
+  const { match, truncated } = await search({
+    params,
+    tools,
+    window: { from: date, to: date },
+    docId,
+  })
+  if (
+    truncated ||
+    !match ||
+    match.selector.instrumentNumber !== row.instrumentNumber ||
+    match.selector.recordDate !== date ||
+    !match.rowNum
+  )
+    throw Error('Cobb search did not match a unique viewer row')
+  const viewer = await reply(tools, '/Document/Index', {
+    id: match.selector.source.docId,
+    row: match.rowNum,
+    time: new Date().toString(),
+    navigationType: '',
+  })
+  const text = viewer.body.toString()
+  const record = readRecord(tools.cheerio.load(text), text, docId, match.rowNum)
+  if (record.instrumentNumber !== row.instrumentNumber || record.recordDate !== date)
+    throw Error('Cobb detail does not match the selected record')
+  const { count } = record
+  const carousel = (
+    await request(
+      tools,
+      '/Document/DocumentImageCarouselImage2?documentId=' +
+        docId +
+        '&time=' +
+        encodeURIComponent(new Date().toString()),
     )
-      throw Error('Invalid Cobb image count')
-    const carousel = (
-      await request(
-        tools,
-        '/Document/DocumentImageCarouselImage2?documentId=' +
-          docId +
-          '&time=' +
-          encodeURIComponent(new Date().toString()),
-      )
-    ).toString()
-    const path = /["'](?:\/LandmarkWeb)?(\/Document\/GetDocumentImage\/?\?[^"']+)["']/i
-      .exec(carousel)?.[1]
-      .replaceAll('&amp;', '&')
-    if (!path) throw Error('Missing Cobb image URL')
-    const image = new URL(root + path)
-    const query = new URL(image.href.toLowerCase()).searchParams
+  ).toString()
+  const path = /["'](?:\/LandmarkWeb)?(\/Document\/GetDocumentImage\/?\?[^"']+)["']/i
+    .exec(carousel)?.[1]
+    .replaceAll('&amp;', '&')
+  if (!path) throw Error('Missing Cobb image URL')
+  const image = new URL(root + path)
+  const query = new URL(image.href.toLowerCase()).searchParams
+  if (
+    image.hash ||
+    /(?:token|session|cookie|passw|api[-_]?key|auth)/i.test(image.search) ||
+    query.getAll('documentid').join() !== docId ||
+    query.getAll('pagenum').join() !== '1' ||
+    !/[?&]pageNum=1(?:&|$)/.test(path)
+  )
+    throw Error('Stale Cobb image link')
+  for (let p = 1; p <= Math.min(4, count); p++) {
+    const page = await reply(tools, path.replace(/([?&]pageNum=)1(?=&|$)/, '$1' + p))
+    // A whole PNG: its signature and its final IEND chunk.
     if (
-      image.hash ||
-      query.getAll('documentid').join() !== docId ||
-      query.getAll('pagenum').join() !== '1' ||
-      !/[?&]pageNum=1(?:&|$)/.test(path)
+      page.body.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
+      page.body.subarray(-12).toString('hex') !== '0000000049454e44ae426082'
     )
-      throw Error('Stale Cobb image link')
-    for (let p = 1; p <= count; p++) {
-      const page = await reply(tools, path.replace(/([?&]pageNum=)1(?=&|$)/, '$1' + p))
-      // A whole PNG: its signature and its final IEND chunk.
-      if (
-        page.body.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
-        page.body.subarray(-12).toString('hex') !== '0000000049454e44ae426082'
-      )
-        throw Error('Incomplete Cobb page')
-      pages.push(page)
-    }
-  } catch (error) {
-    throw Error('Cobb document request failed', { cause: error })
+      throw Error('Incomplete Cobb page')
+    pages.push(page)
   }
-  // Only a complete page set is saved: nothing is written until every page has arrived.
-  const sourceUrl = root + '/Document/Index'
-  await savePdf(cli.capture, pdfFromPngs(pages.map((page) => page.body)), sourceUrl)
-  await saveRecord(cli.capture, row)
+  // Preserve the clerk's exact detail page. The search grid includes unrelated records.
+  await cli.capture.save('index-record', viewer)
+  // PNG isn't a lexicon source_document MIME type. A data URI preserves every source byte
+  // and the individual page request, without claiming the viewer served a generated PDF.
+  for (const [i, page] of pages.entries())
+    await saveText(cli.capture, 'page-' + (i + 1), page, 'data:image/png;base64,' + page.encoded)
+}
+
+// The navigation payload identifies the record and the row of the repeated search.
+// Validate both before trusting the page count or any of the clerk's fields.
+function readRecord($, text, docId, rowNum) {
+  const navigation = [...text.matchAll(/\bdata:\s*\{\s*id:\s*"(\d+)",\s*row:\s*"(\d+)",\s*time:/g)]
+  if (navigation.length !== 1 || navigation[0][1] !== docId || navigation[0][2] !== rowNum)
+    throw Error('Cobb viewer identity mismatch')
+  const values = (label) => {
+    const field = $('td.boldTD').filter(
+      (_, td) => $(td).text().replace(/\s+/g, ' ').trim() === label,
+    )
+    if (field.length > 1) throw Error('Duplicate Cobb detail field')
+    return (field.next('td').html() ?? '')
+      .split(/<br\s*\/?>/i)
+      .map((part) => $('<div>').html(part).text().replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  }
+  const value = (label) => {
+    const parts = values(label)
+    if (parts.length > 1) throw Error('Ambiguous Cobb detail field')
+    return parts[0] ?? ''
+  }
+  const citation = value('Book/Page')
+  const bookPage = /^(?:DE\s+)?(\d+)\s*\/\s*(\d+)$/.exec(citation)
+  const [, book, page] = bookPage ?? []
+  if (citation && (!bookPage || !/[1-9]/.test(book) || !/[1-9]/.test(page)))
+    throw Error('Invalid Cobb book/page')
+  const instrumentNumber = value('Instrument #') || (bookPage ? book + '-' + page : '')
+  const date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(value('Record Date'))
+  const recordDate = date && [date[3], date[1].padStart(2, '0'), date[2].padStart(2, '0')].join('-')
+  if (
+    value('Doc Type') !== 'SECURITY DEED' ||
+    !recordDate ||
+    !Number.isFinite(Date.parse(recordDate)) ||
+    new Date(recordDate).toISOString().slice(0, 10) !== recordDate ||
+    !/^[A-Z0-9][A-Z0-9._-]*$/i.test(instrumentNumber) ||
+    !/[1-9]/.test(instrumentNumber)
+  )
+    throw Error('Invalid Cobb security-deed detail')
+  const counts = [...text.matchAll(/var\s+imageCount\s*=\s*(\d+)\s*;/g)]
+  const count = Number(counts[0]?.[1])
+  if (
+    counts.length !== 1 ||
+    !Number.isSafeInteger(count) ||
+    count < 1 ||
+    count > 1000 ||
+    value('Number of Pages') !== String(count)
+  )
+    throw Error('Invalid Cobb image count')
+  return {
+    instrumentNumber,
+    recordDate,
+    book,
+    page,
+    count,
+    grantors: values('Grantor'),
+    legal: values('Doc. Legals'),
+    maturity: value('Maturity Date'),
+  }
+}
+
+async function saveText(capture, name, response, text) {
+  const body = Buffer.from(text)
+  await capture.save(name, { ...response, body, encoded: base64(body), type: 'text/plain' })
 }
 
 /** @param {string} iso */
@@ -202,64 +295,61 @@ function usDate(iso) {
   return [month, day, year].join('/')
 }
 
-/** @param {Tools} tools @param {Record<string,string>} raw @param {string} capturedAt @param {object} request */
-function indexRow(tools, raw, capturedAt, request) {
+function validInstrument(value) {
+  return /^[A-Z0-9][A-Z0-9._-]*$/i.test(value) && /[1-9]/.test(value)
+}
+
+function indexRow(tools, raw) {
   const id = /^doc_(\d+)(?:_(\d+))?$/.exec(raw.DT_RowId)
-  if (!id || !/^hidden_\d+/.test(raw[24])) throw Error('Unknown Cobb result layout')
-  const [, docId, rowNum] = id
-  /** @param {number} i */
-  function values(i) {
-    return String(raw[i] ?? '')
-      .replace(/^(nobreak_|hidden_|legalfield_|unclickable_)/i, '')
-      .split(/<div class=['"]nameSeperator['"]><\/div>/i)
-      .map((s) => tools.cheerio.load(s, null, false).text().trim())
-      .filter((s) => s && s !== '...')
+  if (!id || !id[2] || raw[24] !== 'hidden_' + id[1]) throw Error('Unknown Cobb result layout')
+  const value = (n) => {
+    const cell = String(raw[n] ?? '').replace(/^(nobreak_|hidden_|legalfield_|unclickable_)/i, '')
+    if (/nameSeperator/i.test(cell)) throw Error('Ambiguous Cobb index field')
+    return tools.cheerio.load(cell, null, false).text().trim()
   }
-  const date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(values(7)[0])
-  if (!date || values(8)[0] !== 'SECURITY DEED') throw Error('Unexpected Cobb record')
+  const date = /^(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(value(7))
+  if (!date || value(8) !== 'SECURITY DEED') throw Error('Unexpected Cobb record')
   const recordDate = [date[3], date[1].padStart(2, '0'), date[2].padStart(2, '0')].join('-')
-  const book = values(10)[0] || null,
-    page = values(11)[0] || null
-  const instrumentNumber = values(12)[0] || (book && page ? book + '-' + page : docId)
+  if (!validDate(recordDate)) throw Error('Invalid Cobb recording date')
+  // Cobb's older deeds are indexed by deed book and page. A viewer ID is never an instrument.
+  const book = value(10),
+    page = value(11)
+  const instrumentNumber =
+    value(12) ||
+    (/^\d+$/.test(book) && /^\d+$/.test(page) && /[1-9]/.test(book) && /[1-9]/.test(page)
+      ? book + '-' + page
+      : '')
+  if (!validInstrument(instrumentNumber)) throw Error('Missing Cobb recording identifier')
   return {
-    schemaVersion: 'elephant.mortgage-index.v1',
-    county: 'cobb',
-    state: 'GA',
-    requestIdentifier: 'cobb-or:' + instrumentNumber,
-    instrumentNumber,
-    recordDate,
-    docType: 'SECURITY DEED',
-    book,
-    page,
-    bookType: values(9)[0] || null,
-    pageCount: null,
-    parcelNumber: null,
-    grantors: values(5),
-    grantees: values(6),
-    legalDescriptions: values(15),
-    source: {
-      vendor: 'landmark',
-      key: 'doc:' + docId,
-      docId,
-      rowNum,
-      capturedAt,
-      record: { type: 'application/json', text: JSON.stringify(raw), url: resultsUrl, request },
+    rowNum: id[2],
+    selector: {
+      county: 'cobb',
+      state: 'GA',
+      docType: 'SECURITY DEED',
+      requestIdentifier: 'cobb-or:' + instrumentNumber,
+      instrumentNumber,
+      recordDate,
+      source: { vendor: 'landmark', docId: id[1] },
     },
   }
 }
 
 /** @param {CliListInput} input */
 export async function list({ from, to, params, tools }) {
-  return search({ params, tools: session(tools), window: { from, to }, docTypes: params?.docTypes })
+  if (Object.keys(params ?? {}).some((k) => k !== 'disclaimerApproved'))
+    throw Error('Only the operator consent flag is accepted')
+  return search({ params, tools: session(tools), window: { from, to } })
 }
 
 /** @param {ListInput} input */
-async function search({ params, tools, window, docTypes }) {
+async function search({ params, tools, window, docTypes, docId }) {
+  if (!validDate(window.from) || !validDate(window.to) || window.from > window.to)
+    throw Error('Invalid Cobb search range')
+  let match
   if (docTypes?.length && docTypes.join() !== 'SECURITY DEED')
     throw Error('Cobb only supports SECURITY DEED')
   await open({ params, tools })
   if (!tools.session.cobbForm) throw Error('Cobb search form unavailable')
-  current.delete(tools.session)
   const { doctype, cap } = tools.session.cobbForm
   await request(tools, '/Search/DocumentTypeSearch', {
     doctype,
@@ -271,7 +361,6 @@ async function search({ params, tools, window, docTypes }) {
     townName: '',
     mobileHomesOnly: 'false',
   })
-  const capturedAt = new Date().toISOString()
   const length = Math.min(500, cap)
   const rows = []
   let portalTotal = null
@@ -284,14 +373,8 @@ async function search({ params, tools, window, docTypes }) {
       'search[value]': '',
       'search[regex]': 'false',
     }
-    const reply = await request(tools, resultsPath, query)
-    const source = {
-      method: 'POST',
-      url: resultsUrl,
-      headers: { 'content-type': 'application/x-www-form-urlencoded' },
-      body: formBody(query),
-    }
-    const grid = JSON.parse(reply.toString())
+    const response = await reply(tools, resultsPath, query)
+    const grid = JSON.parse(response.body.toString())
     /** @type {Record<string,string>[]} */
     const data = grid.data ?? grid.aaData
     const total = grid.recordsTotal ?? grid.iTotalRecords
@@ -303,7 +386,11 @@ async function search({ params, tools, window, docTypes }) {
     )
       throw Error('Invalid Cobb results')
     portalTotal = Number(total)
-    rows.push(...data.map((raw) => indexRow(tools, raw, capturedAt, source)))
+    for (const raw of data) {
+      const item = indexRow(tools, raw)
+      if (docId && item.selector.source.docId === docId) match = item
+      rows.push(item.selector)
+    }
     if (data.length !== length || rows.length >= Math.min(cap, portalTotal)) break
   }
   if (
@@ -313,142 +400,7 @@ async function search({ params, tools, window, docTypes }) {
   )
     throw Error('Stale or duplicate Cobb records')
   const truncated = rows.length !== portalTotal || portalTotal >= cap
-  if (!truncated && window.from === window.to) {
-    current.set(tools.session, {
-      date: window.from,
-      rows: new Map(
-        rows.map((r) => [
-          r.source.docId,
-          { instrument: r.instrumentNumber, num: r.source.rowNum ?? '1' },
-        ]),
-      ),
-    })
-  }
-  return { rows, portalTotal, truncated }
-}
-
-/**
- * Joins PNG page images, in order, into one PDF with one image per page, so the mortgage
- * transform gets a single document. Opaque, non-interlaced PNGs go in without re-encoding: PDF
- * reads their compressed scanlines as they are. Others would need decompressing, which the CLI's
- * engine cannot do, so they fail. The same pages always give the same bytes.
- * @param {Uint8Array[]} pages
- */
-export function pdfFromPngs(pages) {
-  /** @type {(string | Uint8Array)[][]} */
-  const objects = [['<< /Type /Catalog /Pages 2 0 R >>'], []]
-  /** @type {string[]} */
-  const kids = []
-  for (const [i, png] of pages.entries()) {
-    const view = new DataView(png.buffer, png.byteOffset, png.byteLength)
-    /** @type {Record<string, Uint8Array>} */
-    const chunks = {}
-    /** @type {Uint8Array[]} */
-    const data = []
-    for (let at = 8; at + 12 <= png.length && !chunks.IEND;) {
-      const end = at + 8 + view.getUint32(at)
-      if (end + 4 > png.length) break
-      const tag = String.fromCharCode(...png.subarray(at + 4, at + 8))
-      if (tag === 'IDAT') data.push(png.subarray(at + 8, end))
-      else chunks[tag] = png.subarray(at + 8, end)
-      at = end + 4
-    }
-    const { IHDR, PLTE, tRNS, IEND, pHYs } = chunks
-    if (!IHDR || !data.length || !IEND) throw Error(`Page ${i + 1} is not a complete PNG`)
-    const header = new DataView(IHDR.buffer, IHDR.byteOffset, IHDR.byteLength)
-    const [width, height] = [header.getUint32(0), header.getUint32(4)]
-    const [bits, type, , , interlaced] = IHDR.subarray(8)
-    const space =
-      type === 0
-        ? '/DeviceGray'
-        : type === 2
-          ? '/DeviceRGB'
-          : type === 3 && PLTE
-            ? `[/Indexed /DeviceRGB ${PLTE.length / 3 - 1} <${Buffer.from(PLTE).toString('hex')}>]`
-            : null
-    if (!space || tRNS || interlaced || !width || !height)
-      throw Error(`Page ${i + 1} is a PNG type that cannot go into a PDF (type ${type})`)
-    // The scan's own resolution when it states one, or else US Letter width.
-    const size =
-      pHYs?.length === 9 && pHYs[8] === 1 ? new DataView(pHYs.buffer, pHYs.byteOffset) : null
-    const dpi = size && size.getUint32(0) === size.getUint32(4) ? size.getUint32(0) * 0.0254 : 0
-    const scale = dpi >= 50 && dpi <= 1200 ? 72 / dpi : 612 / width
-    const [w, h] = [width, height].map((n) => Math.round(n * scale * 100) / 100)
-    const draw = `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`
-    const length = data.reduce((sum, d) => sum + d.length, 0)
-    const id = objects.length + 1
-    objects.push(
-      [
-        `<< /Type /XObject /Subtype /Image /Width ${width} /Height ${height} /ColorSpace ${space} /BitsPerComponent ${bits} /Filter /FlateDecode /DecodeParms << /Predictor 15 /Colors ${type === 2 ? 3 : 1} /BitsPerComponent ${bits} /Columns ${width} >> /Length ${length} >>\nstream\n`,
-        ...data,
-        '\nendstream',
-      ],
-      [`<< /Length ${draw.length} >>\nstream\n${draw}\nendstream`],
-      [
-        `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 ${id} 0 R >> >> /Contents ${id + 1} 0 R >>`,
-      ],
-    )
-    kids.push(`${id + 2} 0 R`)
-  }
-  if (!kids.length) throw Error('No pages to join')
-  objects[1] = [`<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`]
-  /** @type {Uint8Array[]} */
-  const parts = []
-  let length = 0
-  /** @param {string | Uint8Array} part */
-  const add = (part) => {
-    const bytes = typeof part === 'string' ? Buffer.from(part) : part
-    parts.push(bytes)
-    length += bytes.length
-  }
-  add('%PDF-1.4\n')
-  const offsets = objects.map((body, i) => {
-    const offset = length
-    for (const part of [`${i + 1} 0 obj\n`, ...body, '\nendobj\n']) add(part)
-    return `${String(offset).padStart(10, '0')} 00000 n \n`
-  })
-  add(
-    `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${offsets.join('')}trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${length}\n%%EOF\n`,
-  )
-  return Buffer.concat(parts)
-}
-
-/**
- * Saves the joined PDF as the capture "document". @param {NonNullable<CliTools['capture']>} capture
- * @param {Buffer} body @param {string} sourceUrl
- */
-async function savePdf(capture, body, sourceUrl) {
-  await capture.save('document', {
-    status: 200,
-    headers: {},
-    type: 'application/pdf',
-    url: sourceUrl,
-    body,
-    encoded: base64(body),
-  })
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
-  })
+  return { rows, portalTotal, truncated, match }
 }
 
 /** The CLI's Buffer cannot encode base64. @param {Uint8Array} bytes */
