@@ -353,10 +353,9 @@ export function extract(input) {
     }
   }
   if (loan_amount === null) {
-    // Other instruments name the principal in their own words: credit lines, reverse
-    // mortgages, commercial and agency loans. Recording fees and taxes never use these phrases.
+    // Require wording for the debt itself. A facility limit does not establish a principal.
     const m = new RegExp(
-      String.raw`(?:principal (?:amou\w*|sum|balance)|Note Amount|in the (?:sum|amount) of|credit limit|Maximum Principal Balance|Maximum Credit)[^$]{0,140}?\$\s?` +
+      String.raw`(?:(?<!maximum )principal (?:amou\w*|sum|balance)|Note Amount|in the (?:sum|amount) of)[^$]{0,140}?\$\s?` +
         MONEY,
       'i',
     ).exec(flat)
@@ -2039,8 +2038,7 @@ function recordedTerms(loan, pages) {
   if (second && investment) throw Error('Conflicting occupancy riders')
   if (second) loan.occupancy = 'SecondHome'
   if (investment) loan.occupancy = 'Investment'
-  if (found(/\b(?:equity line of credit|credit line deed of trust)\b/i) &&
-      found(/\bmaximum principal\b/i))
+  if (found(/\b(?:HELOC|line of credit|credit (?:line|limit)|revolving credit|maximum (?:principal|credit|indebtedness))\b/i))
     loan.loan_amount = loan.note_amount = null
 }
 

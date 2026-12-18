@@ -16,10 +16,10 @@ Elephant CLI {version} · {fresh}/{attempted} · {replayed} replays · {uploads}
 
 {How were list inputs checked byte for byte? Which original instruments, OCR pages (1–4 only) and principal clauses support the loan amounts? Report missing evidence, conflict tests and field reconciliation.}
 
-## Independent address CID check
+## Same-property address CID check
 
-{Compare only after hashing. Give five samples per group where available. Link each verified IPFS output. Show full relationship target CIDs, including every loan. Mark no overlap, missing evidence, mismatches and restricted uploads explicitly.}
+{Use one row per property for five distinct properties. Compare all five groups after hashing. Show every loan, full linked address CIDs and any differing fields. Mark missing groups, replays and blocked uploads. Link verified IPFS outputs. Count only complete five-group matches.}
 
-| Address observed independently | County | Tax | Sales | Permit | Mortgage | Shared CID or discrepancy |
+| Same street and unit | County | Tax | Sales | Permit | Mortgage | Shared CID or discrepancy |
 | --- | --- | --- | --- | --- | --- | --- |
 | {address} | {link} | {link} | {link} | {link} | {link} | {CID or outcome} |

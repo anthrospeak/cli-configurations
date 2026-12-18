@@ -190,11 +190,36 @@ function tidyLender(value) {
   if (!v || /^an?\s+(?!&)|organized and existing/i.test(v)) return null
   return v.replace(/[^A-Za-z]/g, '').length >= 5 ? v : null
 }
-var MONEY = String.raw`(\d{1,3}(?:\s?[.,]\s?\d{3})+|\d{4,9})(?:\s?[.,/]\s?(\d{1,2}))?(?!\d)`
-function amountOf(whole, decimals) {
-  const value = Number(whole.replace(/\D/g, '') + '.' + (decimals?.length === 2 ? decimals : '00'))
-  return value >= 1e3 ? value : null
+// A ceiling on future draws does not establish a funded principal or a note.
+function creditFacility(text) {
+  return /\b(?:HELOC|line of credit|credit (?:line|limit)|revolving (?:credit|line)|open end (?:line|credit)|maximum (?:principal|credit|indebtedness)|reverse mortgage)\b/i.test(
+    text.replace(/[\s‐‑–—-]+/g, ' '),
+  )
 }
+
+function principal(text) {
+  if (creditFacility(text)) return null
+  const values = new Set()
+  // Require the repayment clause or an explicit principal label. A bare dollar
+  // figure, recording fee, outstanding balance or reference to a prior loan is insufficient.
+  const label = /\b(?:borrower owes lender|to pay lender|principal (?:sum|amount)|note amount)\b/gi
+  for (const match of text.matchAll(label)) {
+    const before = text.slice(Math.max(0, match.index - 70), match.index)
+    if (/\b(?:prior|previous|existing|maximum|outstanding|unpaid|not to exceed)\b[^.;]*$/i.test(before))
+      continue
+    const clause = text
+      .slice(match.index + match[0].length, match.index + match[0].length + 320)
+      .split(/\b(?:fees?|taxes|late charge|interest|escrow|balance|credit|maximum|prior loan|not to exceed)\b/i)[0]
+    const money = /\$\s*((?:\d{1,3}(?:,\s*\d{3})+|\d+)(?:\.\s*\d{2})?)(?![\d,.])/g
+    for (const amount of clause.matchAll(money)) {
+      const value = Number(amount[1].replace(/[,\s]/g, ''))
+      if (Number.isFinite(value) && value > 0) values.add(value)
+    }
+  }
+  if (values.size > 1) throw Error('Conflicting recorded principal amounts')
+  return [...values][0] ?? null
+}
+
 function extract(input) {
   const text = deaccent(input)
   const flat = text.replace(/\s+/g, ' ')
@@ -207,50 +232,7 @@ function extract(input) {
   }
   mins.sort((x, y) => Number(y.label) - Number(x.label) || x.at - y.at)
   const mers_min = mins[0]?.digits ?? null
-  let loan_amount = null
-  const us = new RegExp(
-    String.raw`U\.?\s?S\.?(?!\.?\s?C\b)[^\d$]{0,4}[$S]\s*` + MONEY,
-    // OCR may read "$" as "S"
-  ).exec(flat)
-  if (us) loan_amount = amountOf(us[1], us[2])
-  if (loan_amount === null) {
-    const lost = /Dollars\s*\(?\s*U\.?\s?S\.?\s*\$\s*(?!\s*\d)/i.exec(flat)
-    if (lost) loan_amount = amountInWords(flat.slice(Math.max(0, lost.index - 260), lost.index + 7))
-  }
-  if (loan_amount === null) {
-    const n = /promissory note|"Note" means/i.exec(flat)
-    if (n) {
-      const window = flat.slice(n.index, n.index + 900).split(/later than|"Riders"/i)[0]
-      const m2 = new RegExp(String.raw`\$\s?` + MONEY).exec(window)
-      if (m2) loan_amount = amountOf(m2[1], m2[2])
-    }
-  }
-  if (loan_amount === null) {
-    const m2 = new RegExp(
-      String.raw`(?:principal (?:amou\w*|sum|balance)|Note Amount|in the (?:sum|amount) of|credit limit|Maximum Principal Balance|Maximum Credit)[^$]{0,140}?\$\s?` +
-        MONEY,
-      'i',
-    ).exec(flat)
-    if (m2) loan_amount = amountOf(m2[1], m2[2])
-  }
-  if (loan_amount === null) {
-    for (const m2 of flat.matchAll(
-      new RegExp(
-        // "Dollars (U.S. $1,000.00)", "dollars & no cents (U.S. ) 146,000.00)" (the $ read as a
-        // bracket): safe only because the words must equal the figures.
-        String.raw`Dollars(?:\s*(?:&|and)\s*no\s*cents)?\W{0,8}(?:U\.?\s?S\.?\s*)?[$)(]?\s?` +
-          MONEY,
-        'gi',
-      ),
-    )) {
-      const value = amountOf(m2[1], m2[2])
-      const words = amountInWords(flat.slice(Math.max(0, m2.index - 260), m2.index + 7))
-      if (value !== null && words !== null && Math.abs(words - value) < 0.5) {
-        loan_amount = value
-        break
-      }
-    }
-  }
+  const loan_amount = principal(flat)
   const dated = flat.replace(
     /\b(\d{1,2})\s*(?:st|nd|rd|th)?\s+day\s+of\s+([A-Za-z]{3,10})\.?,?\s*(\d{4})/gi,
     '$2 $1, $3',
@@ -1289,6 +1271,15 @@ async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelations
   )
     throw Error('No readable security instrument title')
   const { fields, checks } = record(pages, recordDate)
+  // A credit clause may occur after the definition pages or be clear to only one engine.
+  if (
+    pages.some((page) =>
+      Object.values(page).some((s) => typeof s === 'string' && creditFacility(s)),
+    )
+  ) {
+    fields.loan_amount = null
+    fields.note_amount = null
+  }
   if (
     checks.dates === 'fail' ||
     checks.engines === 'fail' ||
