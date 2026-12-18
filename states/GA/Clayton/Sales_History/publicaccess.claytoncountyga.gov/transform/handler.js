@@ -8,8 +8,12 @@ function street(line) {
   const tokens = upper(line).replace(/\./g, '').split(' ')
   const street_number = tokens.shift()
   if (
-    !/^\d+[A-Z]?$/.test(street_number) ||
+    !/^[1-9]\d*[A-Z]?$/.test(street_number) ||
     !tokens.length ||
+    !/[A-Z]/.test(tokens.join('')) ||
+    /\b(?:UNASSIGNED|UNKNOWN|NONE|NULL|TBD|VACANT|NO ADDRESS|UNAVAILABLE|N\/A|UNDETERMINED|NOT ASSIGNED|UNNAMED)\b|[,&/]/.test(
+      upper(line),
+    ) ||
     /\b(APT|STE|UNIT|SUITE)\b|#/.test(upper(line))
   )
     throw Error('Expected an unambiguous street without a unit')
@@ -62,51 +66,6 @@ function date(s) {
   return raw
 }
 
-async function context({ input, readCapture, writeJson, writeRelationship }) {
-  const captures = input.captures.captures
-  const req = (n) => captures.find((c) => c.name === n).request
-  const data = JSON.parse(await readCapture('gis'))
-  const feature = data.features?.[0]
-  const row = feature?.attributes
-  const id = row?.parcelid
-  if (
-    !id ||
-    data.features.length !== 1 ||
-    data.exceededTransferLimit ||
-    req('gis').multiValueQueryString.where[0] !== "parcelid='" + id + "'" ||
-    (input.parcel && input.parcel.parcel_identifier !== id) ||
-    upper(row.siteaddres) !== upper(row.streetno + ' ' + row.streetname) ||
-    !row.sitecity ||
-    !/^\d{5}$/.test(row.sitezip5)
-  )
-    throw Error('Conflicting or incomplete Clayton parcel')
-  const link = (type, from, to) =>
-    writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
-  const source = (n) => 'source_http_request_' + n.replace(/-/g, '_')
-  for (const { name, request } of captures) {
-    await writeJson(source(name), request)
-    const doc = input.capture_documents?.[name]
-    if (doc) await link('source_http_request_has_source_document', source(name), doc)
-  }
-  async function emit(type, name, fields, ...sources) {
-    await writeJson(name, fields)
-    for (const n of sources) await link(type + '_has_source_http_request', name, source(n))
-  }
-  const address = {
-    ...street(row.siteaddres),
-    city_name: upper(row.sitecity),
-    postal_code: row.sitezip5,
-    plus_four_postal_code: null,
-    state_code: 'GA',
-    country_code: 'US',
-    county_name: 'Clayton',
-    route_number: null,
-    unit_identifier: null,
-  }
-  await emit('normalized_address', 'normalized_address', address, 'gis')
-  return { emit, link, row, feature, id, req, address, captures }
-}
-
 function number(value) {
   const text = tidy(value).replace(/[$,]/g, '')
   if (!text) return null
@@ -114,30 +73,76 @@ function number(value) {
     throw Error('Invalid county number')
   return Number(text)
 }
-async function cards(ctx) {
-  const c = await context(ctx)
-  const { id, req, row, emit, link } = c
+
+const root = 'https://publicaccess.claytoncountyga.gov'
+async function cards({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  const required = ['residential', 'report', 'transfers']
+  const names = new Set(captures.map((c) => c.name))
+  if (
+    names.size !== captures.length ||
+    required.some((key) => !names.has(key)) ||
+    captures.some((c) => !required.includes(c.name))
+  )
+    throw Error('Incomplete or unexpected Clayton capture set')
+  const req = (n) => captures.find((c) => c.name === n).request
   const tables = {}
-  let year
-  for (const { name: key } of c.captures) {
-    const name = key.replace(/-/g, '_')
-    if (name === 'gis') continue
-    const q = req(key).multiValueQueryString
-    const $ = load(await ctx.readCapture(key))
+  let id, year, site, primary
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
+  const source = (n) => 'source_http_request_' + n.replace(/-/g, '_')
+  async function emit(type, name, fields, ...sources) {
+    await writeJson(name, fields)
+    for (const n of sources) await link(type + '_has_source_http_request', name, source(n))
+  }
+  for (const { name: key, request } of captures) {
+    if (request.method !== 'GET' || !request.url.startsWith(root + '/'))
+      throw Error('Unexpected Clayton request')
+    await writeJson(source(key), request)
+    const doc = input.capture_documents?.[key]
+    if (doc) await link('source_http_request_has_source_document', source(key), doc)
+    if (key === 'report' || key === 'transfers') continue
+    const q = request.multiValueQueryString
+    const $ = load(await readCapture(key))
+    const prior = /^dek-profile-(\d{4})$/.exec(key)?.[1]
+    const mode = prior ? 'dek_profile' : key.replace(/-/g, '_')
+    const pin = $('#hdXPin').attr('value')
+    const line = $('h1 td.DataletHeaderBottom[align="right"]')
+    const current = upper(line.text())
+    const y = $('#hdXTaxYr').attr('value')
     if (
-      q.mode[0] !== name ||
-      q.pin[0] !== id ||
-      $('#hdXPin').attr('value') !== id ||
-      tidy($('h1 td.DataletHeaderTop').first().text()) !== 'PARID: ' + id ||
-      upper($('h1 td.DataletHeaderBottom').last().text()) !== upper(row.siteaddres) ||
-      upper($('input[name="hdMode"]').attr('value')) !== upper(name)
+      request.url !== root + '/Datalets/Datalet.aspx' ||
+      !/^\d{5}[A-Z]? [A-Z0-9]{4,7}$/.test(pin) ||
+      String(q.pin) !== pin ||
+      $('#hdPin').attr('value') !== pin ||
+      tidy($('h1 td.DataletHeaderTop').first().text()) !== 'PARID: ' + pin ||
+      String(q.mode) !== mode ||
+      $('#hdMode').attr('value') !== upper(mode) ||
+      line.length !== 1 ||
+      !current ||
+      (id && id !== pin) ||
+      (site && site !== current) ||
+      !/^\d{4}$/.test(y) ||
+      $('#hdTaxYear').attr('value') !== y ||
+      (prior || year || y) !== y ||
+      q.taxyr?.[0] !== prior
     )
-      throw Error('Wrong parcel, street or card mode for ' + name)
-    const cardYear = number($('#hdXTaxYr').attr('value'))
-    if (!cardYear || (year && year !== cardYear)) throw Error('Mismatched tax years')
-    year = cardYear
-    if (!$('div[id^="datalet_div"]').length && !/-- No Data --/.test($('.holder').text()))
+      throw Error('Wrong parcel, address, mode or year for ' + key)
+    if (!prior && (!year || key === required[0])) {
+      primary = key
+      year = y
+    }
+    id = pin
+    site = current
+    if (
+      !$('div[id^="datalet_div"]').length &&
+      !(
+        ['oby', 'permits_summary', 'tax_by_authority'].includes(mode) &&
+        /-- No Data --/.test($('.holder').text())
+      )
+    )
       throw Error('Missing parcel tables')
+    const sections = {}
     $('div[id^="datalet_div"]').each((_, div) => {
       const key = $(div).attr('name')
       const rows = []
@@ -150,110 +155,146 @@ async function cards(ctx) {
             .map((td) => tidy($(td).text()))
           if (cells.some(Boolean)) rows.push(cells)
         })
-      if (tables[key]) throw Error('Ambiguous data section ' + key)
-      tables[key] = rows
+      if (sections[key] || (!prior && tables[key])) throw Error('Duplicate section ' + key)
+      sections[key] = rows
+      if (!prior) tables[key] = rows
     })
   }
+  if (!id || !year) throw Error('Missing parcel')
   const fields = (k) => Object.fromEntries(tables[k] || [])
-  const rows = (k) => (tables[k] || []).slice(1).filter((a) => !/^Total:?$/i.test(a[0]))
+
+  // The right-hand parcel header supplies the situs street. The owner table gives mailing data only.
+  await emit(
+    'normalized_address',
+    'normalized_address',
+    {
+      ...street(site),
+      city_name: null,
+      postal_code: null,
+      plus_four_postal_code: null,
+      state_code: 'GA',
+      country_code: 'US',
+      county_name: 'Clayton',
+      route_number: null,
+      unit_identifier: null,
+    },
+    primary,
+  )
   async function property(extra = {}, ...sources) {
-    const single = upper(row.landused) === 'RESIDENTIAL 1 FAMILY'
     await emit(
       'property',
       'property',
       {
         parcel_identifier: id,
-        property_type: single ? 'SingleFamily' : 'LandParcel',
-        ...(single ? { property_usage_type: 'Residential', number_of_units: 1 } : {}),
-        property_legal_description_text: tidy(row.lot) || null,
-        subdivision: tidy(row.subdname) || null,
+        property_type: 'LandParcel',
+        property_legal_description_text: null,
         ...extra,
       },
-      'gis',
-      ...sources,
+      ...new Set([primary, ...sources]),
     )
     await link('property_has_address', 'property', 'normalized_address')
-    const point = c.feature.centroid
-    if (
-      !Number.isFinite(point?.x) ||
-      !Number.isFinite(point?.y) ||
-      point.x < -85 ||
-      point.x > -83 ||
-      point.y < 33 ||
-      point.y > 34
-    )
-      throw Error('Invalid geographic centroid')
+    // Required location relation. The header gives no survey or plat fields.
     await emit(
       'location',
       'location',
-      {
-        longitude: point.x,
-        latitude: point.y,
-        township: null,
-        range: null,
-        section: null,
-        block: null,
-        lot: /^LOT (\d+[A-Z]?)$/.exec(upper(row.lot))?.[1] || null,
-      },
-      'gis',
+      { township: null, range: null, section: null, block: null },
+      primary,
     )
     await link('property_has_location', 'property', 'location')
   }
-  async function file(mode, label) {
-    await emit(
-      'file',
-      'file',
-      {
-        name: 'Clayton County ' + label + ' ' + id,
-        original_url:
-          req(mode.replace(/_/g, '-')).url +
-          '?mode=' +
-          mode +
-          '&UseSearch=no&pin=' +
-          encodeURIComponent(id),
-      },
-      mode,
-    )
-    await link('property_has_file', 'property', 'file')
-  }
-  return { ...c, fields, rows, year, property, file }
+
+  return { fields, year: +year, property, id, emit, link, req, readCapture }
 }
 
-// The residence card and the earlier GIS snapshot each report one transfer.
-// Coalesce identical sales. Never mix the older deed citation into a newer sale.
-async function transfers({ row, fields, emit, link }) {
-  const current = fields('APPEAL_SALE_INFO')
-  const records = new Map()
-  function add(day, price, source) {
-    if (!day) return
-    const entry = records.get(day) || { sale: { ownership_transfer_date: day }, sources: [] }
-    if (price > 0) {
-      if (entry.sale.purchase_price_amount && price !== entry.sale.purchase_price_amount)
-        throw Error('Conflicting consideration')
-      entry.sale.purchase_price_amount = price
-    }
-    entry.sources.push(source)
-    records.set(day, entry)
-  }
-  add(date(current['Latest Sale Date']), number(current['Sale Price']), 'residential')
-  if (row.saledate)
-    add(
-      date(String(row.saledate).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')),
-      number(row.saleprice),
-      'gis',
+// CSVSales includes separate instruments even when dates and consideration coincide.
+async function transfers({ readCapture, req, fields, year, id, emit, link }) {
+  const report = req('report'),
+    download = req('transfers')
+  const q = report.multiValueQueryString
+  const token = download.multiValueQueryString.d
+  const page = load(await readCapture('report'))
+  if (
+    report.url !== root + '/reports/ShowReport.aspx' ||
+    String(q.parid) !== id ||
+    String(q.taxyr) !== String(year) ||
+    String(q.reportClass) !== 'CSVSales' ||
+    download.url !== root + '/reports/showreport.aspx' ||
+    String(download.multiValueQueryString.internal) !== 'csv' ||
+    !/^[a-f0-9-]{36}$/i.test(String(token)) ||
+    page('body').attr('onload') !== "window.location = 'showreport.aspx?internal=csv&d=" + token + "'"
+  )
+    throw Error('Mismatched parcel export')
+  const lines = (await readCapture('transfers')).trim().split(/\r?\n/)
+  if (
+    lines.shift() !== '"parid","sale_date","sale_price","sale_key","book","page","grantor","grantee"' ||
+    !lines.length
+  )
+    throw Error('Missing Sales CSV')
+  const seen = new Set()
+  const sales = lines
+    .map((line) => {
+      const parts = line.match(/"(?:[^"]|"")*"/g)
+      if (parts?.length !== 8 || parts.join(',') !== line) throw Error('Unrecognized transfer row')
+      const [pin, when, amount, key, book, page, grantor, grantee] = parts.map((s) =>
+        tidy(s.slice(1, -1).replace(/""/g, '"')),
+      )
+      const day = date(when.replace(/ 12:00:00 AM$/, ''))
+      const price = number(amount)
+      if (pin !== id || !day || !/^\d+$/.test(key) || seen.has(key) || price < 0)
+        throw Error('Invalid or conflicting transfer')
+      seen.add(key)
+      return { day, price, key, book, page, grantor, grantee }
+    })
+    .sort((a, b) => (a.day === b.day ? b.key.localeCompare(a.key) : b.day.localeCompare(a.day)))
+  const latest = fields('APPEAL_SALE_INFO')
+  const day = date(latest['Latest Sale Date']),
+    price = number(latest['Sale Price'])
+  if (sales[0].day !== day || sales.filter((s) => s.day === day && s.price === price).length !== 1)
+    throw Error('Conflicting latest sale')
+  const latestIndex = sales.findIndex((s) => s.day === day && s.price === price)
+  if (latestIndex > 0) sales.unshift(...sales.splice(latestIndex, 1))
+  await emit(
+    'file',
+    'file',
+    {
+      name: 'Clayton County Sales ' + id,
+      original_url:
+        report.url +
+        '?reportClass=CSVSales&parid=' +
+        encodeURIComponent(id) +
+        '&taxyr=' +
+        year +
+        '&jur=000&internal=',
+    },
+    'report',
+    'transfers',
+  )
+  await link('property_has_file', 'property', 'file')
+  for (const [i, s] of sales.entries()) {
+    const name = 'sales_history_' + s.key
+    const facts = { ownership_transfer_date: s.day }
+    if (s.price !== null) facts.purchase_price_amount = s.price
+    await emit(
+      'sales_history',
+      name,
+      facts,
+      'transfers',
+      ...(s.day === day && s.price === price ? ['residential'] : []),
     )
-  if (!records.size) throw Error('No dated transfer')
-  for (const [i, day] of [...records.keys()].sort().reverse().entries()) {
-    const { sale, sources } = records.get(day)
-    const name = 'sales_history_' + i
-    await emit('sales_history', name, sale, ...sources)
     if (i === 0) await link('property_has_sales_history', 'property', name)
-    if (sources.includes('residential')) await link('sales_history_has_file', name, 'file')
+    if (i === 0) await link('sales_history_has_file', name, 'file')
   }
 }
+
 export async function handler(ctx) {
   const c = await cards(ctx)
-  await c.property()
-  await c.file('residential', 'assessor sale information')
+  const home = c.fields('RESIDENTIAL')
+  if (number(home.Year) !== c.year) throw Error('Conflicting residential year')
+  const built = number(home['Year Built'])
+  await c.property({
+    property_usage_type: 'Residential',
+    ...(built > 0 && built <= c.year ? { property_structure_built_year: built } : {}),
+    ...(home['% Complete'] === '100%' ? { build_status: 'Improved' } : {}),
+  })
   await transfers(c)
 }

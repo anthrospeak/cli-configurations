@@ -1,67 +1,81 @@
-// Clayton County encodes the district and land lot in the first five digits.
-function pin(row) {
-  const ids = [row.parcel_id, row.source_identifier, row.parcel?.parcel_identifier].filter(
-    (v) => v != null,
-  )
+export async function fetch({ input, params = {}, tools }) {
+  const id = input?.parcel_id
   if (
-    !ids.length ||
-    (typeof row.request_identifier === 'string' && /^\d{5}[A-Z]? /i.test(row.request_identifier))
+    Object.keys(params).length ||
+    typeof id !== 'string' ||
+    Object.keys(input).length !== 1 ||
+    !/^\d{5}[A-Z]? [A-Z0-9]{4,7}$/.test(id)
   )
-    ids.push(row.request_identifier)
-  const seedQuery =
-    typeof row.multiValueQueryString === 'string'
-      ? JSON.parse(row.multiValueQueryString)
-      : row.multiValueQueryString
-  if (seedQuery?.where) {
-    const where = seedQuery.where
-    const fromSeed =
-      Array.isArray(where) && where.length === 1 && /^parcelid\s*=\s*'([^']+)'$/i.exec(where[0])
-    if (!fromSeed) throw Error('Ambiguous parcel seed')
-    ids.push(fromSeed[1])
-  }
-  if (
-    ids.some((v) => typeof v !== 'string' || !/^\d{5}[A-Z]? [A-Z0-9]{4,7}$/.test(v.trim().toUpperCase()))
-  )
-    throw Error('Expected a Clayton parcel identifier, including the internal space')
-  const unique = [...new Set(ids.map((v) => v.trim().toUpperCase()))]
-  if (unique.length !== 1) throw Error('Conflicting parcel IDs')
-  return unique[0]
-}
-
-export async function fetch({ input, tools }) {
-  const id = pin(input)
-  const parcel = await tools.http.request({
-    method: 'GET',
-    url: 'https://services5.arcgis.com/m528W8U8YDYeMPrQ/arcgis/rest/services/Basemap/FeatureServer/15/query',
-    multiValueQueryString: {
-      where: ["parcelid='" + id + "'"],
-      outFields: [
-        'parcelid,siteaddres,streetno,streetname,sitecity,sitezip5,lot,landused,subdname,saledate,saleprice',
-      ],
-      returnGeometry: ['false'],
-      returnCentroid: ['true'],
-      outSR: ['4326'],
-      f: ['json'],
-    },
-  })
-  if (parcel.status !== 200) throw Error('GIS HTTP ' + parcel.status)
-  const data = parcel.json()
-  if (
-    data.exceededTransferLimit ||
-    data.features?.length !== 1 ||
-    data.features[0].attributes.parcelid !== id
-  )
-    throw Error('Missing or ambiguous Clayton parcel')
-  await tools.capture.save('gis', parcel)
-
-  for (const mode of ['residential']) {
+    throw Error('Expected only parcel_id with the internal space')
+  const root = 'https://publicaccess.claytoncountyga.gov'
+  let street, year
+  async function card(mode, prior) {
     const page = await tools.http.request({
       method: 'GET',
-      url: 'https://publicaccess.claytoncountyga.gov/Datalets/Datalet.aspx',
-      multiValueQueryString: { mode: [mode], UseSearch: ['no'], pin: [id] },
+      url: root + '/Datalets/Datalet.aspx',
+      multiValueQueryString: {
+        mode: [mode],
+        UseSearch: ['no'],
+        pin: [id],
+        ...(prior ? { taxyr: [prior] } : {}),
+      },
     })
-    if (page.status !== 200 || !page.body.toString().includes('PARID: ' + id + '<'))
-      throw Error('Missing or conflicting Clayton ' + mode + ' card')
-    await tools.capture.save(mode.replace(/_/g, '-'), page)
+    if (page.status !== 200) throw Error('Clayton HTTP ' + page.status)
+    const $ = tools.cheerio.load(page.text())
+    const tidy = (s) => s.replace(/\s+/g, ' ').trim()
+    const site = tidy($('h1 td.DataletHeaderBottom[align="right"]').text()).toUpperCase()
+    const y = $('#hdXTaxYr').attr('value')
+    if (
+      $('#hdXPin').attr('value') !== id ||
+      $('#hdPin').attr('value') !== id ||
+      tidy($('h1 td.DataletHeaderTop').first().text()) !== 'PARID: ' + id ||
+      $('#hdMode').attr('value') !== mode.toUpperCase() ||
+      !/^\d{4}$/.test(y) ||
+      (prior || year || y) !== y ||
+      !/^[1-9]\d*[A-Z]? [A-Z0-9]/.test(site) ||
+      /\b(?:UNKNOWN|UNASSIGNED|TBD|NONE|NULL|VACANT|NO ADDRESS|N\/A)\b/.test(site) ||
+      (street && street !== site)
+    )
+      throw Error('Missing or conflicting Clayton ' + mode + ' record')
+    year = year || y
+    street = site
+    await tools.capture.save(mode.replace(/_/g, '-') + (prior ? '-' + prior : ''), page)
+    return $
   }
+  for (const mode of ['residential']) {
+    const $ = await card(mode)
+  }
+
+  // The parcel's Sales report is generated and retrieved in one CLI cookie jar.
+  const report = await tools.http.request({
+    method: 'GET',
+    url: root + '/reports/ShowReport.aspx',
+    multiValueQueryString: {
+      reportClass: ['CSVSales'],
+      parid: [id],
+      taxyr: [year],
+      jur: ['000'],
+      internal: [''],
+    },
+  })
+  if (report.status !== 200) throw Error('Missing Sales report')
+  const location = tools.cheerio.load(report.text())('body').attr('onload')
+  const key = /^window\.location = 'showreport\.aspx\?internal=csv&d=([0-9a-f-]{36})'$/i.exec(
+    location,
+  )?.[1]
+  if (!key) throw Error('Unexpected Sales export')
+  await tools.capture.save('report', report)
+  const csv = await tools.http.request({
+    method: 'GET',
+    url: root + '/reports/showreport.aspx',
+    multiValueQueryString: { internal: ['csv'], d: [key] },
+  })
+  const lines = csv.text().trim().split(/\r?\n/)
+  if (
+    csv.status !== 200 ||
+    lines.length < 2 ||
+    lines.slice(1).some((line) => !line.startsWith('"' + id + '",'))
+  )
+    throw Error('Missing or conflicting exported parcel')
+  await tools.capture.save('transfers', csv)
 }
