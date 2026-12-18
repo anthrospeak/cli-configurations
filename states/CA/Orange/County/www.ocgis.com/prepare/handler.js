@@ -1,127 +1,105 @@
-const layers = 'https://www.ocgis.com/arcpub/rest/services/Map_Layers/'
-function assessmentNumber(input) {
-  const ids = [
-    input.parcel_id,
-    input.parcel?.parcel_identifier,
-    input.property?.parcel_identifier,
-    input.source_identifier,
-  ].filter((x) => x != null)
-  if (!ids.length || /^(?:\d{8}|\d{3}-\d{3}-\d{2})$/.test(input.request_identifier))
-    ids.push(input.request_identifier)
-  if (ids.some((x) => typeof x !== 'string' || !/^(?:\d{8}|\d{3}-\d{3}-\d{2})$/.test(x)))
-    throw Error('Expected an Orange County APN string')
-  const apn = ids[0].replace(/-/g, '')
-  if (ids.some((x) => x.replace(/-/g, '') !== apn))
-    throw Error('Conflicting input parcel identifiers')
-  return apn
+const layer = 'https://www.ocgis.com/arcpub/rest/services/Map_Layers/Parcels/FeatureServer/0'
+function street(raw, city, zip = null) {
+  const line = raw.trim().toUpperCase().replace(/\s+/g, ' ')
+  const match = /^([1-9]\d*) ([A-Z0-9' -]+?)(?: (?:APT |UNIT |STE |# ?)([A-Z0-9-]+))?$/.exec(line)
+  if (
+    !match ||
+    /\b(?:UNKNOWN|UNK|UNASSIGNED|UNAVAILABLE|VACANT|NONE|NULL|TBD|SITUS|ADDRESS|PENDING|UNNAMED|UNDETERMINED|NOT ASSIGNED|NO STREET|NO NAME|NA|PO BOX|MULTIPLE|VARIOUS|TEST)\b/.test(
+      match[2],
+    ) ||
+    /\b(?:APT|UNIT|STE|SUITE|LOT|BLDG)\b/.test(match[2]) ||
+    /^(?:NONE|NA|UNKNOWN|0+)$/.test(match[3])
+  )
+    throw Error('Missing or ambiguous situs')
+  const parts = match[2].split(' ')
+  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
+  const post = parts.length > 2 && direction.test(parts[parts.length - 1]) ? parts.pop() : null
+  const suffix =
+    'St Ave Way Rd Dr Ct Pl Ln Cir Blvd Pkwy Trl Hwy Ter Loop Sq Aly Vis Plz Path Cv Pt Grv Holw Cor Row Walk Park'
+      .split(' ')
+      .find((v) => v.toUpperCase() === parts[parts.length - 1])
+  if (suffix && parts.length > 1) parts.pop()
+  else throw Error('Unrecognized street suffix or unmarked unit')
+  if (parts.some((p) => direction.test(p) || !/[A-Z]/.test(p)))
+    throw Error('Ambiguous street or unit')
+  return {
+    country_code: 'US',
+    state_code: 'CA',
+    county_name: 'Orange',
+    city_name: city,
+    street_number: match[1],
+    street_name: parts.join(' '),
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    street_suffix_type: suffix,
+    postal_code: zip,
+    plus_four_postal_code: null,
+    unit_identifier: match[3] ?? null,
+    route_number: null,
+  }
 }
-async function parcel(input, tools) {
-  const apn = assessmentNumber(input)
-  const id = apn.replace(/^(\d{3})(\d{3})(\d{2})$/, '$1-$2-$3')
+// The situs includes the city but has no postal code. Require a literal city
+// after the street, including for multi-word cities and unincorporated places.
+function situs(value) {
+  const text = value?.trim().toUpperCase().replace(/\s+/g, ' ')
+  const city =
+    / (ALISO VIEJO|ANAHEIM|BREA|BUENA PARK|COSTA MESA|CYPRESS|DANA POINT|FOUNTAIN VALLEY|FULLERTON|GARDEN GROVE|HUNTINGTON BEACH|IRVINE|LA HABRA|LA PALMA|LAGUNA BEACH|LAGUNA HILLS|LAGUNA NIGUEL|LAGUNA WOODS|LAKE FOREST|LOS ALAMITOS|MISSION VIEJO|NEWPORT BEACH|ORANGE|PLACENTIA|RANCHO SANTA MARGARITA|SAN CLEMENTE|SAN JUAN CAPISTRANO|SANTA ANA|SEAL BEACH|STANTON|TUSTIN|VILLA PARK|WESTMINSTER|YORBA LINDA|ROSSMOOR|LADERA RANCH|MIDWAY CITY|TRABUCO CANYON|SILVERADO|NORTH TUSTIN|COTO DE CAZA|RANCHO MISSION VIEJO|NEWPORT COAST|CORONA DEL MAR|CAPISTRANO BEACH|SUNSET BEACH|FOOTHILL RANCH|PORTOLA HILLS|EAST IRVINE|EL TORO|SANTA ANA HEIGHTS)$/.exec(
+      text,
+    )
+  if (!city) throw Error('Missing or unknown situs city')
+  return street(text.slice(0, city.index), city[1])
+}
+function record(data, id) {
+  const feature = data.features?.[0]
+  const a = feature?.attributes
+  if (
+    data.error ||
+    data.exceededTransferLimit ||
+    data.features?.length !== 1 ||
+    data.spatialReference?.wkid !== 4326 ||
+    data.geometryType !== 'esriGeometryPolygon' ||
+    !/^\d{3}-\d{3}-\d{2}$/.test(id) ||
+    id === '000-000-00' ||
+    a?.ASSESSMENT_NO !== id
+  )
+    throw Error('Missing, incomplete or conflicting parcel')
+  const address = situs(a.SITE_ADDRESS)
+  const rings = feature.geometry?.rings
+  if (
+    rings?.length !== 1 ||
+    rings[0].length < 4 ||
+    rings[0].some(([x, y]) => !inCounty(x, y)) ||
+    rings[0][0].join() !== rings[0][rings[0].length - 1].join()
+  )
+    throw Error('Expected one closed parcel boundary')
+  return { a, address, ring: rings[0], centroid: feature.centroid }
+}
+// Broad coordinate bounds guard against malformed coordinates and wrong SRs.
+function inCounty(x, y) {
+  return (
+    Number.isFinite(x) && Number.isFinite(y) && x > -118.4 && x < -117.2 && y > 33.3 && y < 34.1
+  )
+}
+export async function fetch({ input, params, tools }) {
+  if (
+    Object.keys(params ?? {}).length ||
+    !input ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    typeof input.parcel_id !== 'string' ||
+    !/^(?:\d{8}|\d{3}-\d{3}-\d{2})$/.test(input.parcel_id)
+  )
+    throw Error('Expected only a string parcel_id')
+  const id = input.parcel_id.replace(/^(\d{3})(\d{3})(\d{2})$/, '$1-$2-$3')
+  if (id === '000-000-00') throw Error('Invalid parcel identifier')
   const response = await tools.http.get(
-    layers +
-      'Parcels/FeatureServer/0/query?where=' +
+    layer +
+      '/query?where=' +
       encodeURIComponent("ASSESSMENT_NO='" + id + "'") +
-      '&outFields=*&returnGeometry=false&returnCentroid=true&outSR=4326&f=json',
+      '&outFields=*&returnGeometry=true&returnCentroid=true&outSR=4326&f=json',
   )
   if (response.status !== 200) throw Error('OCGIS HTTP ' + response.status)
-  const { features, exceededTransferLimit } = response.json()
-  const parcel = features?.[0]
-  const site = parcel?.attributes.SITE_ADDRESS?.trim()
-  if (
-    exceededTransferLimit ||
-    features?.length !== 1 ||
-    parcel.attributes.ASSESSMENT_NO !== id ||
-    !/^\d+ /.test(site)
-  )
-    throw Error('Expected one matching parcel with a situs')
-  const { x, y } = parcel.centroid
-  if (!Number.isFinite(x) || !Number.isFinite(y)) throw Error('Missing parcel centroid')
+  record(response.json(), id)
+
   await tools.capture.save('parcel', response)
-  // Restrict to the same house number within 50 m of the parcel centroid.
-  // Require the complete address and city to match, never pick the nearest point.
-  const point = await tools.http.get(
-    layers +
-      'Address_Point_Final_Planning_Addressing/FeatureServer/0/query?geometry=' +
-      x +
-      ',' +
-      y +
-      '&geometryType=esriGeometryPoint&inSR=4326&distance=50&units=esriSRUnit_Meter&where=AddressNumber%3D' +
-      site.split(' ')[0] +
-      '&outFields=AddressNumber,StreetName,Unit,ZipCode,Address,City,StateAbbr&returnGeometry=false&f=json',
-  )
-  if (point.status !== 200) throw Error('Address point HTTP ' + point.status)
-  const hits = point.json()
-  const rows = hits.features?.filter(
-    ({ attributes: a }) => [a.Address?.trim(), a.City?.trim()].join(' ') === site,
-  )
-  if (hits.exceededTransferLimit || rows?.length !== 1)
-    throw Error('Missing or ambiguous address point')
-  const a = rows[0].attributes
-  if (a.Unit?.trim() || a.StateAbbr !== 'CA' || !/^\d{5}$/.test(a.ZipCode))
-    throw Error('Unit or incomplete address point')
-  for (const seed of [input.address, input.normalized_address]) {
-    if (!seed) continue
-    const fields = {
-      street_number: a.AddressNumber,
-      city_name: a.City.trim(),
-      state_code: a.StateAbbr,
-      postal_code: a.ZipCode,
-      county_name: 'Orange',
-      country_code: 'US',
-    }
-    for (const [k, v] of Object.entries(fields)) {
-      if (seed[k] != null && String(seed[k]).trim().toUpperCase() !== String(v).toUpperCase())
-        throw Error('Seed mismatch: ' + k)
-    }
-    const street = [
-      seed.street_pre_directional_text,
-      seed.street_name,
-      seed.street_suffix_type,
-      seed.street_post_directional_text,
-    ]
-      .filter(Boolean)
-      .join(' ')
-      .toUpperCase()
-    if (seed.unit_identifier || (street && street !== a.StreetName.trim()))
-      throw Error('Seed street or unit mismatch')
-  }
-  await tools.capture.save('situs', point)
-  return { apn, site: rows[0].attributes }
-}
-
-// RecorderWorks uses a transient anonymous session. Save only the public index response.
-async function recorder(tools, body) {
-  const root = 'https://cr.occlerkrecorder.gov/RecorderWorksInternet/'
-  const start = await tools.http.get(root)
-  if (start.status !== 200 || !start.text().includes('RecorderWorks'))
-    throw Error('Cannot open recorder search')
-  const res = await tools.http.request({
-    url: root + 'Presentors/AjaxPresentor.aspx',
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: body + '&IsNewSearch=true',
-  })
-  if (res.status !== 200) throw Error('Recorder HTTP ' + res.status)
-  const $ = tools.cheerio.load(res.text())
-  const count = Number($('#SearchResultsTitle1_resultCount').text().trim())
-  if ($('#SearchResultsTitle1_resultCount').length !== 1 || count !== $('.searchResultRow').length)
-    throw Error('Missing or partial recorder index')
-  return { res, $, count }
-}
-
-export async function fetch({ input, tools }) {
-  const { apn } = await parcel(input, tools)
-  const value = await tools.http.get('https://assessedvalue.ocassessor.gov/query.php?apn=' + apn)
-  if (value.status !== 200 || value.json()?.data?.apn !== apn)
-    throw Error('No matching secured roll entry')
-  await tools.capture.save('assessment', value)
-
-  const { res, $ } = await recorder(
-    tools,
-    'ParcelNumber=' + apn + '&ERetrievalGroup=1&SearchMode=7',
-  )
-  if ($('#BookingByParcelNumber1_parcelNumber').text().trim() !== apn)
-    throw Error('Recorder returned another parcel')
-  await tools.capture.save('transfers', res)
 }

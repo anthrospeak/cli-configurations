@@ -1,64 +1,71 @@
-function parcelId(row) {
-  const id = row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier
-  if (typeof id !== 'string' || !/^\d{14}$/.test(id)) throw Error('Expected a 14-digit Sacramento APN string')
-  return id
-}
-
 const endpoint = 'https://services5.arcgis.com/54falWtcpty3V47Z/ArcGIS/rest/services/BldgPermitIssued_Archive/FeatureServer/0/query'
 
-async function issued(tools, id, objectId, limit, offset = 0) {
-  let where = "Parcel_No='" + id + "' AND Rpt_Status='Issued'"
-  if (objectId != null) {
-    if (!/^\d+$/.test(String(objectId))) throw Error('Invalid ArcGIS object ID')
-    where += ' AND OBJECTID=' + objectId
+function issueDate(value) {
+  const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value)
+  if (!m) return null
+  const date = [m[3], m[1], m[2]].join('-')
+  return Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0, 10) === date ? date : null
+}
+
+// Status_Date is a text field, so a lexical range would cross years incorrectly.
+function* windows(from, to) {
+  let dates = []
+  for (let day = Date.parse(from); day <= Date.parse(to); day += 86400000) {
+    const [year, month, date] = new Date(day).toISOString().slice(0, 10).split('-')
+    dates.push("'" + [month, date, year].join('/') + "'")
+    if (dates.length === 31 || day === Date.parse(to)) {
+      yield "Rpt_Status='Issued' AND Status_Date IN (" + dates.join(',') + ')'
+      dates = []
+    }
   }
+}
+
+async function query(tools, where, fields, offset = 0) {
   const response = await tools.http.request({
     url: endpoint,
     multiValueQueryString: {
-      where: [where], returnGeometry: ['false'], f: ['json'],
-      outFields: ['OBJECTID,Application,Parcel_No,Address,ZIP,Type,Sub_Type,Activity_Code,Rpt_Status,Status_Date,Current_Status'],
-      orderByFields: ['OBJECTID DESC'],
-      resultRecordCount: [String(limit)], resultOffset: [String(offset)],
+      where: [where], f: ['json'], returnGeometry: ['false'], outFields: [fields],
+      orderByFields: ['OBJECTID ASC'], resultRecordCount: ['500'], resultOffset: [String(offset)],
     },
   })
-  if (response.status !== 200) throw Error('City permits HTTP ' + response.status)
+  if (response.status !== 200) throw Error('Permit HTTP ' + response.status)
   const page = response.json()
-  if (page?.error || !Array.isArray(page?.features)) throw Error('Invalid city permit response')
-  const records = page.features.map(feature => feature.attributes)
-  if (records.some(r => r.Parcel_No !== id || !r.Application || r.Rpt_Status !== 'Issued' || !r.Status_Date)) {
-    throw Error('Invalid permit or parcel mismatch')
-  }
-  return { response, records, more: page.exceededTransferLimit }
+  if (page?.error || !Array.isArray(page?.features)) throw Error('Invalid permit response: ' + JSON.stringify(page?.error))
+  return { response, rows: page.features.map(f => f.attributes), more: page.exceededTransferLimit }
 }
 
-// Expand each APN into individual issued permits. Status_Date is text, so direct fetch uses the highest object ID.
-export async function list({ params, tools }) {
-  const seeds = params.rows ?? params.parcel_ids?.map(parcel_id => ({ parcel_id }))
-  if (!Array.isArray(seeds)) throw Error('Pass seed rows or parcel_ids in --params')
+export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Only issuance dates are supported')
   const rows = []
-  for (const seed of seeds) {
-    const id = parcelId(seed)
-    const seen = new Set()
+  const seen = new Set()
+  for (const range of windows(from, to)) {
+    let offset = 0
     for (;;) {
-      const { records, more } = await issued(tools, id, null, 500, seen.size)
-      for (const record of records) {
-        if (seen.has(record.OBJECTID)) throw Error('Repeated city permit page')
-        seen.add(record.OBJECTID)
-        rows.push({
-          request_identifier: id, object_id: record.OBJECTID, permit_number: record.Application,
-        })
+      const page = await query(tools, range, 'OBJECTID,Application,Status_Date', offset)
+      for (const row of page.rows) {
+        const issued = issueDate(row.Status_Date)
+        if (!issued || issued < from || issued > to || !Number.isSafeInteger(row.OBJECTID) || seen.has(row.OBJECTID))
+          throw Error('Unexpected or duplicate permit listing')
+        seen.add(row.OBJECTID)
+        if (row.Application?.trim()) rows.push({ request_identifier: String(row.OBJECTID), permit_number: row.Application })
       }
-      if (!more) break
-      if (!records.length) throw Error('Incomplete permit results')
+      if (!page.more) break
+      if (!page.rows.length) throw Error('Incomplete permit page')
+      offset += page.rows.length
     }
   }
-  return rows
+  return { rows, listed_count: rows.length }
 }
 
-export async function fetch({ input, tools }) {
-  const { response, records } = await issued(tools, parcelId(input), input.object_id, 1)
-  if (records.length !== 1 || (input.permit_number != null && input.permit_number !== records[0].Application)) {
-    throw Error('No matching issued city permit')
-  }
+export async function fetch({ input, params, tools }) {
+  const { request_identifier: id, permit_number: number } = input
+  if (Object.keys(input).length !== 2 || Object.keys(params ?? {}).length ||
+      typeof id !== 'string' || !/^[1-9]\d*$/.test(id) || typeof number !== 'string' || !number.trim())
+    throw Error('Expected an unmodified ArcGIS permit listing')
+  const { response, rows, more } = await query(tools, 'OBJECTID=' + id, 'OBJECTID,Application,Parcel_No,Address,ZIP,Type,Sub_Type,Activity_Code,Rpt_Status,Status_Date,Current_Status')
+  const row = rows[0]
+  if (more || rows.length !== 1 || String(row.OBJECTID) !== id || row.Application !== number ||
+      row.Rpt_Status !== 'Issued' || !issueDate(row.Status_Date) || typeof row.Parcel_No !== 'string' || !/^\d{14}$/.test(row.Parcel_No))
+    throw Error('No matching issued permit')
   await tools.capture.save('permit', response)
 }
