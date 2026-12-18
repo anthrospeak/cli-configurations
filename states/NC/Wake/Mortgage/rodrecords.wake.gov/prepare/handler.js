@@ -130,24 +130,27 @@ export async function fetch({ input: row, params, tools }) {
   const sourceUrl = root + '/web/document/' + idOnFile + '?search=' + search
   /** @type {Get} */
   const get = (url) => tools.http.request({ url })
-  let pdf
+  let found
   if (params?.browserFetch === true) {
     const page = browser(tools)
-    pdf = await download(
+    found = await download(
       tools,
       sourceUrl,
       (url) => page.goto(url),
       (url) => page.fetch(url),
     )
-  } else pdf = await download(tools, sourceUrl, get, get)
+  } else found = await download(tools, sourceUrl, get, get)
+  const { pdf, record } = found
   if (!pdf || !isPdf(pdf.body)) throw Error('Expected Wake PDF')
   await tools.capture.save('document', pdf)
-  await saveRecord(tools.capture, row)
+  await tools.capture.save('index-record', record)
 }
 
 /** @param {CliBrowserTools} tools @param {string} sourceUrl @param {Get} navigate @param {Get} get */
 async function download(tools, sourceUrl, navigate, get) {
-  const $ = tools.cheerio.load((await request(sourceUrl, navigate)).body.toString())
+  // The register's own page for this one document, saved by the caller as the site sent it.
+  const record = await request(sourceUrl, navigate)
+  const $ = tools.cheerio.load(record.body.toString())
   const detail = $('[data-pdf-base-url][data-image-name]')
   const base = detail.attr('data-pdf-base-url')
   const name = detail.attr('data-image-name')
@@ -172,11 +175,11 @@ async function download(tools, sourceUrl, navigate, get) {
   const view = tools.cheerio.load(html)
   const tag = view('object[data], iframe[src], embed[src], a[href*=".pdf"], [file]').first()
   const path = tag.attr('data') ?? tag.attr('src') ?? tag.attr('href') ?? tag.attr('file')
-  if (!path) return
+  if (!path) return { record }
   const href = new URL(path, viewer)
   const pdf = new URL(href.searchParams.get('file') ?? href.href, viewer)
   if (href.origin !== root || !pdf.pathname.toLowerCase().endsWith('.pdf')) stop()
-  return request(pdf.href, get)
+  return { record, pdf: await request(pdf.href, get) }
 }
 
 /** @param {string} iso */
@@ -350,45 +353,9 @@ async function searchWindow(tools, window, codes, page) {
           key: 'doc:' + docId,
           docId,
           capturedAt: new Date().toISOString(),
-          record: { type: 'text/html', text: pageDom.html(el), url: resultsUrl },
         },
       })
     }
   }
   return { rows, portalTotal, truncated: capped || portalTotal !== rows.length }
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
-  })
-}
-
-/** The CLI's Buffer cannot encode base64. @param {Uint8Array} bytes */
-function base64(bytes) {
-  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    text += digits[n >> 18] + digits[(n >> 12) & 63] + digits[(n >> 6) & 63] + digits[n & 63]
-  }
-  const padding = (3 - (bytes.length % 3)) % 3
-  return text.slice(0, text.length - padding) + '='.repeat(padding)
 }

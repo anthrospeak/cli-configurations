@@ -131,6 +131,7 @@ export async function fetch({ params, tools: cli, input: row }) {
     throw Error('missing: Invalid Cobb security deed')
   /** @type {CliReply[]} */
   const pages = []
+  let record
   try {
     await open({ params, tools })
     const date = row.recordDate
@@ -140,14 +141,14 @@ export async function fetch({ params, tools: cli, input: row }) {
     const match = current.get(tools.session)?.rows.get(docId)
     if (!match || match.instrument !== row.instrumentNumber)
       throw Error('Cobb search did not match')
-    const viewer = (
-      await request(tools, '/Document/Index', {
-        id: docId,
-        row: match.num,
-        time: new Date().toString(),
-        navigationType: '',
-      })
-    ).toString()
+    // The clerk's own page for this one document, saved below as the site sent it.
+    record = await reply(tools, '/Document/Index', {
+      id: docId,
+      row: match.num,
+      time: new Date().toString(),
+      navigationType: '',
+    })
+    const viewer = record.body.toString()
     const count = Number(/var\s+imageCount\s*=\s*(\d+)\s*;/.exec(viewer)?.[1])
     if (
       !Number.isSafeInteger(count) ||
@@ -193,7 +194,7 @@ export async function fetch({ params, tools: cli, input: row }) {
   // Only a complete page set is saved: nothing is written until every page has arrived.
   const sourceUrl = root + '/Document/Index'
   await savePdf(cli.capture, pdfFromPngs(pages.map((page) => page.body)), sourceUrl)
-  await saveRecord(cli.capture, row)
+  await cli.capture.save('index-record', record)
 }
 
 /** @param {string} iso */
@@ -202,8 +203,8 @@ function usDate(iso) {
   return [month, day, year].join('/')
 }
 
-/** @param {Tools} tools @param {Record<string,string>} raw @param {string} capturedAt @param {object} request */
-function indexRow(tools, raw, capturedAt, request) {
+/** @param {Tools} tools @param {Record<string,string>} raw @param {string} capturedAt */
+function indexRow(tools, raw, capturedAt) {
   const id = /^doc_(\d+)(?:_(\d+))?$/.exec(raw.DT_RowId)
   if (!id || !/^hidden_\d+/.test(raw[24])) throw Error('Unknown Cobb result layout')
   const [, docId, rowNum] = id
@@ -243,7 +244,6 @@ function indexRow(tools, raw, capturedAt, request) {
       docId,
       rowNum,
       capturedAt,
-      record: { type: 'application/json', text: JSON.stringify(raw), url: resultsUrl, request },
     },
   }
 }
@@ -303,7 +303,7 @@ async function search({ params, tools, window, docTypes }) {
     )
       throw Error('Invalid Cobb results')
     portalTotal = Number(total)
-    rows.push(...data.map((raw) => indexRow(tools, raw, capturedAt, source)))
+    rows.push(...data.map((raw) => indexRow(tools, raw, capturedAt)))
     if (data.length !== length || rows.length >= Math.min(cap, portalTotal)) break
   }
   if (
@@ -425,29 +425,6 @@ async function savePdf(capture, body, sourceUrl) {
     url: sourceUrl,
     body,
     encoded: base64(body),
-  })
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
   })
 }
 

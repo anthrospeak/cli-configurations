@@ -16,8 +16,8 @@ function formBody(fields) {
     .join('&')
 }
 
-/** @param {MaricopaRecord} item @param {string} capturedAt @param {string} url */
-function indexRow(item, capturedAt, url) {
+/** @param {MaricopaRecord} item @param {string} capturedAt */
+function indexRow(item, capturedAt) {
   const match = /^(\d{1,2})-(\d{1,2})-(\d{4})$/.exec(item.recordingDate)
   if (!match || !item.recordingNumber) throw new Error('Invalid Maricopa record')
   const [, month, day, year] = match
@@ -42,7 +42,6 @@ function indexRow(item, capturedAt, url) {
       detailUrl: api + encodeURIComponent(item.recordingNumber),
       namesFetched: false,
       capturedAt,
-      record: { type: 'application/json', text: JSON.stringify(item), url },
     },
   }
 }
@@ -87,9 +86,9 @@ export async function list({ from, to, params, tools }) {
   const capturedAt = new Date().toISOString()
   // The API once answered with another year's recording date: a date outside the search is an error
   // worth retrying, never a record.
-  /** @param {MaricopaRecord} item @param {string} url */
-  const toRow = (item, url) => {
-    const row = indexRow(item, capturedAt, url)
+  /** @param {MaricopaRecord} item */
+  const toRow = (item) => {
+    const row = indexRow(item, capturedAt)
     if (row.recordDate < from || row.recordDate > to)
       throw new Error('Maricopa returned a recording date outside the search: ' + row.recordDate)
     return row
@@ -100,7 +99,7 @@ export async function list({ from, to, params, tools }) {
     const page = await search(tools, url)
     if (page) {
       consecutiveFailures = 0
-      const batch = page.map((item) => toRow(item, url))
+      const batch = page.map((item) => toRow(item))
       const key = JSON.stringify(batch.map((row) => row.instrumentNumber))
       if (seenPages.has(key)) throw new Error('Maricopa returned a repeated page')
       seenPages.add(key)
@@ -120,7 +119,7 @@ export async function list({ from, to, params, tools }) {
         return { rows, portalTotal: null, truncated: false, gaps }
       } else {
         consecutiveFailures = 0
-        rows.push(toRow(single[0], singleUrl))
+        rows.push(toRow(single[0]))
       }
     }
   }
@@ -213,41 +212,14 @@ export async function fetch({ input: row, tools: cli }) {
   if (status !== 200 || body.subarray(0, 5).toString() !== '%PDF-') {
     throw new Error(`Expected recorder PDF, got HTTP ${status}`)
   }
-  await tools.capture.save('document', response)
-  await saveRecord(tools.capture, row)
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
+  // The recorder's own record of this one document, saved as the site sent it.
+  const record = await tools.http.request({
+    url: api + encodeURIComponent(instrument),
+    headers: { accept: 'application/json' },
   })
-}
-
-/** The CLI's Buffer cannot encode base64. @param {Uint8Array} bytes */
-function base64(bytes) {
-  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    text += digits[n >> 18] + digits[(n >> 12) & 63] + digits[(n >> 6) & 63] + digits[n & 63]
-  }
-  const padding = (3 - (bytes.length % 3)) % 3
-  return text.slice(0, text.length - padding) + '='.repeat(padding)
+  if (record.status !== 200) throw new Error(`Maricopa document HTTP ${record.status}`)
+  if (String(JSON.parse(record.body.toString()).recordingNumber) !== instrument)
+    throw new Error('Maricopa returned another document')
+  await tools.capture.save('document', response)
+  await tools.capture.save('index-record', record)
 }
