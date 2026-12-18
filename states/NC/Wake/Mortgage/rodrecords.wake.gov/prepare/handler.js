@@ -1,11 +1,11 @@
-/** @typedef {{state:string,county:string,docType:string,instrumentNumber:string,requestIdentifier:string,source:{docId?:string,key?:string,vendor:string}}} WakeRow */
-/** @typedef {(CliParams & {browserFetch?:boolean}) | undefined} WakeParams */
+/** @typedef {{state:string,county:string,docType:string,docTypeCode:string,book:string|null,page:string|null,recordDate:string,instrumentNumber:string,requestIdentifier:string,request_identifier:string,source:{docId:string,key:string,vendor:string}}} WakeRow */
+/** @typedef {(CliParams & {disclaimerApproved?:boolean}) | undefined} WakeParams */
 /** @typedef {(url:string)=>Promise<CliReply|null>} Get */
 /** @typedef {[string,string][]} Fields */
 // An elephant-cli `prepare` workflow (CLI 2.5.0+ over HTTP; 2.6.0+ and a browser passed with
-// --cdp-url when params.browserFetch is true). Wake County Register of Deeds on Tyler
-// Self-Service. `list` searches a date range, `fetch` saves one listed record's free PDF as the
-// capture "document". Each CLI call is its own session.
+// --cdp-url when a browser is attached). Wake County Register of Deeds on Tyler
+// Self-Service. `list` searches a date range, `fetch` rechecks the listing and saves the
+// actual document detail page and free recorded PDF. Each CLI call is its own session.
 const root = 'https://rodrecords.wake.gov'
 const search = 'DOCSEARCH341S2'
 const types = new Map([
@@ -106,48 +106,82 @@ function isPdf(bytes) {
 }
 
 /**
- * Saves the free public PDF as the capture "document". Throws on any failure: "missing: ..."
+ * Saves the document detail response and free PDF. Throws on any failure: "missing: ..."
  * for a row that cannot name a document, "operator" when a human gate appears, anything else
  * is worth retrying.
  * @param {CliFetchInput<WakeRow> & {tools: CliBrowserTools, params?: WakeParams}} input
  */
 export async function fetch({ input: row, params, tools }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   open(params)
   if (!tools.capture) throw Error('fetch needs the CLI capture tools')
   const idOnFile = row.source?.docId
   if (
+    row.schemaVersion !== 'elephant.mortgage-index.v1' ||
     row.county !== 'wake' ||
+    Object.keys(row).some((key) => ![
+      'schemaVersion', 'state', 'county', 'recordDate', 'instrumentNumber', 'requestIdentifier',
+      'request_identifier', 'book', 'page', 'docType', 'docTypeCode', 'grantors', 'grantees',
+      'legalDescriptions', 'source',
+    ].includes(key)) ||
+    Object.keys(row.source ?? {}).some((k) => !['vendor','key','docId','capturedAt'].includes(k)) ||
     row.state !== 'NC' ||
-    !row.instrumentNumber ||
+    typeof row.instrumentNumber !== 'string' ||
+    !/^(?:\d{4,}|\d+-\d+)$/.test(row.instrumentNumber) ||
+    !validDate(row.recordDate) ||
+    row.request_identifier !== row.requestIdentifier ||
+    row.source?.record !== undefined ||
+    ['address', 'parcel', 'property', 'parcel_id', 'notice', 'collateral'].some((k) => k in row) ||
     row.requestIdentifier !== 'wake-or:' + row.instrumentNumber ||
-    ![...types.values()].includes(row.docType) ||
-    !idOnFile ||
+    !types.has(row.docTypeCode) ||
+    types.get(row.docTypeCode) !== row.docType ||
+    typeof idOnFile !== 'string' ||
     !documentId.test(idOnFile) ||
     row.source.vendor !== 'tyler-selfservice' ||
-    (row.source.key !== undefined && row.source.key !== 'doc:' + idOnFile)
+    row.source.key !== 'doc:' + idOnFile
   )
     throw Error('missing: Invalid Wake identity')
-  const sourceUrl = root + '/web/document/' + idOnFile + '?search=' + search
+  // Select by listed day and Tyler ID. Only a new portal response may become evidence.
+  const page = tools.page ? browser(tools) : undefined
+  const day = { from: row.recordDate, to: row.recordDate }
+  const found = await searchWindow(tools, day, [row.docTypeCode], page)
+  const selected = found.rows.find((r) => r.source.docId === idOnFile)
+  if (
+    !selected ||
+    found.truncated ||
+    selected.instrumentNumber !== row.instrumentNumber ||
+    selected.recordDate !== row.recordDate ||
+    selected.book !== row.book ||
+    selected.page !== row.page ||
+    selected.docType !== row.docType ||
+    ['grantors', 'grantees', 'legalDescriptions'].some(
+      (key) => JSON.stringify(selected[key]) !== JSON.stringify(row[key]),
+    )
+  )
+    throw Error('missing: Wake listing does not confirm the requested recording')
+  const sourceUrl = root + '/web/document/' + selected.source.docId + '?search=' + search
   /** @type {Get} */
   const get = (url) => tools.http.request({ url })
-  let pdf
-  if (params?.browserFetch === true) {
-    const page = browser(tools)
-    pdf = await download(
+  let foundCopy
+  if (page) {
+    foundCopy = await download(
       tools,
       sourceUrl,
       (url) => page.goto(url),
       (url) => page.fetch(url),
     )
-  } else pdf = await download(tools, sourceUrl, get, get)
+  } else foundCopy = await download(tools, sourceUrl, get, get)
+  const { pdf, record } = foundCopy
   if (!pdf || !isPdf(pdf.body)) throw Error('Expected Wake PDF')
-  await tools.capture.save('document', pdf)
-  await saveRecord(tools.capture, row)
+  await tools.capture.save('index-record', record)
+  await tools.capture.save('document-' + selected.source.docId.toLowerCase(), pdf)
 }
 
 /** @param {CliBrowserTools} tools @param {string} sourceUrl @param {Get} navigate @param {Get} get */
 async function download(tools, sourceUrl, navigate, get) {
-  const $ = tools.cheerio.load((await request(sourceUrl, navigate)).body.toString())
+  const response = await request(sourceUrl, navigate)
+  if (response.url !== sourceUrl) stop()
+  const $ = tools.cheerio.load(response.body.toString())
   const detail = $('[data-pdf-base-url][data-image-name]')
   const base = detail.attr('data-pdf-base-url')
   const name = detail.attr('data-image-name')
@@ -172,11 +206,21 @@ async function download(tools, sourceUrl, navigate, get) {
   const view = tools.cheerio.load(html)
   const tag = view('object[data], iframe[src], embed[src], a[href*=".pdf"], [file]').first()
   const path = tag.attr('data') ?? tag.attr('src') ?? tag.attr('href') ?? tag.attr('file')
-  if (!path) return
+  if (!path) throw Error('Missing Wake PDF path')
   const href = new URL(path, viewer)
   const pdf = new URL(href.searchParams.get('file') ?? href.href, viewer)
   if (href.origin !== root || !pdf.pathname.toLowerCase().endsWith('.pdf')) stop()
-  return request(pdf.href, get)
+  return { record: response, pdf: await request(pdf.href, get) }
+}
+
+/** @param {string} iso */
+function validDate(iso) {
+  return (
+    typeof iso === 'string' &&
+    /^\d{4}-\d{2}-\d{2}$/.test(iso) &&
+    Number.isFinite(Date.parse(iso)) &&
+    new Date(iso).toISOString().slice(0, 10) === iso
+  )
 }
 
 /** @param {string} iso */
@@ -187,12 +231,13 @@ function usDate(iso) {
 
 /** @param {CliListInput & {tools: CliBrowserTools, params?: WakeParams}} input */
 export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).some(k => k !== 'disclaimerApproved')) throw Error('Only the operator consent flag is accepted')
   open(params)
-  const docTypes = params?.docTypes
-  const codes = docTypes?.length ? docTypes : [...types.keys()]
+  if (!validDate(from) || !validDate(to) || from > to) throw Error('Invalid Wake search dates')
+  const codes = [...types.keys()]
   if (codes.some((code) => !types.has(code))) throw Error('Invalid Wake document type')
   const window = { from, to }
-  if (params?.browserFetch) return searchWindow(tools, window, codes, browser(tools))
+  if (tools.page) return searchWindow(tools, window, codes, browser(tools))
   return searchWindow(tools, window, codes)
 }
 
@@ -280,12 +325,10 @@ async function searchWindow(tools, window, codes, page) {
   let portalTotal = 0
   for (let n = 1; n <= pages; n++) {
     const resultsUrl = base + 'Results/' + search + '?page=' + n
-    const html = (
-      await request(resultsUrl, (url) =>
-        page ? page.fetch(url) : tools.http.request({ url, headers }),
-      )
-    ).body.toString()
-    const pageDom = tools.cheerio.load(html)
+    const response = await request(resultsUrl, (url) =>
+      page ? page.fetch(url) : tools.http.request({ url, headers }),
+    )
+    const pageDom = tools.cheerio.load(response.body.toString())
     const total = /Showing page (\d+) of (\d+) for ([\d,]+) Total Results/i.exec(
       pageDom.root().text().replace(/\s+/g, ' '),
     )
@@ -304,12 +347,15 @@ async function searchWindow(tools, window, codes, page) {
     for (const el of pageDom('li.ss-search-row')) {
       const item = pageDom(el)
       const docId = item.attr('data-documentid')
+      if (item.find('h1').length !== 1) throw Error('Ambiguous Wake heading')
       const heading = item.find('h1').text()
       const fields = heading.split(/[•\u0095]/).map((s) => s.trim())
-      const bp = /B:\s*(\S+)\s+P:\s*(\S+)/i.exec(heading)
-      const date = /(\d{1,2})\/(\d{1,2})\/(\d{4})/.exec(heading)
-      const instrumentNumber =
-        fields.find((s) => /^\d[\d-]{3,}$/.test(s)) ?? (bp ? bp[1] + '-' + bp[2] : docId)
+      const bp = /\bB:\s*(\d+)\s+P:\s*(\d+)\b/i.exec(heading)
+      const dates = [...heading.matchAll(/\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/g)]
+      const date = dates.length === 1 ? dates[0] : null
+      const numbers = fields.filter((s) => /^(?:\d{4,}|\d+-\d+)$/.test(s))
+      if (numbers.length > 1) throw Error('Ambiguous Wake instrument')
+      const instrumentNumber = numbers[0] ?? (bp ? bp[1] + '-' + bp[2] : null)
       /** @param {RegExp} label */
       function column(label) {
         return item
@@ -321,7 +367,8 @@ async function searchWindow(tools, window, codes, page) {
           .map((li) => pageDom(li).text().trim())
           .filter(Boolean)
       }
-      const docType = column(/document\s*type/i)[0]?.toUpperCase()
+      const labels = column(/document\s*type/i)
+      const docType = labels.length === 1 ? labels[0].toUpperCase() : undefined
       const docTypeCode = codes.find((code) => types.get(code) === docType)
       if (!docId || !documentId.test(docId) || !date || !instrumentNumber || !docTypeCode)
         throw Error('Invalid Wake result')
@@ -330,7 +377,8 @@ async function searchWindow(tools, window, codes, page) {
       seen.add('doc:' + docId)
       seen.add(instrumentNumber)
       const recordDate = date[3] + '-' + date[1].padStart(2, '0') + '-' + date[2].padStart(2, '0')
-      if (recordDate < window.from || recordDate > window.to) throw Error('Stale Wake result')
+      if (!validDate(recordDate) || recordDate < window.from || recordDate > window.to)
+        throw Error('Stale Wake result')
       rows.push({
         schemaVersion: 'elephant.mortgage-index.v1',
         state: 'NC',
@@ -338,6 +386,7 @@ async function searchWindow(tools, window, codes, page) {
         recordDate,
         instrumentNumber,
         requestIdentifier: 'wake-or:' + instrumentNumber,
+        request_identifier: 'wake-or:' + instrumentNumber,
         book: bp?.[1] ?? null,
         page: bp?.[2] ?? null,
         docType,
@@ -350,45 +399,9 @@ async function searchWindow(tools, window, codes, page) {
           key: 'doc:' + docId,
           docId,
           capturedAt: new Date().toISOString(),
-          record: { type: 'text/html', text: pageDom.html(el), url: resultsUrl },
         },
       })
     }
   }
   return { rows, portalTotal, truncated: capped || portalTotal !== rows.length }
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
-  })
-}
-
-/** The CLI's Buffer cannot encode base64. @param {Uint8Array} bytes */
-function base64(bytes) {
-  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    text += digits[n >> 18] + digits[(n >> 12) & 63] + digits[(n >> 6) & 63] + digits[n & 63]
-  }
-  const padding = (3 - (bytes.length % 3)) % 3
-  return text.slice(0, text.length - padding) + '='.repeat(padding)
 }

@@ -1,11 +1,25 @@
-function normalize(row) {
-  const text = (value) =>
-    String(value ?? '')
-      .trim()
-      .toUpperCase() || null
-  const suffix = text(row.AD_SUFFIX)
+// The jurisdiction is a municipal boundary overlay, not a postal city. Never copy
+// an unincorporated county label or the owner's mailing ZIP into the situs.
+function municipality(value) {
+  const name = value?.trim().toUpperCase()
+  return ['TUCSON', 'SOUTH TUCSON', 'MARANA', 'ORO VALLEY', 'SAHUARITA'].includes(name)
+    ? name
+    : null
+}
+
+// Parse only the situs printed on this record. No city or ZIP is inferred.
+function normalize(raw, separateUnit) {
   const suffixes = {
     RD: 'Rd',
+    TE: 'Ter',
+    TER: 'Ter',
+    PW: 'Pkwy',
+    BV: 'Blvd',
+    LOOP: 'Loop',
+    SQ: 'Sq',
+    CV: 'Cv',
+    PT: 'Pt',
+    PASS: 'Pass',
     ST: 'St',
     AV: 'Ave',
     AVE: 'Ave',
@@ -26,54 +40,151 @@ function normalize(row) {
     HY: 'Hwy',
     HWY: 'Hwy',
   }
-  const dir = (value) => (/^(N|S|E|W|NE|NW|SE|SW)$/.test(text(value)) ? text(value) : null)
-  const city = text(row.ZIPCITY)
-  const street = text(row.AD_STREET)
-  if (!street || /\b(N|S|E|W|NE|NW|SE|SW)\b/.test(street)) throw Error('Ambiguous street name')
+
+  const clean = (s) =>
+    String(s ?? '')
+      .toUpperCase()
+      .replace(/\./g, '')
+      .trim()
+      .replace(/\s+/g, ' ')
+  const line = clean(raw)
+  const unitPattern = /(?:,?\s+)(?:UNIT\s+|APT\s+|STE\s+|SUITE\s+|#\s*)([A-Z0-9-]+)$/
+  const printed = unitPattern.exec(line)?.[1]
+  const unit = clean(separateUnit).replace(/^(?:UNIT |APT |STE |SUITE |#\s*)/, '')
+  if ((unit && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit)) || (printed && unit && printed !== unit))
+    throw Error('Ambiguous situs unit')
+  const words = line.replace(unitPattern, '').split(' ')
+  const number = words.shift()
+  const dir = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const pre = dir.test(words[0]) ? words.shift() : null
+  const post = dir.test(words.at(-1)) ? words.pop() : null
+  const suffix =
+    words.length > 1 && Object.hasOwn(suffixes, words.at(-1)) ? suffixes[words.pop()] : null
+  const street = words.join(' ')
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/^[A-Z0-9][A-Z0-9 '\-]*$/.test(street) ||
+    !/[A-Z]/.test(street) ||
+    /\b(?:UNKNOWN|NOT ASSIGNED|NONE|TBD|NA|UNASSIGNED|UNNAMED|VACANT|UNIT|APT|STE|SUITE|PO BOX)\b/.test(
+      street,
+    ) ||
+    words.some((word) => dir.test(word)) ||
+    (!suffix && words.length === 1 && Object.hasOwn(suffixes, street)) ||
+    words.slice(1).some((word) => Object.hasOwn(suffixes, word))
+  )
+    throw Error('Missing or ambiguous property street')
   return {
-    street_number: text(row.STREET_NO),
+    street_number: number,
     street_name: street,
-    street_pre_directional_text: dir(row.STREET_DIR),
-    street_post_directional_text: dir(row.SUFFIX_DIR),
-    street_suffix_type: suffixes[suffix] ?? null,
-    unit_identifier: null,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    street_suffix_type: suffix,
+    unit_identifier: printed || unit || null,
     route_number: null,
-    city_name: city && /^[A-Z '\-]+$/.test(city) ? city : null,
+    city_name: null,
     county_name: 'Pima',
     state_code: 'AZ',
     country_code: 'US',
-    postal_code: /^[1-9]\d{4}$/.test(row.ZIPCODE) ? String(row.ZIPCODE) : null,
+    postal_code: null,
     plus_four_postal_code: null,
   }
 }
-
-async function primaryAddress(readCapture, id) {
-  const rows = JSON.parse(await readCapture('addresses')).features.map((f) => f.attributes)
-  const primary = rows.length === 1 ? rows : rows.filter((row) => row.ADR_PRIM === 'Y')
-  if (primary.length !== 1 || primary[0].PARCEL !== id) throw Error('No unique primary address')
-  return primary[0]
+function features(data) {
+  if (
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    !data.features.length
+  )
+    throw Error('Missing or incomplete Pima features')
+  return data.features
 }
 
-export async function handler({ readCapture, writeJson, writeRelationship }) {
-  const { features } = JSON.parse(await readCapture('sales'))
-  const sales = features
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const records = features(JSON.parse(await readCapture('sales')))
+  const sales = records
     .map((f) => f.attributes)
-    .filter((r) => r.SalePrice > 0 && Number.isFinite(r.RecordingDate))
+    .filter(
+      (r) =>
+        !/problem deed|multiple parcel|multi-parcel|bulk sale/i.test(
+          [r.PropertyType, r.ValidationDescription].join(' '),
+        ) &&
+        r.PartialInterest === 'No' &&
+        r.PersonalProperty === 'No' &&
+        Number.isFinite(r.SalePrice) &&
+        r.SalePrice > 0 &&
+        Number.isSafeInteger(r.RecordingDate) &&
+        r.RecordingDate > 0,
+    )
     .sort((a, b) => b.RecordingDate - a.RecordingDate || a.OBJECTID - b.OBJECTID)
-  if (!sales.length) throw Error('No priced, recorded affidavit')
+  if (!sales.length) throw Error('No supported full-interest priced affidavit')
   const id = sales[0].PARCEL
-  if (!/^\d{8}[A-Z0-9]$/.test(id) || sales.some((r) => r.PARCEL !== id))
+  if (!/^\d{8}[A-Z0-9]$/.test(id) || records.some((f) => f.attributes.PARCEL !== id))
     throw Error('Sale parcel mismatch')
-  const address = await primaryAddress(readCapture, id)
+  const recordsCaptured = input.captures?.captures
+  const capture = recordsCaptured?.[0]
+  const query = capture?.request?.multiValueQueryString?.where
+  if (
+    recordsCaptured?.length !== 1 ||
+    capture.name !== 'sales' ||
+    capture.request?.url !==
+      'https://services3.arcgis.com/9coHY2fvuFjG9HQX/arcgis/rest/services/Sold_Parcels/FeatureServer/0/query' ||
+    capture.request.method !== 'GET' ||
+    capture.request.multiValueQueryString?.outFields?.length !== 1 ||
+    capture.request.multiValueQueryString.outFields[0] !== '*' ||
+    !Array.isArray(query) ||
+    query.length !== 1 ||
+    query[0] !== "PARCEL='" + id + "'"
+  )
+    throw Error('Pima capture mismatch')
+  const selector = input.captures?.request_identifier
+  if (selector && selector.replace(/-/g, '').toUpperCase() !== id)
+    throw Error('Captured parcel differs from the request')
+  // Use the parcel centroid from this affidavit layer for the location.
+  const point = records.find((f) => f.attributes === sales[0]).centroid
+  if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y))
+    throw Error('Missing parcel centroid')
+  const address = normalize(sales[0].ADDRESS)
+  // CITY includes unincorporated jurisdiction labels. ZIP can be an out-of-state party ZIP.
+  const towns = new Set(sales.map((row) => municipality(row.CITY)))
+  const seen = new Set()
+  for (const row of sales) {
+    if (JSON.stringify(normalize(row.ADDRESS)) !== JSON.stringify(address))
+      throw Error('Inconsistent affidavit streets or units')
+    const stamp = new Date(row.RecordingDate).toISOString().slice(0, 10)
+    if (
+      !/^\d{4}-(0[1-9]|1[0-2])$/.test(row.SaleDate) ||
+      row.SaleDate > stamp.slice(0, 7) ||
+      seen.has(row.OBJECTID)
+    )
+      throw Error('Invalid or duplicate sales affidavit')
+    seen.add(row.OBJECTID)
+  }
+
+  async function link(type, from, to) {
+    await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to })
+  }
+  const requestName = 'source_http_request_' + capture.name
+  await writeJson(requestName, capture.request)
+  const doc = input.capture_documents?.[capture.name]
+  if (doc) await link('source_http_request_has_source_document', requestName, doc)
+  const cite = (kind, name = kind) => link(kind + '_has_source_http_request', name, requestName)
+  const residential = sales.every((row) =>
+    ['Single Family', '2-4 Plex', 'Condominium', 'Townhouse'].includes(row.PropertyType),
+  )
   await writeJson('property', {
     parcel_identifier: id,
     property_legal_description_text: null,
-    property_type: sales[0].PropertyType === 'Single Family' ? 'SingleFamily' : 'LandParcel',
+    // The service describes sold parcels. Property use is distinct from the parcel class.
+    property_type: 'LandParcel',
+    ...(residential ? { property_usage_type: 'Residential' } : {}),
   })
-  await writeJson('normalized_address', normalize(address))
+  if (towns.size === 1 && municipality(sales[0].CITY))
+    address.municipality_name = municipality(sales[0].CITY)
+  await writeJson('normalized_address', address)
   await writeJson('location', {
-    latitude: address.LAT,
-    longitude: address.LON,
+    latitude: point.y,
+    longitude: point.x,
     township: null,
     range: null,
     section: null,
@@ -85,7 +196,7 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
       'https://services3.arcgis.com/9coHY2fvuFjG9HQX/arcgis/rest/services/Sold_Parcels/FeatureServer/0/query' +
       '?where=PARCEL%3D%27' +
       id +
-      '%27&outFields=%2A&returnGeometry=false&f=json',
+      '%27&outFields=%2A&returnGeometry=false&returnCentroid=true&outSR=4326&f=json',
   })
   for (const key of ['address', 'location', 'file']) {
     await writeRelationship({
@@ -95,13 +206,15 @@ export async function handler({ readCapture, writeJson, writeRelationship }) {
       to: key === 'address' ? 'normalized_address' : key,
     })
   }
+  for (const name of ['property', 'normalized_address', 'location', 'file']) await cite(name)
   for (const [index, row] of sales.entries()) {
     const name = 'sales_history_' + index
-    // SaleDate only identifies the month. Use the jurisdiction's exact recording date.
+    // SaleDate only identifies the month. Recording can be in a later month.
     await writeJson(name, {
-      ownership_transfer_date: new Date(row.RecordingDate).toISOString().slice(0, 10),
+      ownership_transfer_date: null,
       purchase_price_amount: row.SalePrice,
     })
+    await cite('sales_history', name)
     await writeRelationship({
       type: 'sales_history_has_file',
       name: 'rel_file_' + name,

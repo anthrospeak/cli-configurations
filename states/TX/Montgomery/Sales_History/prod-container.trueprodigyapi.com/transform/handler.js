@@ -4,7 +4,7 @@ function clean(value) {
     .replace(/\s+/g, ' ')
     .toUpperCase()
 }
-function address(line, mail = false) {
+function address(line) {
   if (!clean(line)) throw Error('No situs available')
   const m =
     /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9 .'-]+?) ([A-Z]+)(?: ([NS][EW]?|[EW]))?(?: ((?:APT|UNIT|STE|PMB|#) ?[A-Z0-9-]+))?, ([A-Z '-]+) ([A-Z]{2}) (\d{5})(?:-(\d{4}))?$/.exec(
@@ -15,11 +15,23 @@ function address(line, mail = false) {
       ' ',
     )
   const suffix = suffixes.find((x) => x.toUpperCase() === m?.[4])
-  if (!m || !suffix || /\b(?:APT|UNIT|STE|PMB|[NS][EW]?|[EW])\b/.test(m[3]) || (!mail && m[8] !== 'TX'))
+  if (
+    !m ||
+    !suffix ||
+    /^0+[A-Z]?$/.test(m[1]) ||
+    /^(?:00000|99999)$/.test(m[9]) ||
+    [m[3], m[7]].some((x) =>
+      /\b(?:UNKNOWN|UNNAMED|NO NAME|NOT AVAILABLE|NOT APPLICABLE|UNASSIGNED|UNAVAILABLE|NONE|NULL|TBD|UNDETERMINED|NOT ASSIGNED|NO ADDRESS|NO SITUS|UNADDRESSED|PLACEHOLDER|VACANT|N A|NA)\b/.test(
+        x,
+      ),
+    ) ||
+    /\b(?:APT|UNIT|STE|PMB|[NS][EW]?|[EW])\b/.test(m[3]) ||
+    m[8] !== 'TX'
+  )
     throw Error('Ambiguous address')
   return {
     country_code: 'US',
-    ...(!mail && { county_name: 'Montgomery' }),
+    county_name: 'Montgomery',
     state_code: m[8],
     street_number: m[1],
     street_pre_directional_text: m[2] || null,
@@ -36,6 +48,7 @@ function address(line, mail = false) {
 
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
+  if (captures.length !== 2) throw Error('Unexpected capture count')
   const requests = Object.create(null)
   const refs = Object.create(null)
   let sequence = 0
@@ -57,87 +70,102 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(key, record)
     for (const cap of sources) await source(type, key, cap)
   }
-  const layer = JSON.parse(await readCapture('gis'))
-  const f = layer.features?.[0]?.attributes
-  const id = String(f?.pid)
+  const request = requests.roll
+  const id = request?.json?.pid?.value
   if (
-    layer.features?.length !== 1 ||
-    layer.exceededTransferLimit ||
-    !/^\d+$/.test(id) ||
-    String(f.PIN) !== id ||
-    requests.gis.multiValueQueryString.where[0] !== 'pid=' + id ||
-    requests.gis.url !==
-      'https://services1.arcgis.com/PRoAPGnMSUqvTrzq/arcgis/rest/services/Tax_Parcel_view/FeatureServer/0/query'
+    request?.url !== 'https://prod-container.trueprodigyapi.com/public/property/search' ||
+    request.method !== 'POST' ||
+    request.multiValueQueryString ||
+    typeof id !== 'string' ||
+    !/^[1-9]\d*$/.test(id) ||
+    Object.keys(request.json).length !== 1 ||
+    Object.keys(request.json.pid).length !== 2 ||
+    request.json.pid.operator !== '='
   )
-    throw Error('Invalid or mismatched GIS parcel')
-  const situs = address(f.situs)
+    throw Error('Invalid parcel request')
   const { results: roll, totalProperty } = JSON.parse(await readCapture('roll'))
-  if (totalProperty?.propertyCount !== roll?.length) throw Error('Incomplete property roll')
-  if (
-    requests.roll.url !== 'https://prod-container.trueprodigyapi.com/public/property/search' ||
-    requests.roll.json.pid.value !== id ||
-    !roll.length ||
-    roll.some(
-      (x) => String(x.pid) !== id || x.webSuppression || x.confidential || !/^\d{4}$/.test(x.pYear),
-    )
-  )
-    throw Error('Inconsistent roll')
-  const owners = roll.filter((x) => Number(x.pYear) === Number(f.pYear))
-  if (!owners.length) throw Error('GIS year missing from MCAD')
-  const current = owners[0]
-  // A reused property ID must not import another parcel's history.
-  // Earlier rolls may omit the subdivision index prefix that MCAD now displays.
-  const platText = (v) => clean(v).replace(/^S\d+ - /, '')
+  if (!Array.isArray(roll) || !roll.length || totalProperty?.propertyCount !== roll.length)
+    throw Error('Incomplete property roll')
   if (
     roll.some(
       (x) =>
-        x.geoID !== current.geoID ||
-        platText(x.legalDescription) !== platText(current.legalDescription) ||
-        (x.fullSitus && clean(x.fullSitus) !== clean(current.fullSitus)),
+        String(x.pid) !== id ||
+        x.webSuppression !== 0 ||
+        x.confidential !== 0 ||
+        x.confidentialName ||
+        !/^\d{4}$/.test(x.pYear) ||
+        x.propType !== 'R' ||
+        x.primarySitus !== 1 ||
+        x.inactive !== 0 ||
+        x.active !== 'Yes',
     )
   )
-    throw Error('Historical parcel or situs changed')
-  for (const x of owners) {
+    throw Error('Unavailable or inconsistent real property')
+  const year = Math.max(...roll.map((x) => Number(x.pYear)))
+  const owners = roll.filter((x) => Number(x.pYear) === year)
+  const current = owners[0]
+  // Use only MCAD's property address. Require the formatted and component fields
+  // to describe the same primary situs, including on all historical roll rows.
+  function situsOf(x) {
+    const street = [x.streetNum, x.streetPrefix, x.streetName, x.streetSuffix]
+      .map(clean)
+      .filter(Boolean)
+      .join(' ')
+    const line = [street, clean(x.streetSecondary)].filter(Boolean).join(' ')
+    const locality = [x.city, x.state, x.zip].map(clean)
+    const situs = address(line + ', ' + locality.join(' '))
     if (
-      x.state !== 'TX' ||
-      clean(x.city) !== situs.city_name ||
-      String(x.zip) !== [situs.postal_code, situs.plus_four_postal_code].filter(Boolean).join('-') ||
-      clean(x.streetPrefix) !== clean(situs.street_pre_directional_text) ||
-      !x.primarySitus ||
-      x.inactive ||
-      clean(x.fullSitus).replace(/,/g, '') !== clean(f.situs).replace(/,/g, '') ||
-      clean(x.legalDescription) !== clean(f.legalDescription) ||
-      clean(x.lot) !== clean(f.Lot) ||
-      clean(x.block) !== clean(f.Block) ||
-      x.geoID !== current.geoID ||
-      x.streetNum !== situs.street_number ||
+      !clean(x.streetName) ||
+      /^(?:PMB|P[.]?O[.]? BOX)\b/.test(clean(x.streetSecondary)) ||
+      clean(x.streetPrimary) !== street ||
+      clean(x.fullSitus) !== [line, ...locality].join(', ') ||
+      clean(x.streetNum) !== situs.street_number ||
       clean(x.streetName) !== situs.street_name ||
+      clean(x.streetPrefix) !== clean(situs.street_pre_directional_text) ||
       clean(x.streetSuffix) !== clean(situs.street_suffix_type) ||
+      situs.street_post_directional_text ||
       clean(x.streetSecondary) !== clean(situs.unit_identifier) ||
       x.condoUnit ||
-      x.mhSpaceNum
+      x.mhSpaceNum ||
+      clean(x.city) !== situs.city_name ||
+      clean(x.state) !== situs.state_code ||
+      clean(x.zip) !== [situs.postal_code, situs.plus_four_postal_code].filter(Boolean).join('-') ||
+      (x.country && !['US', 'USA', 'UNITED STATES'].includes(clean(x.country))) ||
+      x.international
     )
-      throw Error('MCAD and GIS parcel details disagree')
+      throw Error('Missing or conflicting property situs')
+    return situs
   }
-  const residential = f.stateCd === 'A1'
-  const built =
-    Number.isInteger(f.imprvActualYearBuilt) &&
-    f.imprvActualYearBuilt >= 1700 &&
-    f.imprvActualYearBuilt <= Number(f.pYear)
+  const situs = situsOf(current)
+  const plat = (x) => clean(x.legalDescription).replace(/^S\d+ - /, '')
+  for (const x of roll) {
+    if (
+      !clean(x.geoID) ||
+      x.geoID !== current.geoID ||
+      (x.simpleGeo && x.simpleGeo !== x.geoID.replace(/-/g, '')) ||
+      (x.taxOfficeRef && x.taxOfficeRef !== x.geoID) ||
+      plat(x) !== plat(current) ||
+      ['lot', 'block', 'tract', 'additionalLegal'].some((k) => clean(x[k]) !== clean(current[k])) ||
+      JSON.stringify(situsOf(x)) !== JSON.stringify(situs)
+    )
+      throw Error('Parcel or address changed across rolls')
+  }
+  if (
+    owners.some((x) =>
+      ['latitude', 'longitude', 'zoning'].some((k) => clean(x[k]) !== clean(current[k])),
+    )
+  )
+    throw Error('Conflicting current parcel details')
   const property = {
     parcel_identifier: id,
-    property_type: residential ? 'SingleFamily' : 'LandParcel',
-    property_legal_description_text: f.legalDescription || null,
+    property_type: 'LandParcel',
+    property_legal_description_text: current.legalDescription || null,
   }
-  if (residential) property.property_usage_type = 'Residential'
-  if (built) {
-    property.property_structure_built_year = f.imprvActualYearBuilt
-    property.build_status = 'Improved'
-  }
-  const subdivision = f.legalDescription?.match(/^(?:S\d+ - )?([^,]+),\s*(?:BLOCK|LOT)\b/i)
+  if (clean(current.zoning)) property.zoning = clean(current.zoning)
+  const subdivision = current.legalDescription?.match(/^(?:S\d+ - )?([^,]+),\s*(?:BLOCK|LOT)\b/i)
   if (subdivision) property.subdivision = subdivision[1]
-  await emit('property', 'property', property, 'gis', 'roll')
-  await emit('normalized_address', 'normalized_address', situs, 'gis', 'roll')
+  await emit('property', 'property', property, 'roll')
+  await emit('normalized_address', 'normalized_address', situs, 'roll')
   const location = {
     lot: current.lot || null,
     block: current.block || null,
@@ -145,23 +173,41 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     township: null,
     section: null,
   }
-  if (Number(current.latitude) > 0 && Number(current.longitude) < 0) {
+  if (
+    Number(current.latitude) > 0 &&
+    Number(current.latitude) <= 90 &&
+    Number(current.longitude) < 0 &&
+    Number(current.longitude) >= -180
+  ) {
     location.latitude = Number(current.latitude)
     location.longitude = Number(current.longitude)
   }
   await emit('location', 'location', location, 'roll')
   await link('property_has_location', 'property', 'location')
   await link('property_has_address', 'property', 'normalized_address')
-  await emit('file', 'file', { name: 'MCAD deeds ' + id, original_url: requests.deeds.url }, 'deeds')
+  await emit(
+    'file',
+    'file',
+    { name: 'MCAD deeds ' + id, original_url: requests.deeds.url },
+    'deeds',
+  )
   await link('property_has_file', 'property', 'file')
   if (
+    requests.deeds.method !== 'GET' ||
+    requests.deeds.multiValueQueryString ||
     requests.deeds.url !==
-    'https://prod-container.trueprodigyapi.com/public/property/' + id + '/deeds'
+      'https://prod-container.trueprodigyapi.com/public/property/' + id + '/deeds'
   )
     throw Error('Deed parcel mismatch')
   const deeds = JSON.parse(await readCapture('deeds')).results
+  if (!Array.isArray(deeds)) throw Error('Missing deed results')
   const days = new Map()
+  const seen = new Set()
   for (const row of deeds) {
+    const key = String(row.deedID)
+    if (!/^\d+$/.test(key) || seen.has(key) || (row.pid != null && String(row.pid) !== id))
+      throw Error('Invalid, duplicate or conflicting deed')
+    seen.add(key)
     const day = row.deedDt?.split(' ')[0]
     if (!/^\d{4}-\d\d-\d\d$/.test(day) || new Date(day).toISOString().slice(0, 10) !== day)
       throw Error('Missing or invalid transfer date')
@@ -169,6 +215,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     days.get(day).push(row)
   }
   const dates = [...days.keys()].sort().reverse()
+  if (owners.some((x) => x.deedDt && x.deedDt.split(' ')[0] !== dates[0]))
+    throw Error('Latest deed conflicts with property roll')
   for (const [index, day] of dates.entries()) {
     const sale = 'sales_history_' + (index + 1)
     await emit('sales_history', sale, { ownership_transfer_date: day }, 'deeds')

@@ -1,33 +1,15 @@
-const gis =
-  'https://services1.arcgis.com/PRoAPGnMSUqvTrzq/arcgis/rest/services/Tax_Parcel_view/FeatureServer/0/query'
 const cad = 'https://prod-container.trueprodigyapi.com'
-export async function fetch({ input, tools }) {
-  const query = input.multiValueQueryString
-  const where = (typeof query === 'string' ? JSON.parse(query) : query)?.where?.[0]
-  const seed = where == null ? null : /^pid\s*=\s*(\d+)$/i.exec(where)?.[1]
-  const ids = [input.parcel_id, input.parcel?.parcel_identifier, input.source_identifier, seed]
-    .filter((x) => x != null)
-    .map((x) => String(x).trim())
-  const id = ids[0]
+export async function fetch({ input, tools, params }) {
   if (
-    !/^\d+$/.test(id) ||
-    ids.some((x) => x !== id) ||
-    (where != null && !seed) ||
-    (input.county && !/^Montgomery(?: County)?$/i.test(input.county))
+    Object.keys(params || {}).length ||
+    !input ||
+    Array.isArray(input) ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    typeof input.parcel_id !== 'string' ||
+    !/^[1-9]\d*$/.test(input.parcel_id)
   )
-    throw Error('Missing or conflicting Montgomery parcel ID')
-  const feature = await tools.http.get(
-    gis + '?where=pid%3D' + id + '&outFields=*&returnGeometry=false&f=json',
-  )
-  if (feature.status !== 200) throw Error('GIS HTTP ' + feature.status)
-  const layer = feature.json()
-  if (
-    layer.exceededTransferLimit ||
-    layer.features?.length !== 1 ||
-    String(layer.features[0].attributes.pid) !== id
-  )
-    throw Error('Expected one matching GIS parcel')
-  await tools.capture.save('gis', feature)
+    throw Error('Expected only a string parcel_id')
+  const id = input.parcel_id
   // The public portal initializes its anonymous session from the appraisal district name.
   // Keep it in memory for this fetch only. No session response or auth header is captured.
   const session = await tools.http.request({
@@ -46,8 +28,19 @@ export async function fetch({ input, tools }) {
     body: JSON.stringify({ pid: { operator: '=', value: id } }),
   })
   if (result.status !== 200) throw Error('MCAD search HTTP ' + result.status)
-  const rows = result.json().results
-  if (!rows?.length || rows.some((x) => String(x.pid) !== id || x.webSuppression || x.confidential))
+  const { results: rows, totalProperty } = result.json()
+  if (
+    !Array.isArray(rows) ||
+    !rows.length ||
+    totalProperty?.propertyCount !== rows.length ||
+    rows.some(
+      (x) =>
+        String(x.pid) !== id ||
+        x.webSuppression !== 0 ||
+        x.confidential !== 0 ||
+        x.confidentialName,
+    )
+  )
     throw Error('Unavailable or inconsistent appraisal roll')
   await tools.capture.save('roll', result)
 
@@ -57,5 +50,9 @@ export async function fetch({ input, tools }) {
   })
   if (deeds.status !== 200 || !Array.isArray(deeds.json().results))
     throw Error('MCAD deed history unavailable')
+  const history = deeds.json().results
+  if (history.some((x) => x.pid != null && String(x.pid) !== id))
+    throw Error('Conflicting deed PID')
+  if (!history.length) throw Error('Empty MCAD history')
   await tools.capture.save('deeds', deeds)
 }

@@ -1,7 +1,11 @@
 function identifier(row) {
-  const ain = String(row.parcel_id ?? row.request_identifier ?? row.parcel?.parcel_identifier ?? '').replace(/-/g, '');
-  if (!/^\d{10}$/.test(ain)) throw Error('Expected a ten-digit Los Angeles County AIN');
-  return ain;
+  const keys = Object.keys(row);
+  const id = keys[0] === 'parcel' ? row.parcel?.parcel_identifier : row[keys[0]];
+  if (keys.length !== 1 || !['request_identifier', 'parcel_id', 'parcel'].includes(keys[0]) ||
+      (keys[0] === 'parcel' && Object.keys(row.parcel).length !== 1) ||
+      typeof id !== 'string' || !/^(?:\d{10}|\d{4}-\d{3}-\d{3})$/.test(id))
+    throw Error('Expected a single ten-digit Los Angeles County AIN selector');
+  return id.replace(/-/g, '');
 }
 
 export async function fetch({ input, tools }) {

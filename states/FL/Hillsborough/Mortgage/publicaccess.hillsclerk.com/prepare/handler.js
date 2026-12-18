@@ -38,11 +38,18 @@ function usDate(iso) {
   return [month, day, year].join('/')
 }
 
-/** @param {HillsboroughRecord} item @param {string} capturedAt @param {object} request */
-function indexRow(item, capturedAt, request) {
-  const instrumentNumber = String(item.Instrument ?? '').trim()
-  if (!instrumentNumber || !Number.isFinite(item.RecordDate))
-    throw new Error('Invalid clerk record')
+function validateRecord(item) {
+  if (!Number.isSafeInteger(item.Instrument) || item.Instrument <= 0 ||
+      !Number.isSafeInteger(item.RecordDate) || !item.UUID || typeof item.UUID !== 'string' ||
+      typeof item.ID !== 'string' || !item.ID.trim() ||
+      !Object.keys(labels).some((code) => item.DocType === `(${code}) ${labels[code]}`))
+    throw new Error('Invalid Hillsborough mortgage record')
+}
+
+/** @param {HillsboroughRecord} item @param {string} capturedAt */
+function indexRow(item, capturedAt) {
+  validateRecord(item)
+  const instrumentNumber = String(item.Instrument)
   const match = /^\(([A-Z0-9]+)\)\s*(.*)$/.exec(item.DocType)
   return {
     schemaVersion: 'elephant.mortgage-index.v1',
@@ -66,24 +73,22 @@ function indexRow(item, capturedAt, request) {
       documentKey: item.ID ?? null,
       uuid: item.UUID ?? null,
       capturedAt,
-      record: { type: 'application/json', text: JSON.stringify(item), url: searchUrl, request },
     },
   }
 }
 
 /** @param {CliListInput} input */
 export async function list({ from, to, params, tools }) {
-  const window = { from, to }
-  const docTypes = params?.docTypes
-  const codes = docTypes?.length ? docTypes : Object.keys(labels)
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  const codes = Object.keys(labels)
   const DocType = codes.map((code) => {
     if (!Object.hasOwn(labels, code)) throw new Error('Unknown Hillsborough document type')
     return `(${code}) ${labels[code]}`
   })
   const query = {
     DocType,
-    RecordDateBegin: usDate(window.from),
-    RecordDateEnd: usDate(window.to),
+    RecordDateBegin: usDate(from),
+    RecordDateEnd: usDate(to),
   }
   const { status, body } = await tools.http.request({
     url: searchUrl,
@@ -104,71 +109,55 @@ export async function list({ from, to, params, tools }) {
   if (!data.Success || !Array.isArray(data.ResultList))
     throw new Error('Hillsborough search failed')
   const capturedAt = new Date().toISOString()
-  const request = {
-    method: 'POST',
-    url: searchUrl,
-    headers: { 'content-type': 'application/json' },
-    json: query,
-  }
-  const rows = data.ResultList.map((item) => indexRow(item, capturedAt, request))
+  const rows = data.ResultList.map((item) => {
+    const row = indexRow(item, capturedAt)
+    if (row.recordDate < from || row.recordDate > to || !DocType.includes(item.DocType))
+      throw new Error('Clerk returned an out-of-range record')
+    return row
+  })
   return { rows, portalTotal: null, truncated: data.Truncated != null }
 }
 
-/**
- * Saves the clerk's PDF as the capture "document". Throws on any failure: "missing: ..."
- * when the clerk says the document is gone, anything else is worth retrying.
- * @param {CliFetchInput<{source:{documentKey?:string|null}}>} input
- */
-export async function fetch({ input: row, tools }) {
+// The clerk rotates ID on every search. Resolve the instrument again and use the
+// new ID for the PDF. The response is captured intact.
+export async function fetch({ input: row, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (!tools.capture) throw new Error('fetch needs the CLI capture tools')
-  const key = row.source?.documentKey
-  if (!key) throw new Error('missing: No clerk document key')
-  const sourceUrl = root + 'OverlayWatermark/api/Watermark/' + encodeURIComponent(key)
-  let response
-  try {
-    response = await tools.http.request({ url: sourceUrl })
-  } catch (error) {
-    throw new Error('Clerk PDF request failed', { cause: error })
-  }
-  const { status, body } = response
-  if (status === 404 || status === 410) throw new Error(`missing: Clerk PDF HTTP ${status}`)
-  if (status !== 200 || body.subarray(0, 5).toString() !== '%PDF-')
-    throw new Error(`Expected clerk PDF, got HTTP ${status}`)
-  await tools.capture.save('document', response)
-  await saveRecord(tools.capture, row)
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
+  const number = Number(row.instrumentNumber)
+  if (row.schemaVersion !== 'elephant.mortgage-index.v1' ||
+      row.state !== 'FL' || row.county !== 'hillsborough' || row.source?.vendor !== 'hillsclerk-ori' ||
+      row.requestIdentifier !== `hillsborough-or:${number}` ||
+      !Number.isSafeInteger(number) || number <= 0 || String(number) !== row.instrumentNumber)
+    throw new Error('Expected a listed Hillsborough mortgage')
+  const reply = await tools.http.request({
+    url: searchUrl,
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json' },
+    body: JSON.stringify({ Instrument: [number] }),
   })
-}
+  if (reply.status !== 200) throw new Error(`Hillsborough lookup HTTP ${reply.status}`)
+  const data = JSON.parse(reply.body.toString())
+  if (data.Success !== true || data.Truncated || !Array.isArray(data.ResultList) ||
+      data.ResultList.length !== 1)
+    throw new Error('Expected one clerk result for this instrument')
+  const item = data.ResultList[0]
+  validateRecord(item)
+  const expected = indexRow(item, row.source.capturedAt)
+  // Only the search-specific document key may differ from the list row.
+  if (item.Instrument !== number || row.source.uuid !== item.UUID ||
+      typeof row.source.documentKey !== 'string' || !row.source.documentKey ||
+      Object.keys(row.source).some((key) => !Object.hasOwn(expected.source, key)) ||
+      Object.keys(row).some((key) => !Object.hasOwn(expected, key)) ||
+      Object.keys(expected).some((key) => key !== 'source' &&
+        JSON.stringify(row[key]) !== JSON.stringify(expected[key])))
+    throw new Error('Listed mortgage disagrees with clerk lookup')
 
-/** The CLI's Buffer cannot encode base64. @param {Uint8Array} bytes */
-function base64(bytes) {
-  const digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
-  let text = ''
-  for (let i = 0; i < bytes.length; i += 3) {
-    const n = (bytes[i] << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0)
-    text += digits[n >> 18] + digits[(n >> 12) & 63] + digits[(n >> 6) & 63] + digits[n & 63]
-  }
-  const padding = (3 - (bytes.length % 3)) % 3
-  return text.slice(0, text.length - padding) + '='.repeat(padding)
+  const url = root + 'OverlayWatermark/api/Watermark/' + encodeURIComponent(item.ID)
+  const response = await tools.http.request({ url })
+  if (response.status === 404 || response.status === 410)
+    throw new Error(`missing: Clerk PDF HTTP ${response.status}`)
+  if (response.status !== 200 || response.body.subarray(0, 5).toString() !== '%PDF-')
+    throw new Error(`Expected clerk PDF, got HTTP ${response.status}`)
+  await tools.capture.save('index-record', reply)
+  await tools.capture.save('document', response)
 }
