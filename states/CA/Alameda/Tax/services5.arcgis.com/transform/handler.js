@@ -1,5 +1,4 @@
 const root = 'https://services5.arcgis.com/ROBnTHSNjoZ2Wm1P/arcgis/rest/services/'
-const parcels = root + 'Parcels/FeatureServer/0/query'
 function roll(year) {
   return (
     root +
@@ -12,6 +11,7 @@ function roll(year) {
     '/query'
   )
 }
+
 const text = (value) =>
   String(value ?? '')
     .trim()
@@ -53,65 +53,88 @@ function address(row) {
   const number = text(row.SitusStreetNumber),
     city = text(row.SitusCity),
     zip = text(row.SitusZip)
-  if (!number || !parts.join(' ') || !city || !/^\d{5}$/.test(zip))
-    throw Error('Incomplete Alameda situs')
+  const missing =
+    /^(?:N\/?A|UNKNOWN|UNK|NONE|NULL|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE)|NO (?:ADDRESS|SITUS)|UNASSIGNED|UNNAMED|TBD|VACANT|[0 -]+)$/
+  const unit = text(row.SitusUnit)
+  const plus = text(row.SitusZip_4)
+  if (
+    !/^[1-9]\d*(?:[A-Z]|-\d+| 1\/2)?$/.test(number) ||
+    !/[A-Z]/.test(parts.join(' ')) ||
+    missing.test(parts.join(' ')) ||
+    /^(?:P\s*O BOX|POST OFFICE BOX|GENERAL DELIVERY)\b|#|\b(?:UNIT|APT|STE|SUITE)\b/.test(
+      parts.join(' '),
+    ) ||
+    !/^[A-Z][A-Z '-]*$/.test(city) ||
+    missing.test(city) ||
+    !/^9\d{4}$/.test(zip) ||
+    zip === '99999' ||
+    (unit && (missing.test(unit) || !/[A-Z0-9]/.test(unit))) ||
+    (plus && !/^\d{4}$/.test(plus))
+  )
+    throw Error('Incomplete or placeholder Alameda situs')
   return {
     street_number: number,
     street_name: parts.join(' '),
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: text(row.SitusUnit) || null,
+    unit_identifier: unit || null,
     route_number: null,
     city_name: city,
     county_name: 'Alameda',
     state_code: 'CA',
     country_code: 'US',
     postal_code: zip,
-    plus_four_postal_code: /^\d{4}$/.test(text(row.SitusZip_4)) ? text(row.SitusZip_4) : null,
+    plus_four_postal_code: plus && plus !== '0000' ? plus : null,
   }
 }
 
-function checkSite(row, number, line, unit, city, zip) {
-  if (
-    text(number) !== text(row.SitusStreetNumber) ||
-    street(line) !== street(row.SitusStreetName) ||
-    text(unit) !== text(row.SitusUnit) ||
-    text(city) !== text(row.SitusCity) ||
-    text(zip) !== text(row.SitusZip)
-  )
-    throw Error('Conflicting property address or unit')
-}
-function propertyFor(row) {
+function propertyFor(id, use) {
   const value = {
-    parcel_identifier: row.APN,
+    parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: null,
   }
   // Assessor use labels SFR, 2plex/duplex and Condo-Res.
-  if (['1100', '2200', '7300'].includes(row.UseCode)) {
+  if (['1100', '2200', '7300'].includes(use)) {
     value.property_usage_type = 'Residential'
-    if (row.UseCode === '2200') value.structure_form = 'Duplex'
-    if (row.UseCode === '7300') value.property_type = 'Unit'
+    if (use === '2200') value.structure_form = 'Duplex'
+    if (use === '7300') value.property_type = 'Unit'
   }
   return value
 }
 
-function assessment(row, entries, year) {
-  if (entries.length !== 1) throw Error('Ambiguous secured roll')
-  const r = entries[0].attributes
-  if (r.Sort_Parcel !== row.SortParcel) throw Error('Roll sort key mismatch')
-  checkSite(
-    row,
-    r.Situs_Street_Number,
-    r.Situs_Street_Name,
-    r.Situs_Unit,
-    r.Situs_City,
-    r.Situs_Zip,
+// The fixed-width key also encodes the book letter and the optional subparcel.
+function sortKey(id) {
+  const [, book, letter, page, parcel, sub = '0'] = /^(\d+)([A-Z]?)-(\d+)-(\d+)(?:-(\d+))?$/.exec(
+    id,
   )
+  return (
+    book.padStart(3, '0') +
+    (letter || ' ') +
+    page.padStart(4, '0') +
+    parcel.padStart(3, '0') +
+    sub.padStart(2, '0')
+  )
+}
+
+function checkAddress(previous, next) {
+  if (previous && JSON.stringify(previous) !== JSON.stringify(next))
+    throw Error('Conflicting situs or unit')
+  return next
+}
+
+function assessment(r, year) {
   const { Land, Imps, HOEX, OTEX, Total_Net_Value } = r
-  if (![Land, Imps, HOEX, OTEX, Total_Net_Value].every(Number.isFinite))
-    throw Error('Incomplete secured roll')
+  if (
+    text(r.Delete_Date) ||
+    ![Land, Imps, HOEX, OTEX, Total_Net_Value].every((x) => Number.isFinite(x) && x >= 0)
+  )
+    throw Error('Incomplete or inactive secured roll')
+  const gross = Land + Imps
+  const extra = [r.CLCA_Land, r.CLCA_Imps, r.Fixtures, r.BPP, r.HPP]
+  const reconciled = Total_Net_Value + HOEX + OTEX === gross
+  if (!reconciled && extra.every((x) => x === 0)) throw Error('Conflicting assessment total')
   const value = {
     tax_year: year,
     property_building_amount: Imps,
@@ -122,13 +145,10 @@ function assessment(row, entries, year) {
     period_start_date: year + '-07-01',
     period_end_date: year + 1 + '-06-30',
   }
-  // Reconcile the gross amount before reporting it. Special assessments and
-  // personal property can prevent a simple land + improvement reconciliation.
-  if (Total_Net_Value + HOEX + OTEX === Land + Imps)
-    value.property_assessed_value_amount = Land + Imps
+
+  if (reconciled) value.property_assessed_value_amount = gross
   return value
 }
-
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   function request(name) {
@@ -147,72 +167,76 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, value)
     await link(type + '_has_source_http_request', name, 'source_http_request_' + origin)
   }
-  const id = /^APN='(\d{1,3}[A-Z]?-\d{1,4}-\d{1,3}(?:-\d{1,2})?)'$/.exec(
-    request('parcel').multiValueQueryString.where[0],
+  const first = request('roll2019')
+  const id = /^Print_Parcel='(\d{1,3}[A-Z]?-\d{1,4}-\d{1,3}(?:-\d{1,2})?)'$/.exec(
+    first.multiValueQueryString.where[0],
   )?.[1]
   if (
     !id ||
-    (input.parcel && input.parcel.parcel_identifier !== id) ||
-    (input.parcel_id && input.parcel_id !== id)
+    (input.parcel_id != null && input.parcel_id !== id) ||
+    (input.parcel != null && input.parcel.parcel_identifier !== id) ||
+    captures.length !== 8
   )
-    throw Error('Parcel input mismatch')
-  async function features(name, url, key) {
+    throw Error('Unexpected Alameda capture set')
+  async function features(name, url) {
     const r = request(name)
     const d = JSON.parse(await readCapture(name))
+    const q = r.multiValueQueryString
     if (
+      r.method !== 'GET' ||
       r.url !== url ||
-      r.multiValueQueryString.where[0] !== key + "='" + id + "'" ||
+      q.where.length !== 1 ||
+      q.where[0] !== "Print_Parcel='" + id + "'" ||
+      q.outFields.length !== 1 ||
+      q.outFields[0] !== '*' ||
       d.error ||
       d.exceededTransferLimit ||
       !Array.isArray(d.features) ||
-      d.features.some((x) => text(x.attributes[key]) !== id)
+      d.features.some(
+        (x) =>
+          x.attributes?.Print_Parcel?.trim() !== id || x.attributes.Sort_Parcel !== sortKey(id),
+      )
     )
       throw Error('Invalid ' + name + ' response or parcel mismatch')
     await source(name)
-    return d.features
+    return d
   }
-  const data = await features('parcel', parcels, 'APN')
-  if (data.length !== 1) throw Error('Ambiguous Alameda parcel')
-  const feature = data[0],
-    row = feature.attributes
-  if (row.PrintParcel !== id || row.APN_SORT !== row.SortParcel || row.APN !== id)
-    throw Error('Print parcel mismatch')
-  const site = address(row)
-  if (
-    !site.unit_identifier &&
-    text(row.SitusAddress) !==
-      text([row.SitusStreetNumber, row.SitusStreetName, row.SitusCity, row.SitusZip].join(' '))
-  )
-    throw Error('Conflicting county situs')
-  await emit('normalized_address', site, 'parcel')
 
-  const property = propertyFor(row)
-  await emit('property', property, 'parcel')
-
-  const center = feature.centroid
-  if (!(center?.x > -123 && center.x < -121 && center.y > 37 && center.y < 39))
-    throw Error('Expected Alameda geographic centroid')
-  await emit(
-    'location',
-    {
-      latitude: center.y,
-      longitude: center.x,
-      block: null,
-      section: null,
-      township: null,
-      range: null,
-    },
-    'parcel',
-  )
-  await link('property_has_location', 'property', 'location')
-  await link('property_has_address', 'property', 'normalized_address')
-
-  let mapped = 0
+  const assessments = []
+  let latest, site, use, parcel
   for (let year = 2019; year <= 2026; year++) {
     const origin = 'roll' + year
-    const entries = await features(origin, roll(year), 'Print_Parcel')
+    const { features: entries } = await features(origin, roll(year))
     if (!entries.length) continue
-    const value = assessment(row, entries, year)
+    if (entries.length !== 1) throw Error('Ambiguous secured roll')
+    const r = entries[0].attributes
+    site = checkAddress(
+      site,
+      address({
+        SitusStreetNumber: r.Situs_Street_Number,
+        SitusStreetName: r.Situs_Street_Name,
+        SitusUnit: r.Situs_Unit,
+        SitusCity: r.Situs_City,
+        SitusZip: r.Situs_Zip,
+        SitusZip_4: r.Situs_Zip___4,
+      }),
+    )
+    latest = origin
+    use = text(r.Use_Code)
+    parcel = r.Print_Parcel.trim()
+    const value = assessment(r, year)
+
+    assessments.push({ year, value, origin })
+  }
+  if (!latest) throw Error('No annual assessments')
+
+  await emit('normalized_address', site, latest)
+  await emit('property', propertyFor(parcel, use), latest)
+  // Required relationship. The table provides neither coordinates nor a legal location.
+  await emit('location', { block: null, section: null, township: null, range: null }, latest)
+  await link('property_has_location', 'property', 'location')
+  await link('property_has_address', 'property', 'normalized_address')
+  for (const { year, value, origin } of assessments) {
     const name = 'tax_' + year,
       file = 'file_' + year
     await emit(name, value, origin, 'tax')
@@ -232,7 +256,5 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await link('property_has_file', 'property', file)
     await link('tax_has_file', name, file)
     await link('property_has_tax', 'property', name)
-    mapped++
   }
-  if (!mapped) throw Error('No annual assessments')
 }

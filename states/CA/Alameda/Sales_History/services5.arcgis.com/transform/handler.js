@@ -1,6 +1,6 @@
 const root = 'https://services5.arcgis.com/ROBnTHSNjoZ2Wm1P/arcgis/rest/services/'
-const parcels = root + 'Parcels/FeatureServer/0/query'
 const transfers = root + 'Assessor_Office_Ownership_Transfer_List/FeatureServer/1/query'
+
 const text = (value) =>
   String(value ?? '')
     .trim()
@@ -42,68 +42,103 @@ function address(row) {
   const number = text(row.SitusStreetNumber),
     city = text(row.SitusCity),
     zip = text(row.SitusZip)
-  if (!number || !parts.join(' ') || !city || !/^\d{5}$/.test(zip))
-    throw Error('Incomplete Alameda situs')
+  const missing =
+    /^(?:N\/?A|UNKNOWN|UNK|NONE|NULL|NOT (?:AVAILABLE|ASSIGNED|APPLICABLE)|NO (?:ADDRESS|SITUS)|UNASSIGNED|UNNAMED|TBD|VACANT|[0 -]+)$/
+  const unit = text(row.SitusUnit)
+  const plus = text(row.SitusZip_4)
+  if (
+    !/^[1-9]\d*(?:[A-Z]|-\d+| 1\/2)?$/.test(number) ||
+    !/[A-Z]/.test(parts.join(' ')) ||
+    missing.test(parts.join(' ')) ||
+    /^(?:P\s*O BOX|POST OFFICE BOX|GENERAL DELIVERY)\b|#|\b(?:UNIT|APT|STE|SUITE)\b/.test(
+      parts.join(' '),
+    ) ||
+    !/^[A-Z][A-Z '-]*$/.test(city) ||
+    missing.test(city) ||
+    !/^9\d{4}$/.test(zip) ||
+    zip === '99999' ||
+    (unit && (missing.test(unit) || !/[A-Z0-9]/.test(unit))) ||
+    (plus && !/^\d{4}$/.test(plus))
+  )
+    throw Error('Incomplete or placeholder Alameda situs')
   return {
     street_number: number,
     street_name: parts.join(' '),
     street_pre_directional_text: pre,
     street_post_directional_text: post,
     street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: text(row.SitusUnit) || null,
+    unit_identifier: unit || null,
     route_number: null,
     city_name: city,
     county_name: 'Alameda',
     state_code: 'CA',
     country_code: 'US',
     postal_code: zip,
-    plus_four_postal_code: /^\d{4}$/.test(text(row.SitusZip_4)) ? text(row.SitusZip_4) : null,
+    plus_four_postal_code: plus && plus !== '0000' ? plus : null,
   }
 }
 
-function checkSite(row, number, line, unit, city, zip) {
-  if (
-    text(number) !== text(row.SitusStreetNumber) ||
-    street(line) !== street(row.SitusStreetName) ||
-    text(unit) !== text(row.SitusUnit) ||
-    text(city) !== text(row.SitusCity) ||
-    text(zip) !== text(row.SitusZip)
-  )
-    throw Error('Conflicting property address or unit')
-}
-function propertyFor(row) {
+function propertyFor(id, use) {
   const value = {
-    parcel_identifier: row.APN,
+    parcel_identifier: id,
     property_type: 'LandParcel',
     property_legal_description_text: null,
   }
   // Assessor use labels SFR, 2plex/duplex and Condo-Res.
-  if (['1100', '2200', '7300'].includes(row.UseCode)) {
+  if (['1100', '2200', '7300'].includes(use)) {
     value.property_usage_type = 'Residential'
-    if (row.UseCode === '2200') value.structure_form = 'Duplex'
-    if (row.UseCode === '7300') value.property_type = 'Unit'
+    if (use === '2200') value.structure_form = 'Duplex'
+    if (use === '7300') value.property_type = 'Unit'
   }
   return value
 }
 
-// Each side of a transfer may have several rows. Identify a recording by
-// its year and six-digit series, never just by its date or price.
-function history(row, entries) {
+// The fixed-width key also encodes the book letter and the optional subparcel.
+function sortKey(id) {
+  const [, book, letter, page, parcel, sub = '0'] = /^(\d+)([A-Z]?)-(\d+)-(\d+)(?:-(\d+))?$/.exec(
+    id,
+  )
+  return (
+    book.padStart(3, '0') +
+    (letter || ' ') +
+    page.padStart(4, '0') +
+    parcel.padStart(3, '0') +
+    sub.padStart(2, '0')
+  )
+}
+
+function checkAddress(previous, next) {
+  if (previous && JSON.stringify(previous) !== JSON.stringify(next))
+    throw Error('Conflicting situs or unit')
+  return next
+}
+
+// Both party roles may repeat for a single recording.
+function history(entries) {
   const records = new Map()
+  let site, designator
   for (const { attributes: r } of entries) {
     if (
-      r.sort_apn !== row.SortParcel ||
       text(r.state_cd) !== 'CA' ||
-      (text(r.unit_desig) && !text(r.unit_num))
+      (text(r.unit_desig) && !text(r.unit_num)) ||
+      (designator !== undefined && designator !== text(r.unit_desig)) ||
+      !text(r.street_name)
     )
-      throw Error('Transfer parcel key mismatch')
-    checkSite(
-      row,
-      r.street_num,
-      [r.pre_dir, r.street_name, r.street_suffix, r.post_dir].map(text).filter(Boolean).join(' '),
-      r.unit_num,
-      r.city_name,
-      r.zip_cd,
+      throw Error('Invalid transfer situs')
+    designator = text(r.unit_desig)
+    site = checkAddress(
+      site,
+      address({
+        SitusStreetNumber: r.street_num,
+        SitusStreetName: [r.pre_dir, r.street_name, r.street_suffix, r.post_dir]
+          .map(text)
+          .filter(Boolean)
+          .join(' '),
+        SitusUnit: r.unit_num,
+        SitusCity: r.city_name,
+        SitusZip: r.zip_cd,
+        SitusZip_4: r.zip_plus_4,
+      }),
     )
     const prefix = text(r.doc_prefix),
       series = text(r.doc_series)
@@ -117,24 +152,35 @@ function history(row, entries) {
     const instrument = prefix + series.padStart(6, '0')
     const date = new Date(r.transfer_dt).toISOString().slice(0, 10)
     const recorded = new Date(r.doc_dt).toISOString().slice(0, 10)
-    if (!recorded.startsWith(prefix)) throw Error('Recording year mismatch')
+    if (+series === 0 || +prefix < 1853 || date < '1853-01-01' || !recorded.startsWith(prefix))
+      throw Error('Recording year mismatch')
     const sale = { ownership_transfer_date: date }
     // Assessor's transfer-tax indication, only for a single parcel.
     const price = text(r.value_from_trans_tax)
     if (text(r.doc_parcel_count) === '1' && /^\d+(?:\.\d+)?$/.test(price) && +price > 0)
       sale.purchase_price_amount = +price
-    const item = { instrument, recorded, sale }
+    const item = {
+      instrument,
+      recorded,
+      sale,
+      use: text(r.use_cd),
+      description: text(r.use_name),
+      price,
+      count: text(r.doc_parcel_count),
+      series,
+    }
     if (records.has(instrument) && JSON.stringify(records.get(instrument)) !== JSON.stringify(item))
       throw Error('Conflicting transfer rows')
     records.set(instrument, item)
   }
-  return [...records.values()].sort(
+
+  const sales = [...records.values()].sort(
     (a, b) =>
       b.sale.ownership_transfer_date.localeCompare(a.sale.ownership_transfer_date) ||
       b.instrument.localeCompare(a.instrument),
   )
+  return { sales, site }
 }
-
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
   const captures = input.captures.captures
   function request(name) {
@@ -153,69 +199,52 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await writeJson(name, value)
     await link(type + '_has_source_http_request', name, 'source_http_request_' + origin)
   }
-  const id = /^APN='(\d{1,3}[A-Z]?-\d{1,4}-\d{1,3}(?:-\d{1,2})?)'$/.exec(
-    request('parcel').multiValueQueryString.where[0],
+  const first = request('sales')
+  const id = /^apn='(\d{1,3}[A-Z]?-\d{1,4}-\d{1,3}(?:-\d{1,2})?)'$/.exec(
+    first.multiValueQueryString.where[0],
   )?.[1]
   if (
     !id ||
-    (input.parcel && input.parcel.parcel_identifier !== id) ||
-    (input.parcel_id && input.parcel_id !== id)
+    (input.parcel_id != null && input.parcel_id !== id) ||
+    (input.parcel != null && input.parcel.parcel_identifier !== id) ||
+    captures.length !== 1
   )
-    throw Error('Parcel input mismatch')
-  async function features(name, url, key) {
+    throw Error('Unexpected Alameda capture set')
+  async function features(name, url) {
     const r = request(name)
     const d = JSON.parse(await readCapture(name))
+    const q = r.multiValueQueryString
     if (
+      r.method !== 'GET' ||
       r.url !== url ||
-      r.multiValueQueryString.where[0] !== key + "='" + id + "'" ||
+      q.where.length !== 1 ||
+      q.where[0] !== "apn='" + id + "'" ||
+      q.outFields.length !== 1 ||
+      q.outFields[0] !== '*' ||
       d.error ||
       d.exceededTransferLimit ||
       !Array.isArray(d.features) ||
-      d.features.some((x) => text(x.attributes[key]) !== id)
+      d.features.some(
+        (x) => x.attributes?.apn?.trim() !== id || x.attributes.sort_apn !== sortKey(id),
+      )
     )
       throw Error('Invalid ' + name + ' response or parcel mismatch')
     await source(name)
-    return d.features
+    return d
   }
-  const data = await features('parcel', parcels, 'APN')
-  if (data.length !== 1) throw Error('Ambiguous Alameda parcel')
-  const feature = data[0],
-    row = feature.attributes
-  if (row.PrintParcel !== id || row.APN_SORT !== row.SortParcel || row.APN !== id)
-    throw Error('Print parcel mismatch')
-  const site = address(row)
-  if (
-    !site.unit_identifier &&
-    text(row.SitusAddress) !==
-      text([row.SitusStreetNumber, row.SitusStreetName, row.SitusCity, row.SitusZip].join(' '))
-  )
-    throw Error('Conflicting county situs')
-  await emit('normalized_address', site, 'parcel')
 
-  const property = propertyFor(row)
-  await emit('property', property, 'parcel')
+  const { features: entries } = await features('sales', transfers)
+  if (!entries.length) throw Error('No published transfers')
+  const { sales, site } = history(entries)
+  const use = sales[0].use
 
-  const center = feature.centroid
-  if (!(center?.x > -123 && center.x < -121 && center.y > 37 && center.y < 39))
-    throw Error('Expected Alameda geographic centroid')
-  await emit(
-    'location',
-    {
-      latitude: center.y,
-      longitude: center.x,
-      block: null,
-      section: null,
-      township: null,
-      range: null,
-    },
-    'parcel',
-  )
+  await emit('normalized_address', site, 'sales')
+  await emit('property', propertyFor(entries[0].attributes.apn.trim(), use), 'sales')
+  // Required relationship. The table provides neither coordinates nor a legal location.
+  await emit('location', { block: null, section: null, township: null, range: null }, 'sales')
   await link('property_has_location', 'property', 'location')
   await link('property_has_address', 'property', 'normalized_address')
-
-  const sales = history(row, await features('sales', transfers, 'apn'))
-  if (!sales.length) throw Error('No documented transfers in the published interval')
-  for (const [i, { instrument, recorded, sale }] of sales.entries()) {
+  for (const [i, { instrument, recorded, sale, series }] of sales.entries()) {
     const name = 'sales_history_' + instrument,
       file = 'file_' + instrument
     await emit(name, sale, 'sales', 'sales_history')
@@ -230,7 +259,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
           '%27%20AND%20doc_prefix%3D%27' +
           instrument.slice(0, 4) +
           '%27%20AND%20doc_series%3D%27' +
-          Number(instrument.slice(4)) +
+          series +
           '%27&outFields=%2A&f=json',
       },
       'sales',

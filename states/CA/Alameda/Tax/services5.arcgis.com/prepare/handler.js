@@ -1,5 +1,4 @@
 const root = 'https://services5.arcgis.com/ROBnTHSNjoZ2Wm1P/arcgis/rest/services/'
-const parcels = root + 'Parcels/FeatureServer/0/query'
 function roll(year) {
   return (
     root +
@@ -12,28 +11,30 @@ function roll(year) {
     '/query'
   )
 }
-export async function fetch({ input, tools }) {
-  const id =
-    input.parcel_id ??
-    input.parcel?.parcel_identifier ??
-    input.source_identifier ??
-    input.request_identifier
+
+export async function fetch({ input, params, tools }) {
+  const id = input?.parcel_id
   if (
+    Object.keys(params ?? {}).length ||
     typeof id !== 'string' ||
-    !/^\d{1,3}[A-Z]?-\d{1,4}-\d{1,3}(?:-\d{1,2})?$/.test(id) ||
-    (input.parcel && input.parcel.parcel_identifier !== id)
+    Object.keys(input).length !== 1 ||
+    !Object.hasOwn(input, 'parcel_id') ||
+    !/^\d{1,3}[A-Z]?-\d{1,4}-\d{1,3}(?:-\d{1,2})?$/.test(id)
   )
-    throw Error('Expected one Alameda print APN as text')
-  async function query(name, url, key, extra = {}, fields = '*') {
+    throw Error('Expected only parcel_id with a string Alameda print APN')
+  let count = 0
+  for (let year = 2019; year <= 2026; year++) {
+    const url = roll(year)
+    const name = 'roll' + year
+
     const response = await tools.http.request({
       url,
       method: 'GET',
       multiValueQueryString: {
-        where: [key + "='" + id + "'"],
-        outFields: [fields],
+        where: ["Print_Parcel='" + id + "'"],
+        outFields: ['*'],
         returnGeometry: ['false'],
         f: ['json'],
-        ...extra,
       },
     })
     if (response.status !== 200) throw Error(name + ' HTTP ' + response.status)
@@ -42,14 +43,12 @@ export async function fetch({ input, tools }) {
       data.error ||
       data.exceededTransferLimit ||
       !Array.isArray(data.features) ||
-      data.features.some((f) => f.attributes[key]?.trim() !== id)
+      data.features.some((f) => f.attributes?.Print_Parcel?.trim() !== id)
     )
       throw Error('Incomplete or mismatched ' + name)
-    if (name === 'parcel' && data.features.length !== 1) throw Error('Expected one county parcel')
+    if (data.features.length > 1) throw Error('Ambiguous secured roll')
+    count += data.features.length
     await tools.capture.save(name, response)
-    return data.features[0]?.attributes
   }
-  const row = await query('parcel', parcels, 'APN', { returnCentroid: ['true'], outSR: ['4326'] })
-
-  for (let year = 2019; year <= 2026; year++) await query('roll' + year, roll(year), 'Print_Parcel')
+  if (!count) throw Error('No annual assessments')
 }
