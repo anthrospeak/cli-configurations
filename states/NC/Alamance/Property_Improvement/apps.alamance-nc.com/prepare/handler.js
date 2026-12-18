@@ -1,0 +1,236 @@
+const endpoint =
+  'https://apps.alamance-nc.com/arcgis/rest/services/BuildingInspections/InspectionPermits/MapServer/0/query'
+function dateOnly(s) {
+  if (
+    typeof s !== 'string' ||
+    !/^\d{4}-\d\d-\d\d$/.test(s) ||
+    s <= '1900-01-01' ||
+    new Date(s).toISOString().slice(0, 10) !== s
+  )
+    throw Error('Invalid permit date')
+  return s
+}
+function nextDay(day) {
+  return new Date(Date.parse(day) + 86400000).toISOString().slice(0, 10)
+}
+function interval(from, to) {
+  return (
+    "Date_Issued >= DATE '" +
+    dateOnly(from) +
+    "' AND Date_Issued < DATE '" +
+    nextDay(dateOnly(to)) +
+    "'"
+  )
+}
+const types = {
+  'RESIDENTIAL PERMIT': 'ResidentialConstruction',
+  'COMMERCIAL PERMIT': 'CommercialConstruction',
+  'MECHANICAL PERMIT': 'MechanicalHVAC',
+  'ELECTRICAL PERMIT': 'Electrical',
+  'MANUFACTURED HOME PERMIT': 'MobileHomeRV',
+  'PLUMBING PERMIT': 'Plumbing',
+  'DEMOLITION PERMIT': 'Demolition',
+  'SOLAR PERMIT': 'Solar',
+  'GAS PERMIT': 'GasInstallation',
+  'POOL PERMIT': 'PoolSpaInstallation',
+}
+function identity(a) {
+  if (
+    !Number.isSafeInteger(a.CP_ID) ||
+    a.CP_ID <= 0 ||
+    typeof a.FullPermitNumber !== 'string' ||
+    !/^[A-Z0-9-]{5,32}$/.test(a.FullPermitNumber) ||
+    !Number.isInteger(a.Date_Issued) ||
+    a.Date_Issued % 86400000 !== 0
+  )
+    throw Error('Invalid issued permit')
+  return {
+    cp_id: String(a.CP_ID),
+    permit_number: a.FullPermitNumber,
+    issue_date: dateOnly(new Date(a.Date_Issued).toISOString().slice(0, 10)),
+  }
+}
+function filter(r) {
+  if (
+    typeof r.cp_id !== 'string' ||
+    !/^[1-9]\d{0,14}$/.test(r.cp_id) ||
+    typeof r.permit_number !== 'string' ||
+    !/^[A-Z0-9-]{5,32}$/.test(r.permit_number)
+  )
+    throw Error('Invalid permit identifiers')
+  return (
+    'CP_ID=' +
+    r.cp_id +
+    " AND FullPermitNumber='" +
+    r.permit_number +
+    "' AND " +
+    interval(r.issue_date, r.issue_date)
+  )
+}
+function permit(data, where) {
+  if (data.error || data.exceededTransferLimit || data.features?.length !== 1)
+    throw Error('Expected a unique permit')
+  const a = data.features[0].attributes
+  const row = identity(a)
+  const full = /^([^,]+), ([A-Z '-]+), NC (\d{5}(?:-\d{4})?)$/.exec(
+    clean(a.FullAddress),
+  )
+  if (
+    where !== filter(row) ||
+    !full ||
+    full[1] !== clean(a.Address) ||
+    a.Department !== 'INSPECTIONS' ||
+    !/^(?!0{10})\d{10}$/.test(a.GPIN) ||
+    a.GPIN !== a.GPIN_1 ||
+    !clean(a.PID) ||
+    clean(a.PID) !== clean(a.TaxMapNo) ||
+    !/^[1-9]\d{5}$/.test(clean(a.AKPAR_)) ||
+    clean(a.ParcelStatus) !== 'ACTIVE' ||
+    /\b(?:BLDG|BUILDING|UNIT|SUITE|APT) [A-Z0-9]+\b/.test(clean(a.Description))
+  )
+    throw Error('Conflicting or ambiguous permit, site or parcel')
+  const type =
+    types[a.Type] ||
+    (a.Type === 'OTHER PERMIT' && /SOLAR PANEL/.test(clean(a.Description))
+      ? 'Solar'
+      : null)
+  if (!type) throw Error('Unsupported permit type')
+  const situs = {
+    ...address(full[1], full[2], 'NC', full[3]),
+    county_name: 'Alamance',
+  }
+  return { a, row, situs, type }
+}
+const clean = (v) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+const suffixes =
+  'Rd St Dr Hwy Ln Ct Pl Blvd Cir Ave Way Trl Ter Loop Pkwy Run Path Walk Trce Sq Aly Pt Cv Xing Ext Rdg Park'.split(
+    ' ',
+  )
+const aliases = {
+  ROAD: 'Rd',
+  STREET: 'St',
+  DRIVE: 'Dr',
+  HIGHWAY: 'Hwy',
+  LANE: 'Ln',
+  COURT: 'Ct',
+  PLACE: 'Pl',
+  AVENUE: 'Ave',
+  CIRCLE: 'Cir',
+  BOULEVARD: 'Blvd',
+}
+function address(street, city, state = 'NC', zip = '') {
+  const line = clean(street)
+  const placeholder =
+    /\b(?:UNKNOWN|UNK|UNASSIGNED|UNNAMED|NONE|NULL|VACANT|TBD|NA|N\/A|NO ADDRESS|NO SITUS|NOT ASSIGNED|NOT AVAILABLE|UNAVAILABLE|MULTIPLE|VARIOUS)\b/
+  const secondary = /^(.+) (?:APT |UNIT |STE |SUITE |#)\s*([A-Z0-9-]+)$/.exec(
+    line,
+  )
+  const words = (secondary ? secondary[1] : line).split(' ')
+  const number = words.shift()
+  const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const pre = direction.test(words[0]) ? words.shift() : null
+  const post = direction.test(words[words.length - 1]) ? words.pop() : null
+  const last = words.pop()
+  const suffix = aliases[last] || suffixes.find((x) => x.toUpperCase() === last)
+  const name = words.join(' ')
+  const locality = clean(city)
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !suffix ||
+    !/^[A-Z0-9][A-Z0-9 '-]*$/.test(name) ||
+    /\b(?:UNIT|APT|STE|SUITE|LOT|PO BOX|BOX)\b/.test(name) ||
+    placeholder.test(line) ||
+    (secondary && !/^[A-Z0-9][A-Z0-9-]*$/.test(secondary[2])) ||
+    (locality &&
+      (!/^[A-Z][A-Z '-]*$/.test(locality) || placeholder.test(locality))) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    (zip && !/^(?!00000|99999)\d{5}(?:-?\d{4})?$/.test(zip))
+  )
+    throw Error('Missing or ambiguous address')
+  const plus = zip.replace('-', '').slice(5)
+  return {
+    country_code: 'US',
+    street_number: number,
+    street_name: name,
+    street_suffix_type: suffix,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    route_number: null,
+    unit_identifier: secondary?.[2] || null,
+    city_name: locality || null,
+    state_code: state,
+    postal_code: zip.slice(0, 5) || null,
+    plus_four_postal_code: plus && plus !== '0000' ? plus : null,
+  }
+}
+async function query(tools, where, fields, options = {}) {
+  const response = await tools.http.request({
+    url: endpoint,
+    method: 'GET',
+    multiValueQueryString: {
+      where: [where],
+      outFields: [fields],
+      f: ['json'],
+      returnGeometry: ['false'],
+      ...options,
+    },
+  })
+  if (response.status !== 200)
+    throw Error('Alamance permit HTTP ' + response.status)
+  const data = response.json()
+  if (data.error || !Array.isArray(data.features))
+    throw Error('Invalid permit response')
+  return { data, response }
+}
+export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).length || dateOnly(from) > dateOnly(to))
+    throw Error('Expected issue dates only')
+  const rows = [],
+    seen = new Set()
+  let offset = 0
+  while (true) {
+    const { data } = await query(
+      tools,
+      interval(from, to),
+      'CP_ID,FullPermitNumber,Date_Issued,Type,Description',
+      {
+        orderByFields: ['CP_ID ASC, OBJECTID ASC'],
+        resultRecordCount: ['500'],
+        resultOffset: [String(offset)],
+      },
+    )
+    for (const f of data.features) {
+      const a = f.attributes
+      if (
+        !types[a.Type] &&
+        !(a.Type === 'OTHER PERMIT' && /SOLAR PANEL/.test(clean(a.Description)))
+      )
+        continue
+      const row = identity(a)
+      if (row.issue_date < from || row.issue_date > to || seen.has(row.cp_id))
+        throw Error('Duplicate or out of range permit')
+      seen.add(row.cp_id)
+      rows.push(row)
+    }
+    if (!data.exceededTransferLimit) return rows
+    if (!data.features.length) throw Error('Truncated permit list')
+    offset += data.features.length
+  }
+}
+export async function fetch({ input, params, tools }) {
+  if (
+    !input ||
+    Array.isArray(input) ||
+    Object.keys(params ?? {}).length ||
+    Object.keys(input).length !== 3
+  )
+    throw Error('Expected one unmodified list row')
+  const where = filter(input)
+  const { response, data } = await query(tools, where, '*')
+  permit(data, where)
+  await tools.capture.save('permit', response)
+}
