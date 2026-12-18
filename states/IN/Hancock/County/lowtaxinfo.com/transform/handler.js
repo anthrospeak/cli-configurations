@@ -418,8 +418,10 @@ export async function handler({ input, readCaptureBytes, writeJson, writeRelatio
     const deductions = items.reduce((a, r) => a + r.AMOUNT, 0)
     const net = gross - deductions
     if (net < 0) throw Error('Excess deductions')
+    // Low Tax Info displays real property as tax year / pay year. Requests use the pay year.
+    const taxYear = y - 1
     const tax = {
-      tax_year: y,
+      tax_year: taxYear,
       property_land_amount: land,
       property_building_amount: building,
       property_assessed_value_amount: gross,
@@ -494,7 +496,7 @@ export async function handler({ input, readCaptureBytes, writeJson, writeRelatio
             : null
       const ex = await add(
         'tax_exemption',
-        { tax_year: y, exemption_type: type, exemption_value: r.AMOUNT },
+        { tax_year: taxYear, exemption_type: type, exemption_value: r.AMOUNT },
         'tax_exemption_' + y + '_' + i,
         y,
       )
