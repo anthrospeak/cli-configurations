@@ -110,8 +110,8 @@ async function publicFrame(page, since, matches) {
   }
 }
 
-/** @param {string} county @param {string} date @param {TexasRecord} doc @param {string} url */
-function normalize(county, date, doc, url) {
+/** @param {string} county @param {string} date @param {TexasRecord} doc */
+function normalize(county, date, doc) {
   const docId = doc.docId ?? doc.id
   const instrumentNumber = String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim()
   const recorded = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(doc.recordedDate)
@@ -147,8 +147,6 @@ function normalize(county, date, doc, url) {
       docId,
       imageId: doc.imageId ?? null,
       detailUrl: 'https://' + county + '.tx.publicsearch.us/doc/' + docId,
-      // The record from the WebSocket reply behind the results page at this URL.
-      record: { type: 'application/json', text: JSON.stringify(doc), url },
     },
   }
 }
@@ -295,7 +293,7 @@ export async function list({ from, to, params, tools }) {
       const doc = data.byHash?.[id]
       if (!doc || !docTypes.includes(doc.docTypeCode))
         throw Error('Unexpected PublicSearch document type')
-      const row = normalize(county, from, doc, 'https://' + host + route)
+      const row = normalize(county, from, doc)
       const docId = String(row.source.docId)
       if (instruments.has(row.instrumentNumber) || seen.has(docId)) break pages
       instruments.add(row.instrumentNumber)
@@ -376,7 +374,19 @@ export async function fetch({ input: row, tools }) {
     images.push(image)
   }
   await savePdf(tools.capture, pdfFromPngs(images.map((image) => image.body)), detailUrl)
-  await saveRecord(tools.capture, row)
+  // The site's own message for this one document, as it sent it. Only the visitor's session token
+  // and IP address, which the site adds to every message, are blanked.
+  const body = Buffer.from(
+    frame.payload.replace(/("(?:authToken|ip)":")[^"]*(")/g, '$1[redacted]$2'),
+  )
+  await tools.capture.save('index-record', {
+    status: 200,
+    headers: {},
+    type: 'application/json',
+    url: detailUrl,
+    body,
+    encoded: base64(body),
+  })
 }
 
 /**
@@ -477,29 +487,6 @@ async function savePdf(capture, body, sourceUrl) {
     url: sourceUrl,
     body,
     encoded: base64(body),
-  })
-}
-
-/**
- * Saves the clerk's own search record, as listed, as the capture "index-record". The county's
- * mortgage transform reads it for what the PDF cannot give reliably: the instrument number and
- * the recording date.
- * @param {NonNullable<CliTools['capture']>} capture @param {Record<string, any>} row
- */
-async function saveRecord(capture, row) {
-  const record = /** @type {ClerkRecord | undefined} */ (row.source?.record)
-  if (!record?.text) throw new Error('Row has no clerk record: list its day again')
-  const { type, text, url, request } = record
-  const body = Buffer.from(text)
-  const encoded = base64(body)
-  await capture.save('index-record', {
-    status: 200,
-    headers: {},
-    type,
-    url,
-    request,
-    body,
-    encoded,
   })
 }
 

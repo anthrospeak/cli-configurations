@@ -2568,7 +2568,7 @@ export function countyHandler(county, counties, readRecord) {
 }
 
 // ---- counties/texas ----
-// Texas PublicSearch counties: one document of the site's WebSocket reply, in JSON.
+// The site's own message for one document, in JSON.
 
 export const counties = {
   bexar: { state: 'TX', fips: '48029' },
@@ -2579,17 +2579,19 @@ export const counties = {
 }
 
 export function readRecord(text) {
-  const doc = JSON.parse(text)
+  // The site's message for this one document.
+  const doc = JSON.parse(text).payload ?? {}
+  const names = (side) =>
+    (doc.parties ?? []).flatMap((party) =>
+      party.type === side && party.name ? [String(party.name)] : [],
+    )
   return {
-    instrumentNumber: String(doc.documentNumber ?? doc.instrumentNumber ?? '').trim(),
+    instrumentNumber: String(doc.docNumber ?? doc.instrumentNumber ?? '').trim(),
     recordDate: usToIso(String(doc.recordedDate ?? '')),
-    grantors: (doc.grantor ?? []).filter(Boolean).map(String),
-    grantees: (doc.grantee ?? []).filter(Boolean).map(String),
-    deedType: /^(?!.*DEED OF TRUST).*\bMORTGAGE\b/i.test(doc.docType ?? '')
-      ? 'Mortgage'
-      : 'Deed of Trust',
-    book: /^(\d+)\/(?:\d+|--)\/(\d+)$/.exec(doc.bookVolumePage ?? '')?.[1],
-    page: /^(\d+)\/(?:\d+|--)\/(\d+)$/.exec(doc.bookVolumePage ?? '')?.[2],
+    grantors: names('GRANTOR'),
+    grantees: names('GRANTEE'),
+    // The type is a code here: "DT", "MDT", "MTG", "MORTG".
+    deedType: /^(?!.*D\/?T).*(?:MORTG|MTG)/i.test(doc.docType ?? '') ? 'Mortgage' : 'Deed of Trust',
   }
 }
 
