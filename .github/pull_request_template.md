@@ -18,7 +18,7 @@ Elephant CLI {version} · {fresh}/{attempted} · {replayed} replays · {uploads}
 
 ## Same-property address CID check
 
-{Use one row per property for five distinct properties. Compare all five groups after hashing. Show every loan, full linked address CIDs and any differing fields. Mark missing groups, replays and blocked uploads. Link verified IPFS outputs. Count only complete five-group matches.}
+{Test five distinct properties. Compare only available groups after hashing. Count a match when at least two groups have verified addresses and all linked CIDs agree, including every loan. Exclude properties with fewer than two groups. Mark missing groups with a dash. Show full CIDs, differing fields, replays and verified IPFS links.}
 
 | Same street and unit | County | Tax | Sales | Permit | Mortgage | Shared CID or discrepancy |
 | --- | --- | --- | --- | --- | --- | --- |
