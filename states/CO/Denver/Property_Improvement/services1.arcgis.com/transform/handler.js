@@ -1,231 +1,158 @@
-const service = 'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/services/';
-function situs(p) {
-  const zip = p.SITUS_ZIP?.match(/^(\d{5})(?:-(\d{4}))?$/);
+const base = 'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/services/';
+const layers = {
+  RESCON: ['ODC_DEV_RESIDENTIALCONSTPERMIT_P/FeatureServer/316', 'ResidentialConstruction'],
+  COMMCON: ['ODC_DEV_COMMERCIALCONSTPERMIT_P/FeatureServer/317', 'CommercialConstruction'],
+  DEMO: ['ODC_DEV_DEMOLITIONPERMIT_P/FeatureServer/318', 'Demolition'],
+};
+function date(ms) {
+  if (ms == null) return null;
+  if (!Number.isSafeInteger(ms) || ms <= 0) throw Error('Invalid permit date');
+  return new Date(ms).toISOString().slice(0, 10);
+}
+function address(r) {
+  const clean = (s) => s?.trim().replace(/\s+/g, ' ') || null;
+  const dir = clean(r.ADDRESS_STREETDIR),
+    name = clean(r.ADDRESS_STREETNAME),
+    suffix = clean(r.ADDRESS_STREETTYPE);
+  const unitType = clean(r.ADDRESS_UNITTYPE),
+    unit = clean(r.ADDRESS_UNIT);
+  // Accela also publishes the unit before the designator.
+  const street = [r.ADDRESS_NUMBER, dir, name, suffix];
+  const forms = [
+    [unitType, unit],
+    [unit, unitType],
+  ].map((parts) => street.concat(parts).filter(Boolean).join(' '));
+  const locationUnit = clean(r.LOCATION)?.match(
+    /(?:\b(?:APT|STE|UNIT|SUITE)\b\s*#?\s*|#)([A-Z0-9-]+)\b/i,
+  );
   if (
-    !p.SITUS_ADDR_NBR ||
-    !p.SITUS_STR_NAME ||
-    !zip ||
-    p.SITUS_STATE !== 'CO' ||
-    p.SITUS_CITY !== 'DENVER' ||
-    p.SITUS_ADDRESS_LINE2 ||
-    (p.SITUS_UNIT_TYPE && !p.SITUS_UNIT_IDENT)
+    !Number.isInteger(r.ADDRESS_NUMBER) ||
+    r.ADDRESS_NUMBER <= 0 ||
+    !name ||
+    !/[A-Z]/i.test(name) ||
+    [name, unit].some(
+      (x) =>
+        x &&
+        /^(?:UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NONE|N\/?A|NULL|TBD|NOT ASSIGNED|VACANT|UNAVAILABLE)$/i.test(
+          x,
+        ),
+    ) ||
+    (unitType && !unit) ||
+    (locationUnit && locationUnit[1].toUpperCase() !== unit?.toUpperCase()) ||
+    !forms.includes(clean(r.ADDRESS))
   )
-    throw Error('Incomplete Denver situs');
-  const street = [
-    p.SITUS_ADDR_NBR,
-    p.SITUS_ADDR_NBR_SUFFIX,
-    p.SITUS_STR_NAME_PRE_MOD,
-    p.SITUS_STR_NAME_PRE_DIR,
-    p.SITUS_STR_NAME_PRE_TYPE,
-    p.SITUS_STR_NAME,
-    p.SITUS_STR_NAME_POST_TYPE,
-    p.SITUS_STR_NAME_POST_DIR,
-    p.SITUS_STR_NAME_POST_MOD,
-    p.SITUS_UNIT_TYPE,
-    p.SITUS_UNIT_IDENT,
-  ]
-    .filter(Boolean)
-    .join(' ');
-  if (street !== p.SITUS_ADDRESS_LINE1?.trim().replace(/\s+/g, ' '))
-    throw Error('Inconsistent parcel address components');
-  const suffix = p.SITUS_STR_NAME_POST_TYPE;
+    throw Error('Invalid or conflicting permit address');
+  // Denver's permit publication has no situs city or postal fields.
   return {
     country_code: 'US',
     state_code: 'CO',
     county_name: 'Denver',
-    city_name: p.SITUS_CITY,
-    postal_code: zip[1],
-    plus_four_postal_code: zip[2] || null,
-    street_number: [p.SITUS_ADDR_NBR, p.SITUS_ADDR_NBR_SUFFIX].filter(Boolean).join(' '),
-    street_name: [
-      p.SITUS_STR_NAME_PRE_MOD,
-      p.SITUS_STR_NAME_PRE_TYPE,
-      p.SITUS_STR_NAME,
-      p.SITUS_STR_NAME_POST_MOD,
-    ]
-      .filter(Boolean)
-      .join(' '),
-    street_pre_directional_text: p.SITUS_STR_NAME_PRE_DIR || null,
-    street_post_directional_text: p.SITUS_STR_NAME_POST_DIR || null,
-    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
-    unit_identifier: p.SITUS_UNIT_IDENT || null,
+    city_name: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+    street_number: String(r.ADDRESS_NUMBER),
+    street_pre_directional_text: dir,
+    street_name: name.toUpperCase(),
+    street_suffix_type: suffix ? suffix[0].toUpperCase() + suffix.slice(1).toLowerCase() : null,
+    street_post_directional_text: null,
+    unit_identifier: unit,
     route_number: null,
   };
 }
-
-// Denver indexes plats with the subdivision either before or after the lot and block.
-function plat(text) {
-  const value = text?.trim().toUpperCase().replace(/\s+/g, ' ') || '';
-  const first = value.match(/^L\s*(\d+(?: & \d+)*) BLK\s*(\d+) (.+)$/);
-  const last = value.match(/^(.+) (?:B|BLK)\s*(\d+) L\s*(\d+(?: & \d+)*)$/);
-  if (!first && !last) return null;
-  return first
-    ? { lot: first[1], block: first[2], subdivision: first[3] }
-    : { lot: last[3], block: last[2], subdivision: last[1] };
-}
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const captures = input.captures.captures;
-  function request(key) {
-    const matches = captures.filter((c) => c.name === key);
-    if (matches.length !== 1) throw Error('Missing or duplicate capture ' + key);
-    return matches[0].request;
-  }
-  async function table(key, path, where) {
-    const req = request(key);
-    if (
-      req.method !== 'GET' ||
-      req.url !== service + path + '/query' ||
-      (where && req.multiValueQueryString?.where?.[0] !== where)
-    )
-      throw Error('Unexpected query for ' + key);
-    const result = JSON.parse(await readCapture(key));
-    if (result.error || result.exceededTransferLimit || !Array.isArray(result.features))
-      throw Error('Incomplete ' + key);
-    return result;
-  }
-  const parcelPath = 'ODC_PROP_PARCELS_A/FeatureServer/245';
-  const layer = await table('parcel', parcelPath);
-  const feature = layer.features[0];
-  const p = feature?.attributes;
-  const id = p?.SCHEDNUM;
+  const manifest = input.captures;
+  if (manifest.captures.length !== 1 || manifest.captures[0].name !== 'permit')
+    throw Error('Expected one permit capture');
+  const req = manifest.captures[0].request;
+  const data = JSON.parse(await readCapture('permit'));
+  if (data.error || data.exceededTransferLimit || data.features?.length !== 1)
+    throw Error('Missing or ambiguous permit');
+  const r = data.features[0].attributes;
+  const id = r.PERMIT_NUM;
+  const code = typeof id === 'string' && id.match(/^\d{4}-(RESCON|COMMCON|DEMO)-\d+$/)?.[1];
+  const issued = date(r.DATE_ISSUED);
+  const where = "PERMIT_NUM='" + id + "' AND DATE_ISSUED = DATE '" + issued + "'";
   if (
-    layer.features.length !== 1 ||
-    typeof id !== 'string' ||
-    !/^\d{13}$/.test(id) ||
-    request('parcel').multiValueQueryString.where[0] !== "SCHEDNUM='" + id + "'" ||
-    [input.parcel?.parcel_identifier, input.captures.request_identifier, input.parcel_id].some(
-      (x) => x != null && x !== id,
-    )
+    !code ||
+    !issued ||
+    manifest.request_identifier !== id ||
+    req.method !== 'GET' ||
+    req.url !== base + layers[code][0] + '/query' ||
+    req.multiValueQueryString?.where?.length !== 1 ||
+    req.multiValueQueryString.where[0] !== where ||
+    req.multiValueQueryString.outFields?.[0] !== '*'
   )
-    throw Error('Schedule mismatch');
-  const address = situs(p);
-  const legal = plat(p.LEGAL_DESC);
+    throw Error('Permit identifier or date mismatch');
+  const site = address(r);
+  const schedule = r.SCHEDNUM;
+  if (
+    schedule &&
+    (typeof schedule !== 'string' || !/^\d{13}$/.test(schedule) || /^0+$/.test(schedule))
+  )
+    throw Error('Invalid permit schedule');
+  const action =
+    code === 'DEMO'
+      ? 'Remove'
+      : { 'NEW BUILDING': 'New', ADDITION: 'Addition', 'ALTERATION/TENANT FINISH': 'Alteration' }[
+          r.CLASS?.trim().toUpperCase()
+        ] || null;
+  const contractor = r.CONTRACTOR_NAME?.trim();
+  const owner = /^HOME OWNER$/i.test(contractor);
+  const closed = date(r.FINAL_DATE),
+    received = date(r.DATE_RECEIVED),
+    cancelled = date(r.CANCEL);
+  if (
+    (received && received > issued) ||
+    (closed && closed < issued) ||
+    (cancelled && cancelled < issued) ||
+    (closed && cancelled)
+  )
+    throw Error('Conflicting permit dates');
+  const improvement = {
+    permit_number: id,
+    improvement_type: action === 'Addition' ? 'BuildingAddition' : layers[code][1],
+    improvement_action: action,
+    application_received_date: received,
+    permit_issue_date: issued,
+    permit_close_date: closed,
+    improvement_status: cancelled ? 'Cancelled' : closed ? 'Completed' : 'Permitted',
+    completion_date: null,
+    contractor_type: owner ? 'DIY' : null,
+  };
+  if (owner) improvement.is_owner_builder = true;
+  if (Number.isFinite(r.PERMIT_FEE)) improvement.fee = r.PERMIT_FEE;
   async function link(type, from, to) {
     await writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to + '_' + type });
   }
-  for (const { name, request } of captures)
-    await writeJson('source_http_request_' + name.replace(/-/g, '_'), request);
-  async function emit(type, name, entity, ...keys) {
-    await writeJson(name, entity);
-    for (const key of keys)
-      await link(
-        type + '_has_source_http_request',
-        name,
-        'source_http_request_' + key.replace(/-/g, '_'),
-      );
+  await writeJson('source_http_request_permit', req);
+  async function emit(type, data) {
+    await writeJson(type, data);
+    await link(type + '_has_source_http_request', type, 'source_http_request_permit');
   }
-  await emit('normalized_address', 'normalized_address', address, 'parcel');
-  const property = {
-    parcel_identifier: id,
-    property_type: 'LandParcel',
-    property_legal_description_text: p.LEGAL_DESC?.trim() || null,
-  };
-  if (legal) property.subdivision = legal.subdivision;
-  if (p.ZONE_10) property.zoning = p.ZONE_10;
-  if (p.TOT_UNITS > 0) property.number_of_units = p.TOT_UNITS;
-  if (/^SFR\b/i.test(p.D_CLASS_CN)) {
-    property.property_usage_type = 'Residential';
-    property.structure_form = 'SingleFamilyDetached';
+  await emit('normalized_address', site);
+  await emit('property_improvement', improvement);
+  await link('property_improvement_has_address', 'property_improvement', 'normalized_address');
+  if (schedule) {
+    await emit('parcel', { parcel_identifier: schedule });
+    await emit('property', {
+      parcel_identifier: schedule,
+      property_legal_description_text: null,
+      property_type: 'LandParcel',
+    });
+    await link('parcel_has_property_improvement', 'parcel', 'property_improvement');
+    await link('property_has_property_improvement', 'property', 'property_improvement');
   }
-  if (p.RES_ORIG_YEAR_BUILT >= 1000) {
-    property.property_structure_built_year = p.RES_ORIG_YEAR_BUILT;
-    property.build_status = 'Improved';
+  if (/\b(?:INC|LLC|CORP|CORPORATION|COMPANY|LTD)\b/i.test(contractor)) {
+    await emit('company', { name: contractor, sunbiz_document_number: null });
+    await link('property_improvement_has_contractor', 'property_improvement', 'company');
   }
-  await emit('property', 'property', property, 'parcel');
-  const permits = [];
-  const seen = new Set();
-  for (const [source, code, layerId] of [
-    ['residential', 'RESIDENTIALCONST', 316],
-    ['commercial', 'COMMERCIALCONST', 317],
-    ['demolition', 'DEMOLITION', 318],
-  ]) {
-    const path = 'ODC_DEV_' + code + 'PERMIT_P/FeatureServer/' + layerId;
-    const permitsTable = await table(source, path, "SCHEDNUM='" + id + "'");
-    for (const { attributes: r } of permitsTable.features) {
-      if (
-        r.SCHEDNUM !== id ||
-        r.ADDRESS?.trim() !== p.SITUS_ADDRESS_LINE1 ||
-        String(r.ADDRESS_NUMBER) !== address.street_number ||
-        r.ADDRESS_STREETNAME !== address.street_name ||
-        (r.ADDRESS_STREETDIR || null) !== address.street_pre_directional_text ||
-        (r.ADDRESS_STREETTYPE || null) !== p.SITUS_STR_NAME_POST_TYPE ||
-        (r.ADDRESS_UNIT || null) !== address.unit_identifier ||
-        (r.ADDRESS_UNITTYPE || null) !== p.SITUS_UNIT_TYPE
-      )
-        throw Error('Permit does not match parcel and situs');
-      if (!r.PERMIT_NUM || seen.has(r.PERMIT_NUM))
-        throw Error('Missing or duplicate Denver permit number');
-      seen.add(r.PERMIT_NUM);
-      permits.push({ r, source });
-    }
-  }
-  if (!permits.length) throw Error('No Denver permits');
-  permits.sort(
-    (a, b) => b.r.DATE_ISSUED - a.r.DATE_ISSUED || a.r.PERMIT_NUM.localeCompare(b.r.PERMIT_NUM),
-  );
-  await emit(
-    'parcel',
-    'parcel',
-    { parcel_identifier: id },
-    'parcel',
-    'residential',
-    'commercial',
-    'demolition',
-  );
-  const date = (timestamp) =>
-    timestamp == null ? null : new Date(timestamp).toISOString().slice(0, 10);
-  for (const [i, { r, source }] of permits.entries()) {
-    const key = 'property_improvement_' + (i + 1);
-    const work = r.CLASS?.toUpperCase();
-    const type = {
-      residential: 'ResidentialConstruction',
-      commercial: 'CommercialConstruction',
-      demolition: 'Demolition',
-    }[source];
-    const action =
-      source === 'demolition'
-        ? 'Remove'
-        : { 'NEW BUILDING': 'New', ADDITION: 'Addition', 'ALTERATION/TENANT FINISH': 'Alteration' }[
-            work
-          ] || null;
-    const owner = /^HOME OWNER$/i.test(r.CONTRACTOR_NAME);
-    // FINAL_DATE is the permit final, not necessarily a construction or inspection date.
-    const improvement = {
-      permit_number: r.PERMIT_NUM,
-      improvement_type: action === 'Addition' ? 'BuildingAddition' : type,
-      improvement_action: action,
-      application_received_date: date(r.DATE_RECEIVED),
-      permit_issue_date: date(r.DATE_ISSUED),
-      permit_close_date: date(r.FINAL_DATE),
-      improvement_status: r.CANCEL
-        ? 'Cancelled'
-        : r.FINAL_DATE
-          ? 'Completed'
-          : r.DATE_ISSUED
-            ? 'Permitted'
-            : null,
-      completion_date: null,
-      contractor_type: owner ? 'DIY' : null,
-    };
-    if (owner) improvement.is_owner_builder = true;
-    if (Number.isFinite(r.PERMIT_FEE)) improvement.fee = r.PERMIT_FEE;
-    await emit('property_improvement', key, improvement, source);
-    await link('property_has_property_improvement', 'property', key);
-    // Only one direct parcel and address link is allowed. All other permits
-    // are linked through this same property, with their own source records.
-    if (i === 0) {
-      await link('parcel_has_property_improvement', 'parcel', key);
-      await link('property_improvement_has_address', key, 'normalized_address');
-    }
-    if (/\b(?:INC|LLC|CORP|CORPORATION|COMPANY|LTD)\b/i.test(r.CONTRACTOR_NAME)) {
-      const contractor = 'company_' + (i + 1);
-      await emit(
-        'company',
-        contractor,
-        { name: r.CONTRACTOR_NAME.trim(), sunbiz_document_number: null },
-        source,
-      );
-      await link('property_improvement_has_contractor', key, contractor);
-    }
-  }
+  await emit('file', {
+    name: 'Denver permit ' + id,
+    original_url:
+      req.url +
+      '?where=' +
+      encodeURIComponent(where).replace(/'/g, '%27') +
+      '&outFields=%2A&returnGeometry=true&outSR=4326&f=json',
+  });
+  await link('property_improvement_has_file', 'property_improvement', 'file');
 }

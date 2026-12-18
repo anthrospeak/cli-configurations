@@ -1,114 +1,69 @@
-const base = 'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/services/';
-function schedule(input) {
-  const values = [
-    input.parcel_id,
-    input.parcel?.parcel_identifier,
-    input.request_identifier,
-    input.source_identifier,
-    input.property?.parcel_identifier,
-  ].filter((x) => x != null);
-  const id = values[0];
+const layer =
+  'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/services/ODC_PROP_PARCELS_A/FeatureServer/245';
+
+export async function fetch({ input, params, tools }) {
+  const id = input?.parcel_id;
   if (
+    Object.keys(params || {}).length ||
+    Object.keys(input || {}).length !== 1 ||
     typeof id !== 'string' ||
     !/^\d{13}$/.test(id) ||
-    values.some((x) => x !== id) ||
-    (input.county && input.county !== 'Denver')
+    /^0+$/.test(id)
   )
-    throw Error('Expected a single Denver schedule as 13 digits of text');
-  const query =
-    typeof input.multiValueQueryString === 'string'
-      ? JSON.parse(input.multiValueQueryString)
-      : input.multiValueQueryString;
-  if (query?.where && (query.where.length !== 1 || query.where[0] !== "SCHEDNUM='" + id + "'"))
-    throw Error('Seed schedule mismatch');
-  return id;
-}
-
-async function query(tools, key, path, where, fields = '*', extra = {}) {
+    throw Error('Expected only parcel_id as a 13-digit Denver schedule');
   const response = await tools.http.request({
-    url: base + path + '/query',
+    url: layer + '/query',
     method: 'GET',
     multiValueQueryString: {
-      where: [where],
-      outFields: [fields],
-      returnGeometry: ['false'],
+      where: ["SCHEDNUM='" + id + "'"],
+      outFields: ['*'],
+      returnGeometry: ['true'],
+      outSR: ['4326'],
       f: ['json'],
-      ...extra,
     },
   });
-  if (response.status !== 200) throw Error(key + ' HTTP ' + response.status);
+  if (response.status !== 200) throw Error('Denver parcel HTTP ' + response.status);
   const data = response.json();
-  if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
-    throw Error('Incomplete Denver ' + key);
-  await tools.capture.save(key, response);
-  return data.features.map((x) => x.attributes);
-}
-
-export async function fetch({ input, tools }) {
-  const id = schedule(input);
-  const where = "SCHEDNUM='" + id + "'";
-  const parcels = await query(tools, 'parcel', 'ODC_PROP_PARCELS_A/FeatureServer/245', where, '*', {
-    returnGeometry: ['true'],
-    outSR: ['4326'],
-  });
-  const p = parcels[0];
   if (
-    parcels.length !== 1 ||
-    p.SCHEDNUM !== id ||
-    !p.SITUS_ADDR_NBR ||
-    !p.SITUS_STR_NAME ||
-    p.SITUS_CITY !== 'DENVER' ||
-    p.SITUS_STATE !== 'CO'
+    data.error ||
+    data.exceededTransferLimit ||
+    data.features?.length !== 1 ||
+    data.features[0].attributes?.SCHEDNUM !== id
   )
-    throw Error('Expected one Denver situs');
-  const seed = input.address;
-  function check(x, y) {
-    if (x != null && String(x).trim().toUpperCase() !== String(y ?? '').toUpperCase())
-      throw Error('Seed address mismatch');
-  }
-  check(seed?.street_number, p.SITUS_ADDR_NBR);
-  check(seed?.street_name, p.SITUS_STR_NAME);
-  check(seed?.street_suffix_type, p.SITUS_STR_NAME_POST_TYPE);
-  check(seed?.street_pre_directional_text, p.SITUS_STR_NAME_PRE_DIR);
-  check(seed?.street_post_directional_text, p.SITUS_STR_NAME_POST_DIR);
-  check(seed?.unit_identifier, p.SITUS_UNIT_IDENT);
-  check(seed?.postal_code, p.SITUS_ZIP?.slice(0, 5));
-  check(seed?.city_name, p.SITUS_CITY);
-  check(seed?.state_code, 'CO');
-  check(seed?.county_name, 'Denver');
-  const cards = await query(
-    tools,
-    'residential',
-    'ODC_real_property_residential_characteristics/FeatureServer/50',
-    "PARID='" + id + "'",
-  );
-  if (cards.some((r) => r.PARID !== id)) throw Error('Residential card mismatch');
-  const table = 'ODC_real_property_sales_and_transfers/FeatureServer/51';
-  const sales = await query(tools, 'transfers', table, 'PARID=' + id);
-  if (sales.some((x) => String(x.PARID).padStart(13, '0') !== id))
-    throw Error('Transfer parcel mismatch');
-  // A reception can cover an entire development. Check that before assigning consideration.
-  const numbers = [
-    ...new Set(sales.map((x) => x.RECEPTION_NUM).filter((x) => Number.isSafeInteger(x) && x > 0)),
-  ].sort((a, b) => a - b);
-  for (let i = 0; i < numbers.length; i += 60)
-    await query(
-      tools,
-      'counts-' + i,
-      table,
-      'RECEPTION_NUM IN (' + numbers.slice(i, i + 60).join(',') + ')',
-      'RECEPTION_NUM',
-      {
-        groupByFieldsForStatistics: ['RECEPTION_NUM'],
-        outStatistics: [
-          JSON.stringify([
-            {
-              statisticType: 'count',
-              onStatisticField: 'PARID',
-              outStatisticFieldName: 'parcel_count',
-            },
-          ]),
-        ],
+    throw Error('Missing or conflicting Denver schedule');
+  const p = data.features[0].attributes;
+  if (!p.SITUS_ADDRESS_LINE1 || !/^[1-9]\d*$/.test(p.SITUS_ADDR_NBR) || !p.SITUS_STR_NAME?.trim())
+    throw Error('Missing Denver situs');
+  await tools.capture.save('parcel', response);
+
+  // The parcel publication contains one sale summary. Check for a shared
+  // reception in this same layer before using the reported consideration.
+  if (p.SALE_DATE != null && p.SALE_PRICE > 0) {
+    if (typeof p.RECEPTION_NUM !== 'string' || !/^\d+$/.test(p.RECEPTION_NUM))
+      throw Error('Missing sale reception');
+    const total = await tools.http.request({
+      url: layer + '/query',
+      method: 'GET',
+      multiValueQueryString: {
+        where: ["RECEPTION_NUM='" + p.RECEPTION_NUM + "'"],
+        returnCountOnly: ['true'],
+        f: ['json'],
       },
-    );
+    });
+    if (total.status !== 200 || !Number.isSafeInteger(total.json().count) || total.json().count < 1)
+      throw Error('Incomplete sale count');
+    await tools.capture.save('receptions', total);
+  }
+  const metadata = await tools.http.request({
+    url: layer,
+    method: 'GET',
+    multiValueQueryString: { f: ['json'] },
+  });
+  if (
+    metadata.status !== 200 ||
+    metadata.json().id !== 245 ||
+    !metadata.json().editingInfo?.dataLastEditDate
+  )
+    throw Error('Missing parcel publication');
+  await tools.capture.save('publication', metadata);
 }

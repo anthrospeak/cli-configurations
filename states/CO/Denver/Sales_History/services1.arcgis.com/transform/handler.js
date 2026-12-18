@@ -2,8 +2,16 @@ const service = 'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/servi
 function situs(p) {
   const zip = p.SITUS_ZIP?.match(/^(\d{5})(?:-(\d{4}))?$/);
   if (
-    !p.SITUS_ADDR_NBR ||
-    !p.SITUS_STR_NAME ||
+    !/^[1-9]\d*$/.test(p.SITUS_ADDR_NBR) ||
+    !p.SITUS_STR_NAME?.trim() ||
+    !/[A-Z]/i.test(p.SITUS_STR_NAME) ||
+    /^(?:UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NONE|N\/?A|NULL|TBD|NOT ASSIGNED|VACANT|UNAVAILABLE)$/i.test(
+      p.SITUS_STR_NAME.trim(),
+    ) ||
+    (p.SITUS_UNIT_IDENT != null &&
+      (!p.SITUS_UNIT_IDENT.trim() ||
+        /^(?:UNKNOWN|NONE|N\/?A|TBD|NULL)$/i.test(p.SITUS_UNIT_IDENT.trim()))) ||
+    zip?.[1] === '00000' ||
     !zip ||
     p.SITUS_STATE !== 'CO' ||
     p.SITUS_CITY !== 'DENVER' ||
@@ -70,21 +78,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (matches.length !== 1) throw Error('Missing or duplicate capture ' + key);
     return matches[0].request;
   }
-  async function table(key, path, where) {
-    const req = request(key);
-    if (
-      req.method !== 'GET' ||
-      req.url !== service + path + '/query' ||
-      (where && req.multiValueQueryString?.where?.[0] !== where)
-    )
-      throw Error('Unexpected query for ' + key);
-    const result = JSON.parse(await readCapture(key));
-    if (result.error || result.exceededTransferLimit || !Array.isArray(result.features))
-      throw Error('Incomplete ' + key);
-    return result;
-  }
   const parcelPath = 'ODC_PROP_PARCELS_A/FeatureServer/245';
-  const layer = await table('parcel', parcelPath);
+  const parcelRequest = request('parcel');
+  const query = parcelRequest.multiValueQueryString;
+  if (
+    parcelRequest.method !== 'GET' ||
+    parcelRequest.url !== service + parcelPath + '/query' ||
+    query?.where?.length !== 1 ||
+    query.outFields?.[0] !== '*'
+  )
+    throw Error('Unexpected parcel query');
+  const layer = JSON.parse(await readCapture('parcel'));
+  if (layer.error || layer.exceededTransferLimit || !Array.isArray(layer.features))
+    throw Error('Incomplete parcel');
   const feature = layer.features[0];
   const p = feature?.attributes;
   const id = p?.SCHEDNUM;
@@ -92,12 +98,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     layer.features.length !== 1 ||
     typeof id !== 'string' ||
     !/^\d{13}$/.test(id) ||
-    request('parcel').multiValueQueryString.where[0] !== "SCHEDNUM='" + id + "'" ||
-    [input.parcel?.parcel_identifier, input.captures.request_identifier, input.parcel_id].some(
-      (x) => x != null && x !== id,
-    )
+    /^0+$/.test(id) ||
+    query.where[0] !== "SCHEDNUM='" + id + "'" ||
+    (input.captures.request_identifier != null && input.captures.request_identifier !== id)
   )
     throw Error('Schedule mismatch');
+  if ([p.MAPNUM, p.BLKNUM, p.PARCELNUM, p.APPENDAGE].join('') !== id)
+    throw Error('Conflicting schedule components');
   const address = situs(p);
   const legal = plat(p.LEGAL_DESC);
   async function link(type, from, to) {
@@ -125,7 +132,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (p.TOT_UNITS > 0) property.number_of_units = p.TOT_UNITS;
   if (/^SFR\b/i.test(p.D_CLASS_CN)) {
     property.property_usage_type = 'Residential';
-    property.structure_form = 'SingleFamilyDetached';
   }
   if (p.RES_ORIG_YEAR_BUILT >= 1000) {
     property.property_structure_built_year = p.RES_ORIG_YEAR_BUILT;
@@ -153,69 +159,61 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await emit('location', 'location', location, 'parcel');
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
-  const salesPath = 'ODC_real_property_sales_and_transfers/FeatureServer/51';
-  const transfers = (await table('transfers', salesPath, 'PARID=' + id)).features.map(
-    (x) => x.attributes,
-  );
-  const counts = new Map();
-  for (const { name } of captures.filter((c) => c.name.startsWith('counts-'))) {
-    const data = await table(name, salesPath);
-    for (const { attributes: r } of data.features) {
-      if (counts.has(r.RECEPTION_NUM) || !Number.isInteger(r.parcel_count) || r.parcel_count < 1)
-        throw Error('Invalid reception totals');
-      counts.set(r.RECEPTION_NUM, { count: r.parcel_count, key: name });
-    }
-  }
-  function date(r) {
-    const digits = String(r.SALE_YEAR) + String(r.SALE_MONTHDAY).padStart(4, '0');
-    if (!/^\d{8}$/.test(digits)) throw Error('Missing transfer date');
-    const iso = digits.slice(0, 4) + '-' + digits.slice(4, 6) + '-' + digits.slice(6);
-    if (new Date(iso + 'T00:00:00Z').toISOString().slice(0, 10) !== iso)
-      throw Error('Invalid transfer date');
-    return iso;
-  }
-  transfers.sort((a, b) => date(b).localeCompare(date(a)) || b.RECEPTION_NUM - a.RECEPTION_NUM);
-  // The parcel summary may only report a subset of instruments. If the
-  // same reception appears on both sources its dates and price must agree.
-  const summary = transfers.find((r) => String(r.RECEPTION_NUM) === p.RECEPTION_NUM);
-  if (
-    summary &&
-    ((p.SALE_DATE != null && date(summary) !== new Date(p.SALE_DATE).toISOString().slice(0, 10)) ||
-      (p.SALE_PRICE != null && summary.SALE_PRICE !== p.SALE_PRICE))
-  )
-    throw Error('Assessor transfer mismatch');
-  const seen = new Set();
-  for (const [i, r] of transfers.entries()) {
+
+  if (p.SALE_DATE != null) {
+    if (p.SALE_PRICE != null && (!Number.isFinite(p.SALE_PRICE) || p.SALE_PRICE < 0))
+      throw Error('Invalid sale price');
     if (
-      !Number.isSafeInteger(r.PARID) ||
-      String(r.PARID).padStart(13, '0') !== id ||
-      !Number.isSafeInteger(r.RECEPTION_NUM) ||
-      !counts.has(r.RECEPTION_NUM) ||
-      seen.has(r.RECEPTION_NUM)
+      !Number.isSafeInteger(p.SALE_DATE) ||
+      p.SALE_DATE <= 0 ||
+      typeof p.RECEPTION_NUM !== 'string' ||
+      !/^[1-9]\d+$/.test(p.RECEPTION_NUM)
     )
-      throw Error('Unmatched or duplicate transfer');
-    seen.add(r.RECEPTION_NUM);
-    const { count, key } = counts.get(r.RECEPTION_NUM);
-    const sale = { ownership_transfer_date: date(r) };
-    // Zero-dollar transfers do not establish a purchase price. A bulk deed does not allocate a price to this parcel.
-    if (count === 1 && r.SALE_PRICE > 0) sale.purchase_price_amount = r.SALE_PRICE;
-    const name = 'sales_history_' + (i + 1);
-    await emit('sales_history', name, sale, 'transfers', key);
-    // The Sales History schema permits one property and one file relationship.
-    if (i === 0) {
-      await link('property_has_sales_history', 'property', name);
-      await emit(
-        'file',
-        'file',
-        {
-          name: 'Denver transfers for schedule ' + id,
-          original_url: request('transfers').url + '?where=PARID%3D' + id + '&outFields=%2A&f=json',
-        },
-        'transfers',
-      );
-      await link('property_has_file', 'property', 'file');
-      await link('sales_history_has_file', name, 'file');
+      throw Error('Invalid parcel sale');
+    const date = new Date(p.SALE_DATE).toISOString().slice(0, 10);
+    if (
+      (p.SALE_YEAR != null && String(p.SALE_YEAR) !== date.slice(0, 4)) ||
+      (p.SALE_MONTHDAY != null && p.SALE_MONTHDAY !== date.slice(5, 7) + date.slice(8))
+    )
+      throw Error('Conflicting parcel sale dates');
+    const sale = { ownership_transfer_date: date };
+    const evidence = ['parcel'];
+    if (p.SALE_PRICE > 0) {
+      const req = request('receptions');
+      const data = JSON.parse(await readCapture('receptions'));
+      if (
+        req.method !== 'GET' ||
+        req.url !== service + parcelPath + '/query' ||
+        req.multiValueQueryString?.where?.length !== 1 ||
+        req.multiValueQueryString.where[0] !== "RECEPTION_NUM='" + p.RECEPTION_NUM + "'" ||
+        req.multiValueQueryString.returnCountOnly?.[0] !== 'true' ||
+        data.error ||
+        data.exceededTransferLimit ||
+        !Number.isSafeInteger(data.count) ||
+        data.count < 1
+      )
+        throw Error('Invalid reception count');
+      if (data.count === 1 && Number.isFinite(p.SALE_PRICE))
+        sale.purchase_price_amount = p.SALE_PRICE;
+      evidence.push('receptions');
     }
-  }
-  if (!transfers.length) throw Error('No indexed transfers since 2010');
+    await emit('sales_history', 'sales_history', sale, ...evidence);
+    await link('property_has_sales_history', 'property', 'sales_history');
+
+    await emit(
+      'file',
+      'file',
+      {
+        name: 'Denver property record ' + id,
+        original_url:
+          request('parcel').url +
+          '?where=SCHEDNUM%3D%27' +
+          id +
+          '%27&outFields=%2A&returnGeometry=true&outSR=4326&f=json',
+      },
+      'parcel',
+    );
+    await link('property_has_file', 'property', 'file');
+    await link('sales_history_has_file', 'sales_history', 'file');
+  } else throw Error('Missing parcel sale');
 }

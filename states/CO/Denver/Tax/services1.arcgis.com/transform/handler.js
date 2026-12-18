@@ -2,8 +2,16 @@ const service = 'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/servi
 function situs(p) {
   const zip = p.SITUS_ZIP?.match(/^(\d{5})(?:-(\d{4}))?$/);
   if (
-    !p.SITUS_ADDR_NBR ||
-    !p.SITUS_STR_NAME ||
+    !/^[1-9]\d*$/.test(p.SITUS_ADDR_NBR) ||
+    !p.SITUS_STR_NAME?.trim() ||
+    !/[A-Z]/i.test(p.SITUS_STR_NAME) ||
+    /^(?:UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NONE|N\/?A|NULL|TBD|NOT ASSIGNED|VACANT|UNAVAILABLE)$/i.test(
+      p.SITUS_STR_NAME.trim(),
+    ) ||
+    (p.SITUS_UNIT_IDENT != null &&
+      (!p.SITUS_UNIT_IDENT.trim() ||
+        /^(?:UNKNOWN|NONE|N\/?A|TBD|NULL)$/i.test(p.SITUS_UNIT_IDENT.trim()))) ||
+    zip?.[1] === '00000' ||
     !zip ||
     p.SITUS_STATE !== 'CO' ||
     p.SITUS_CITY !== 'DENVER' ||
@@ -70,21 +78,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (matches.length !== 1) throw Error('Missing or duplicate capture ' + key);
     return matches[0].request;
   }
-  async function table(key, path, where) {
-    const req = request(key);
-    if (
-      req.method !== 'GET' ||
-      req.url !== service + path + '/query' ||
-      (where && req.multiValueQueryString?.where?.[0] !== where)
-    )
-      throw Error('Unexpected query for ' + key);
-    const result = JSON.parse(await readCapture(key));
-    if (result.error || result.exceededTransferLimit || !Array.isArray(result.features))
-      throw Error('Incomplete ' + key);
-    return result;
-  }
   const parcelPath = 'ODC_PROP_PARCELS_A/FeatureServer/245';
-  const layer = await table('parcel', parcelPath);
+  const parcelRequest = request('parcel');
+  const query = parcelRequest.multiValueQueryString;
+  if (
+    parcelRequest.method !== 'GET' ||
+    parcelRequest.url !== service + parcelPath + '/query' ||
+    query?.where?.length !== 1 ||
+    query.outFields?.[0] !== '*'
+  )
+    throw Error('Unexpected parcel query');
+  const layer = JSON.parse(await readCapture('parcel'));
+  if (layer.error || layer.exceededTransferLimit || !Array.isArray(layer.features))
+    throw Error('Incomplete parcel');
   const feature = layer.features[0];
   const p = feature?.attributes;
   const id = p?.SCHEDNUM;
@@ -92,12 +98,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     layer.features.length !== 1 ||
     typeof id !== 'string' ||
     !/^\d{13}$/.test(id) ||
-    request('parcel').multiValueQueryString.where[0] !== "SCHEDNUM='" + id + "'" ||
-    [input.parcel?.parcel_identifier, input.captures.request_identifier, input.parcel_id].some(
-      (x) => x != null && x !== id,
-    )
+    /^0+$/.test(id) ||
+    query.where[0] !== "SCHEDNUM='" + id + "'" ||
+    (input.captures.request_identifier != null && input.captures.request_identifier !== id)
   )
     throw Error('Schedule mismatch');
+  if ([p.MAPNUM, p.BLKNUM, p.PARCELNUM, p.APPENDAGE].join('') !== id)
+    throw Error('Conflicting schedule components');
   const address = situs(p);
   const legal = plat(p.LEGAL_DESC);
   async function link(type, from, to) {
@@ -125,7 +132,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (p.TOT_UNITS > 0) property.number_of_units = p.TOT_UNITS;
   if (/^SFR\b/i.test(p.D_CLASS_CN)) {
     property.property_usage_type = 'Residential';
-    property.structure_form = 'SingleFamilyDetached';
   }
   if (p.RES_ORIG_YEAR_BUILT >= 1000) {
     property.property_structure_built_year = p.RES_ORIG_YEAR_BUILT;
@@ -153,89 +159,73 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await emit('location', 'location', location, 'parcel');
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
-  const cardPath = 'ODC_real_property_residential_characteristics/FeatureServer/50';
-  const cards = (await table('residential', cardPath, "PARID='" + id + "'")).features.map(
-    (f) => f.attributes,
-  );
-  for (const r of cards) {
-    if (
-      r.PARID !== id ||
-      String(r.SITE_NBR) !== address.street_number ||
-      r.SITE_NAME !== address.street_name ||
-      r.SITE_MODE !== p.SITUS_STR_NAME_POST_TYPE ||
-      (r.SITE_DIR && r.SITE_DIR !== address.street_pre_directional_text) ||
-      r.SITE_MORE ||
-      address.unit_identifier ||
-      r.LEGL_DESCRIPTION?.trim() !== p.LEGAL_DESC?.trim()
-    )
-      throw Error('Conflicting residential card');
-  }
-  const card = cards[0];
-  // This is an assessment roll. Require its publication vintage AND the
-  // Colorado 2026 residential reduction and both assessment bases. Do not
-  // roll the year forward automatically or infer an annual bill.
-  if (request('publication').url !== service + cardPath) throw Error('Unknown publication');
-  const publication = JSON.parse(await readCapture('publication'));
-  const year = new Date(publication.editingInfo.dataLastEditDate).getUTCFullYear();
+
+  // Require both independently rounded assessment bases and the 2026
+  // publication vintage. A layer edit date alone does not identify a roll.
+  const req = request('publication');
+  const meta = JSON.parse(await readCapture('publication'));
+  const year = new Date(meta.editingInfo?.dataLastEditDate).getUTCFullYear();
+  const value = p.APPRAISED_TOTAL_VALUE;
   if (
-    publication.id !== 50 ||
-    !Number.isFinite(card?.TOT_ASMT_RED) ||
-    !Number.isFinite(card?.APPR_TOT_LOC)
-  )
-    throw Error('Missing assessment evidence');
-  if (
+    req.method !== 'GET' ||
+    req.url !== service + parcelPath ||
+    meta.id !== 245 ||
+    meta.error ||
     year !== 2026 ||
-    cards.length !== 1 ||
-    card.PROP_CLASS !== 'SINGLE FAMILY RESIDENCE' ||
-    !(card.TOTAL_VALUE > 0) ||
-    Math.abs(card.TOT_ASMT_RED - Math.min(card.TOTAL_VALUE * 0.1, 70000)) > 1 ||
-    card.APPR_TOT_LOC !== card.TOTAL_VALUE - card.TOT_ASMT_RED ||
-    card.APPR_TOT_SCH !== card.TOTAL_VALUE ||
-    Math.abs(card.ASSESS_VALUE - card.APPR_TOT_LOC * 0.068) > 10 ||
-    Math.abs(card.ASSESS_VALUE_SCH - card.APPR_TOT_SCH * 0.0705) > 10
+    !/^SFR\b/i.test(p.D_CLASS_CN) ||
+    !(value > 0) ||
+    value !== p.APPRAISED_LAND_VALUE + p.APPRAISED_IMP_VALUE ||
+    Math.abs(p.ASSESSED_TOTAL_VALUE_LOCAL - (value - Math.min(value * 0.1, 70000)) * 0.068) > 10 ||
+    Math.abs(p.ASSESSED_TOTAL_VALUE_SCH - value * 0.0705) > 10
   )
     throw Error('Cannot establish assessment year and bases');
-  for (const [a, b] of Object.entries({
-    TAX_DIST: 'TAX_DIST',
-    TOTAL_VALUE: 'APPRAISED_TOTAL_VALUE',
-    ASMT_APPR_LAND: 'APPRAISED_LAND_VALUE',
-    ASMT_APPR_IMPR: 'APPRAISED_IMP_VALUE',
-    ASSESS_VALUE: 'ASSESSED_TOTAL_VALUE_LOCAL',
-    ASSESS_VALUE_SCH: 'ASSESSED_TOTAL_VALUE_SCH',
-    ASMT_TAXABLE: 'TAXABLE_AMT_LOCAL',
-    ASMT_TAXABLE_SCH: 'TAXABLE_AMT_SCH',
-    ASMT_EXEMPT_AMT: 'EXEMPT_AMT_LOCAL',
-    ASMT_EXEMPT_AMT_SCH: 'EXEMPT_AMT_SCH',
-  })) {
-    if ((!Number.isFinite(card[a]) && a !== 'TAX_DIST') || card[a] !== p[b])
-      throw Error('Assessment mismatch ' + a);
+  for (const basis of ['LOCAL', 'SCH']) {
+    const assessed = p['ASSESSED_TOTAL_VALUE_' + basis];
+    const amounts = [
+      p['ASSESSED_LAND_VALUE_' + basis],
+      p['ASSESSED_BLDG_VALUE_' + basis],
+      p['EXEMPT_AMT_' + basis],
+      p['TAXABLE_AMT_' + basis],
+    ];
+    if (
+      ![...amounts, value, p.APPRAISED_LAND_VALUE, p.APPRAISED_IMP_VALUE].every(
+        (x) => Number.isFinite(x) && x >= 0,
+      ) ||
+      assessed !== amounts[0] + amounts[1] ||
+      assessed !== amounts[2] + amounts[3]
+    )
+      throw Error('Assessment mismatch ' + basis);
   }
   const tax = {
     tax_year: year,
-    property_market_value_amount: card.TOTAL_VALUE,
-    property_land_amount: card.ASMT_APPR_LAND,
-    property_building_amount: card.ASMT_APPR_IMPR,
-    property_assessed_value_amount: card.ASSESS_VALUE,
-    property_taxable_value_amount: card.ASMT_TAXABLE,
-    property_exemption_amount: card.ASMT_EXEMPT_AMT,
-    county_taxable_value_amount: card.ASMT_TAXABLE,
-    city_taxable_value_amount: card.ASMT_TAXABLE,
-    school_taxable_value_amount: card.ASMT_TAXABLE_SCH,
+    property_market_value_amount: value,
+    property_land_amount: p.APPRAISED_LAND_VALUE,
+    property_building_amount: p.APPRAISED_IMP_VALUE,
+    property_assessed_value_amount: p.ASSESSED_TOTAL_VALUE_LOCAL,
+    property_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+    property_exemption_amount: p.EXEMPT_AMT_LOCAL,
+    county_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+    city_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+    school_taxable_value_amount: p.TAXABLE_AMT_SCH,
     monthly_tax_amount: null,
     period_start_date: null,
     period_end_date: null,
   };
-  await emit('tax', 'tax', tax, 'parcel', 'residential', 'publication');
+  await emit('tax', 'tax', tax, 'parcel', 'publication');
   await link('property_has_tax', 'property', 'tax');
+
   await emit(
     'file',
     'file',
     {
-      name: 'Denver residential assessment ' + year + ' for ' + id,
+      name: 'Denver property record ' + id,
       original_url:
-        request('residential').url + '?where=PARID%3D%27' + id + '%27&outFields=%2A&f=json',
+        request('parcel').url +
+        '?where=SCHEDNUM%3D%27' +
+        id +
+        '%27&outFields=%2A&returnGeometry=true&outSR=4326&f=json',
     },
-    'residential',
+    'parcel',
   );
   await link('property_has_file', 'property', 'file');
   await link('tax_has_file', 'tax', 'file');

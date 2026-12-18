@@ -2,8 +2,16 @@ const service = 'https://services1.arcgis.com/zdB7qR0BtYrg0Xpl/ArcGIS/rest/servi
 function situs(p) {
   const zip = p.SITUS_ZIP?.match(/^(\d{5})(?:-(\d{4}))?$/);
   if (
-    !p.SITUS_ADDR_NBR ||
-    !p.SITUS_STR_NAME ||
+    !/^[1-9]\d*$/.test(p.SITUS_ADDR_NBR) ||
+    !p.SITUS_STR_NAME?.trim() ||
+    !/[A-Z]/i.test(p.SITUS_STR_NAME) ||
+    /^(?:UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NONE|N\/?A|NULL|TBD|NOT ASSIGNED|VACANT|UNAVAILABLE)$/i.test(
+      p.SITUS_STR_NAME.trim(),
+    ) ||
+    (p.SITUS_UNIT_IDENT != null &&
+      (!p.SITUS_UNIT_IDENT.trim() ||
+        /^(?:UNKNOWN|NONE|N\/?A|TBD|NULL)$/i.test(p.SITUS_UNIT_IDENT.trim()))) ||
+    zip?.[1] === '00000' ||
     !zip ||
     p.SITUS_STATE !== 'CO' ||
     p.SITUS_CITY !== 'DENVER' ||
@@ -70,21 +78,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     if (matches.length !== 1) throw Error('Missing or duplicate capture ' + key);
     return matches[0].request;
   }
-  async function table(key, path, where) {
-    const req = request(key);
-    if (
-      req.method !== 'GET' ||
-      req.url !== service + path + '/query' ||
-      (where && req.multiValueQueryString?.where?.[0] !== where)
-    )
-      throw Error('Unexpected query for ' + key);
-    const result = JSON.parse(await readCapture(key));
-    if (result.error || result.exceededTransferLimit || !Array.isArray(result.features))
-      throw Error('Incomplete ' + key);
-    return result;
-  }
   const parcelPath = 'ODC_PROP_PARCELS_A/FeatureServer/245';
-  const layer = await table('parcel', parcelPath);
+  const parcelRequest = request('parcel');
+  const query = parcelRequest.multiValueQueryString;
+  if (
+    parcelRequest.method !== 'GET' ||
+    parcelRequest.url !== service + parcelPath + '/query' ||
+    query?.where?.length !== 1 ||
+    query.outFields?.[0] !== '*'
+  )
+    throw Error('Unexpected parcel query');
+  const layer = JSON.parse(await readCapture('parcel'));
+  if (layer.error || layer.exceededTransferLimit || !Array.isArray(layer.features))
+    throw Error('Incomplete parcel');
   const feature = layer.features[0];
   const p = feature?.attributes;
   const id = p?.SCHEDNUM;
@@ -92,12 +98,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     layer.features.length !== 1 ||
     typeof id !== 'string' ||
     !/^\d{13}$/.test(id) ||
-    request('parcel').multiValueQueryString.where[0] !== "SCHEDNUM='" + id + "'" ||
-    [input.parcel?.parcel_identifier, input.captures.request_identifier, input.parcel_id].some(
-      (x) => x != null && x !== id,
-    )
+    /^0+$/.test(id) ||
+    query.where[0] !== "SCHEDNUM='" + id + "'" ||
+    (input.captures.request_identifier != null && input.captures.request_identifier !== id)
   )
     throw Error('Schedule mismatch');
+  if ([p.MAPNUM, p.BLKNUM, p.PARCELNUM, p.APPENDAGE].join('') !== id)
+    throw Error('Conflicting schedule components');
   const address = situs(p);
   const legal = plat(p.LEGAL_DESC);
   async function link(type, from, to) {
@@ -125,7 +132,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (p.TOT_UNITS > 0) property.number_of_units = p.TOT_UNITS;
   if (/^SFR\b/i.test(p.D_CLASS_CN)) {
     property.property_usage_type = 'Residential';
-    property.structure_form = 'SingleFamilyDetached';
   }
   if (p.RES_ORIG_YEAR_BUILT >= 1000) {
     property.property_structure_built_year = p.RES_ORIG_YEAR_BUILT;
@@ -153,25 +159,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await emit('location', 'location', location, 'parcel');
   await link('property_has_address', 'property', 'normalized_address');
   await link('property_has_location', 'property', 'location');
-  const cardPath = 'ODC_real_property_residential_characteristics/FeatureServer/50';
-  const cards = (await table('residential', cardPath, "PARID='" + id + "'")).features.map(
-    (f) => f.attributes,
-  );
-  for (const r of cards) {
-    if (
-      r.PARID !== id ||
-      String(r.SITE_NBR) !== address.street_number ||
-      r.SITE_NAME !== address.street_name ||
-      r.SITE_MODE !== p.SITUS_STR_NAME_POST_TYPE ||
-      (r.SITE_DIR && r.SITE_DIR !== address.street_pre_directional_text) ||
-      r.SITE_MORE ||
-      address.unit_identifier ||
-      r.LEGL_DESCRIPTION?.trim() !== p.LEGAL_DESC?.trim()
-    )
-      throw Error('Conflicting residential card');
-  }
-  const card = cards[0];
-  await emit('parcel', 'parcel', { parcel_identifier: id }, 'parcel', 'residential', 'transfers');
+  await emit('parcel', 'parcel', { parcel_identifier: id }, 'parcel');
   await link('property_has_parcel', 'property', 'parcel');
   if (rings?.length === 1 && layer.spatialReference?.wkid === 4326) {
     const polygon = rings[0].map(([longitude, latitude]) => ({ longitude, latitude }));
@@ -202,135 +190,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     await emit('lot', 'lot', lot, 'parcel');
     await link('property_has_lot', 'property', 'lot');
   }
-  // Never merge multiple assessment cards into a fictitious single building.
-  if (cards.length > 1 || (card && card.OFCARD !== 1))
-    throw Error('Multiple residential assessment cards');
-  if (card) {
-    if (
-      card.CCYRBLT !== p.RES_ORIG_YEAR_BUILT ||
-      card.AREA_ABG !== p.RES_ABOVE_GRADE_AREA ||
-      card.LAND_SQFT !== p.LAND_AREA
-    )
-      throw Error('Different building or lot details');
-    await link('property_has_source_http_request', 'property', 'source_http_request_residential');
-    const structure = {
-      architectural_style_type: null,
-      attachment_type: null,
-      exterior_wall_material_primary: null,
-      exterior_wall_material_secondary: null,
-      exterior_wall_condition: null,
-      exterior_wall_insulation_type: null,
-      flooring_material_primary: null,
-      flooring_material_secondary: null,
-      subfloor_material: null,
-      flooring_condition: null,
-      interior_wall_structure_material: null,
-      interior_wall_surface_material_primary: null,
-      interior_wall_surface_material_secondary: null,
-      interior_wall_finish_primary: null,
-      interior_wall_finish_secondary: null,
-      interior_wall_condition: null,
-      roof_covering_material: null,
-      roof_underlayment_type: null,
-      roof_structure_material: null,
-      roof_design_type: null,
-      roof_condition: null,
-      roof_age_years: null,
-      gutters_material: null,
-      gutters_condition: null,
-      roof_material_type: null,
-      foundation_type: null,
-      foundation_material: null,
-      foundation_waterproofing: null,
-      foundation_condition: null,
-      ceiling_structure_material: null,
-      ceiling_surface_material: null,
-      ceiling_insulation_type: null,
-      ceiling_height_average: null,
-      ceiling_condition: null,
-      exterior_door_material: null,
-      interior_door_material: null,
-      window_frame_material: null,
-      window_glazing_type: null,
-      window_operation_type: null,
-      window_screen_material: null,
-      primary_framing_material: null,
-      secondary_framing_material: null,
-      structural_damage_indicators: null,
-    };
-    if (card.STORY > 0) structure.number_of_stories = card.STORY;
-    if (card.PROP_CLASS === 'SINGLE FAMILY RESIDENCE') structure.attachment_type = 'Detached';
-    if (
-      Number.isInteger(card.BSMT_AREA) &&
-      Number.isInteger(card.FBSMT_SQFT) &&
-      card.FBSMT_SQFT >= 0 &&
-      card.BSMT_AREA >= card.FBSMT_SQFT
-    ) {
-      structure.finished_basement_area = card.FBSMT_SQFT;
-      structure.unfinished_basement_area = card.BSMT_AREA - card.FBSMT_SQFT;
-    }
-    await emit('structure', 'structure', structure, 'residential');
-    await link('property_has_structure', 'property', 'structure');
-    let seq = 0;
-    // Reported habitable rooms are treated as finished. Do not assign a single finish flag to a partially finished basement.
-    async function spaces(type, count, size = null, finished = true) {
-      if (!Number.isInteger(count) || count < 0 || count > 100) throw Error('Invalid room count');
-      for (let i = 1; i <= count; i++) {
-        const layout = {
-          space_type: null,
-          space_type_index: null,
-          flooring_material_type: null,
-          size_square_feet: null,
-          has_windows: null,
-          window_design_type: null,
-          window_material_type: null,
-          window_treatment_type: null,
-          is_finished: null,
-          furnished: null,
-          paint_condition: null,
-          flooring_wear: null,
-          clutter_level: null,
-          visible_damage: null,
-          countertop_material: null,
-          cabinet_style: null,
-          fixture_finish_quality: null,
-          design_style: null,
-          natural_light_quality: null,
-          decor_elements: null,
-          pool_type: null,
-          pool_equipment: null,
-          spa_type: null,
-          safety_features: null,
-          view_type: null,
-          lighting_features: null,
-          condition_issues: null,
-          is_exterior: null,
-          pool_condition: null,
-          pool_surface_type: null,
-          pool_water_quality: null,
-        };
-        Object.assign(layout, {
-          space_type: type,
-          space_type_index: String(i),
-          size_square_feet: size,
-          is_finished: finished,
-          is_exterior: false,
-        });
-        const key = 'layout_' + ++seq;
-        await emit('layout', key, layout, 'residential');
-        await link('property_has_layout', 'property', key);
-        await link('layout_has_structure', key, 'structure');
-      }
-    }
-    if (card.AREA_ABG > 0) await spaces('Living Area', 1, card.AREA_ABG);
-    await spaces('Bedroom', card.BED_RMS ?? 0);
-    await spaces('Full Bathroom', card.FULL_B ?? 0);
-    await spaces('Half Bathroom / Powder Room', card.HLF_B ?? 0);
-    if (card.BSMT_AREA > 0 && [0, card.BSMT_AREA].includes(card.FBSMT_SQFT))
-      await spaces('Basement', 1, card.BSMT_AREA, card.FBSMT_SQFT === card.BSMT_AREA);
-  }
-  const parties = new Map();
-  async function party(value, source) {
+  async function party(value) {
     const name = value?.trim().toUpperCase();
     if (!name) return;
     let data, type;
@@ -361,27 +221,12 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       };
       type = 'person';
     }
-    if (!parties.has(name)) {
-      const key = type + '_' + (parties.size + 1);
-      await writeJson(key, data);
-      parties.set(name, { type, key, sources: new Set() });
-    }
-    const entry = parties.get(name);
-    if (!entry.sources.has(source)) {
-      await link(type + '_has_source_http_request', entry.key, 'source_http_request_' + source);
-      entry.sources.add(source);
-    }
-    return entry;
+    await emit(type, type, data, 'parcel');
+    return type;
   }
-  let mailingWritten = false;
-  if (p.OWNER_NAME && card?.OWNER && p.OWNER_NAME !== card.OWNER)
-    throw Error('Assessor owner conflict');
-  const owners = new Set([p.OWNER_NAME, card?.OWNER, card?.CO_OWNER].filter(Boolean));
-  for (const name of owners) {
-    const owner = await party(name, name === p.OWNER_NAME ? 'parcel' : 'residential');
-    if (!owner) continue;
-    if (name === card?.OWNER || name === card?.CO_OWNER) await party(name, 'residential');
-    await link(owner.type + '_has_property', owner.key, 'property');
+  const owner = await party(p.OWNER_NAME);
+  if (owner) {
+    await link(owner + '_has_property', owner, 'property');
     // Keep a separate mailing address when the published line omits the situs prefix.
     const line = p.OWNER_ADDRESS_LINE1?.trim();
     const noPrefix = [address.street_number, address.street_name, p.SITUS_STR_NAME_POST_TYPE]
@@ -392,120 +237,178 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       p.OWNER_STATE === address.state_code &&
       p.OWNER_ZIP === p.SITUS_ZIP &&
       !p.OWNER_ADDRESS_LINE2 &&
-      (line === p.SITUS_ADDRESS_LINE1 || line === noPrefix)
+      (line === p.SITUS_ADDRESS_LINE1 ||
+        (!address.unit_identifier && !address.street_post_directional_text && line === noPrefix))
     ) {
       let dest = 'normalized_address';
       if (line !== p.SITUS_ADDRESS_LINE1) {
         dest = 'normalized_address_mailing';
-        if (!mailingWritten) {
-          await emit(
-            'normalized_address',
-            dest,
-            { ...address, street_pre_directional_text: null },
-            'parcel',
-          );
-          mailingWritten = true;
-        }
+
+        await emit(
+          'normalized_address',
+          dest,
+          { ...address, street_pre_directional_text: null },
+          'parcel',
+        );
       }
-      await link(owner.type + '_has_mailing_address', owner.key, dest);
+      await link(owner + '_has_mailing_address', owner, dest);
     } else if (line && !p.OWNER_ADDRESS_LINE2 && p.OWNER_CITY && /^[A-Z]{2}$/.test(p.OWNER_STATE)) {
       const m = line.match(
         /^(\d+[A-Z]?) (?:([NSEW]) )?([A-Z0-9 '-]+?) (ST|AVE|DR|CT|PL|BLVD|WAY|RD|LN|PKWY|CIR)$/,
       );
       const zip = p.OWNER_ZIP?.match(/^(\d{5})(?:-(\d{4}))?$/);
-      if (m && zip && !/\b(?:N|E|W|S|NE|NW|SW|SE)\b/.test(m[3])) {
+      if (
+        m &&
+        zip &&
+        zip[1] !== '00000' &&
+        !/^(?:UNKNOWN|UNNAMED|UNASSIGNED|TBD|NONE|NULL)$/i.test(m[3]) &&
+        !/\b(?:N|E|W|S|NE|NW|SW|SE)\b/.test(m[3])
+      ) {
         const dest = 'normalized_address_mailing';
-        if (!mailingWritten) {
-          await emit(
-            'normalized_address',
-            dest,
-            {
-              country_code: 'US',
-              state_code: p.OWNER_STATE,
-              city_name: p.OWNER_CITY,
-              postal_code: zip[1],
-              plus_four_postal_code: zip[2] || null,
-              street_number: m[1],
-              street_name: m[3],
-              street_pre_directional_text: m[2] || null,
-              street_post_directional_text: null,
-              street_suffix_type: m[4][0] + m[4].slice(1).toLowerCase(),
-              unit_identifier: null,
-              route_number: null,
-            },
-            'parcel',
-          );
-          mailingWritten = true;
-        }
-        await link(owner.type + '_has_mailing_address', owner.key, dest);
+
+        await emit(
+          'normalized_address',
+          dest,
+          {
+            country_code: 'US',
+            state_code: p.OWNER_STATE,
+            city_name: p.OWNER_CITY,
+            postal_code: zip[1],
+            plus_four_postal_code: zip[2] || null,
+            street_number: m[1],
+            street_name: m[3],
+            street_pre_directional_text: m[2] || null,
+            street_post_directional_text: null,
+            street_suffix_type: m[4][0] + m[4].slice(1).toLowerCase(),
+            unit_identifier: null,
+            route_number: null,
+          },
+          'parcel',
+        );
+
+        await link(owner + '_has_mailing_address', owner, dest);
       }
     }
   }
-  const salesPath = 'ODC_real_property_sales_and_transfers/FeatureServer/51';
-  const transfers = (await table('transfers', salesPath, 'PARID=' + id)).features.map(
-    (x) => x.attributes,
-  );
-  const counts = new Map();
-  for (const { name } of captures.filter((c) => c.name.startsWith('counts-'))) {
-    const data = await table(name, salesPath);
-    for (const { attributes: r } of data.features) {
-      if (counts.has(r.RECEPTION_NUM) || !Number.isInteger(r.parcel_count) || r.parcel_count < 1)
-        throw Error('Invalid reception totals');
-      counts.set(r.RECEPTION_NUM, { count: r.parcel_count, key: name });
-    }
-  }
-  function date(r) {
-    const digits = String(r.SALE_YEAR) + String(r.SALE_MONTHDAY).padStart(4, '0');
-    if (!/^\d{8}$/.test(digits)) throw Error('Missing transfer date');
-    const iso = digits.slice(0, 4) + '-' + digits.slice(4, 6) + '-' + digits.slice(6);
-    if (new Date(iso + 'T00:00:00Z').toISOString().slice(0, 10) !== iso)
-      throw Error('Invalid transfer date');
-    return iso;
-  }
-  transfers.sort((a, b) => date(b).localeCompare(date(a)) || b.RECEPTION_NUM - a.RECEPTION_NUM);
-  // The parcel summary may only report a subset of instruments. If the
-  // same reception appears on both sources its dates and price must agree.
-  const summary = transfers.find((r) => String(r.RECEPTION_NUM) === p.RECEPTION_NUM);
-  if (
-    summary &&
-    ((p.SALE_DATE != null && date(summary) !== new Date(p.SALE_DATE).toISOString().slice(0, 10)) ||
-      (p.SALE_PRICE != null && summary.SALE_PRICE !== p.SALE_PRICE))
-  )
-    throw Error('Assessor transfer mismatch');
-  const seen = new Set();
-  for (const [i, r] of transfers.entries()) {
+
+  if (p.SALE_DATE != null) {
+    if (p.SALE_PRICE != null && (!Number.isFinite(p.SALE_PRICE) || p.SALE_PRICE < 0))
+      throw Error('Invalid sale price');
     if (
-      !Number.isSafeInteger(r.PARID) ||
-      String(r.PARID).padStart(13, '0') !== id ||
-      !Number.isSafeInteger(r.RECEPTION_NUM) ||
-      !counts.has(r.RECEPTION_NUM) ||
-      seen.has(r.RECEPTION_NUM)
+      !Number.isSafeInteger(p.SALE_DATE) ||
+      p.SALE_DATE <= 0 ||
+      typeof p.RECEPTION_NUM !== 'string' ||
+      !/^[1-9]\d+$/.test(p.RECEPTION_NUM)
     )
-      throw Error('Unmatched or duplicate transfer');
-    seen.add(r.RECEPTION_NUM);
-    const { count, key } = counts.get(r.RECEPTION_NUM);
-    const sale = { ownership_transfer_date: date(r) };
-    // Zero-dollar transfers do not establish a purchase price. A bulk deed does not allocate a price to this parcel.
-    if (count === 1 && r.SALE_PRICE > 0) sale.purchase_price_amount = r.SALE_PRICE;
-    const name = 'sales_history_' + (i + 1);
-    await emit('sales_history', name, sale, 'transfers', key);
-    await link('property_has_sales_history', 'property', name);
-    const deed = { instrument_number: String(r.RECEPTION_NUM) };
+      throw Error('Invalid parcel sale');
+    const date = new Date(p.SALE_DATE).toISOString().slice(0, 10);
+    if (
+      (p.SALE_YEAR != null && String(p.SALE_YEAR) !== date.slice(0, 4)) ||
+      (p.SALE_MONTHDAY != null && p.SALE_MONTHDAY !== date.slice(5, 7) + date.slice(8))
+    )
+      throw Error('Conflicting parcel sale dates');
+    const sale = { ownership_transfer_date: date };
+    const evidence = ['parcel'];
+    if (p.SALE_PRICE > 0) {
+      const req = request('receptions');
+      const data = JSON.parse(await readCapture('receptions'));
+      if (
+        req.method !== 'GET' ||
+        req.url !== service + parcelPath + '/query' ||
+        req.multiValueQueryString?.where?.length !== 1 ||
+        req.multiValueQueryString.where[0] !== "RECEPTION_NUM='" + p.RECEPTION_NUM + "'" ||
+        req.multiValueQueryString.returnCountOnly?.[0] !== 'true' ||
+        data.error ||
+        data.exceededTransferLimit ||
+        !Number.isSafeInteger(data.count) ||
+        data.count < 1
+      )
+        throw Error('Invalid reception count');
+      if (data.count === 1 && Number.isFinite(p.SALE_PRICE))
+        sale.purchase_price_amount = p.SALE_PRICE;
+      evidence.push('receptions');
+    }
+    await emit('sales_history', 'sales_history', sale, ...evidence);
+    await link('property_has_sales_history', 'property', 'sales_history');
+
+    const deed = { instrument_number: p.RECEPTION_NUM };
     const kind = {
       WD: 'Warranty Deed',
       SW: 'Special Warranty Deed',
       QC: 'Quitclaim Deed',
       PR: 'Personal Representative Deed',
       PT: "Trustee's Deed",
-    }[r.INSTRUMENT];
+    }[p.ASAL_INSTR?.split(':')[0]];
     if (kind) deed.deed_type = kind;
-    const deedKey = 'deed_' + (i + 1);
-    await emit('deed', deedKey, deed, 'transfers');
-    await link('sales_history_has_deed', name, deedKey);
-    // The relationship schema records participation but has no grantor/grantee role.
-    for (const value of new Set([r.GRANTOR, r.GRANTEE])) {
-      const participant = await party(value, 'transfers');
-      if (participant) await link('sales_history_has_' + participant.type, name, participant.key);
+    await emit('deed', 'deed', deed, 'parcel');
+    await link('sales_history_has_deed', 'sales_history', 'deed');
+  } else if (p.SALE_YEAR || p.SALE_MONTHDAY || p.SALE_PRICE > 0)
+    throw Error('Incomplete parcel sale');
+  // Require both independently rounded assessment bases and the 2026
+  // publication vintage. A layer edit date alone does not identify a roll.
+  const req = request('publication');
+  const meta = JSON.parse(await readCapture('publication'));
+  const year = new Date(meta.editingInfo?.dataLastEditDate).getUTCFullYear();
+  const value = p.APPRAISED_TOTAL_VALUE;
+  if (year === 2026 && /^SFR\b/i.test(p.D_CLASS_CN) && value > 0) {
+    if (
+      req.method !== 'GET' ||
+      req.url !== service + parcelPath ||
+      meta.id !== 245 ||
+      meta.error ||
+      value !== p.APPRAISED_LAND_VALUE + p.APPRAISED_IMP_VALUE ||
+      Math.abs(p.ASSESSED_TOTAL_VALUE_LOCAL - (value - Math.min(value * 0.1, 70000)) * 0.068) >
+        10 ||
+      Math.abs(p.ASSESSED_TOTAL_VALUE_SCH - value * 0.0705) > 10
+    )
+      throw Error('Cannot establish assessment year and bases');
+    for (const basis of ['LOCAL', 'SCH']) {
+      const assessed = p['ASSESSED_TOTAL_VALUE_' + basis];
+      const amounts = [
+        p['ASSESSED_LAND_VALUE_' + basis],
+        p['ASSESSED_BLDG_VALUE_' + basis],
+        p['EXEMPT_AMT_' + basis],
+        p['TAXABLE_AMT_' + basis],
+      ];
+      if (
+        ![...amounts, value, p.APPRAISED_LAND_VALUE, p.APPRAISED_IMP_VALUE].every(
+          (x) => Number.isFinite(x) && x >= 0,
+        ) ||
+        assessed !== amounts[0] + amounts[1] ||
+        assessed !== amounts[2] + amounts[3]
+      )
+        throw Error('Assessment mismatch ' + basis);
     }
+    const tax = {
+      tax_year: year,
+      property_market_value_amount: value,
+      property_land_amount: p.APPRAISED_LAND_VALUE,
+      property_building_amount: p.APPRAISED_IMP_VALUE,
+      property_assessed_value_amount: p.ASSESSED_TOTAL_VALUE_LOCAL,
+      property_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+      property_exemption_amount: p.EXEMPT_AMT_LOCAL,
+      county_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+      city_taxable_value_amount: p.TAXABLE_AMT_LOCAL,
+      school_taxable_value_amount: p.TAXABLE_AMT_SCH,
+      monthly_tax_amount: null,
+      period_start_date: null,
+      period_end_date: null,
+    };
+    await emit('tax', 'tax', tax, 'parcel', 'publication');
+    await link('property_has_tax', 'property', 'tax');
   }
+  await emit(
+    'file',
+    'file',
+    {
+      name: 'Denver property record ' + id,
+      original_url:
+        request('parcel').url +
+        '?where=SCHEDNUM%3D%27' +
+        id +
+        '%27&outFields=%2A&returnGeometry=true&outSR=4326&f=json',
+    },
+    'parcel',
+  );
+  await link('property_has_file', 'property', 'file');
 }

@@ -17,7 +17,16 @@ async function search(tools, filters) {
   return rows;
 }
 
-export async function list({ from, to, tools }) {
+function day(value) {
+  const d = String(value).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || !Number.isFinite(Date.parse(d)) ||
+      new Date(d).toISOString().slice(0, 10) !== d) throw Error('Invalid recording date');
+  return d;
+}
+
+export async function list({ from, to, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  if (day(from) > day(to)) throw Error('Invalid recording range');
   const rows = await search(tools, {
     DocTypes: mortgages.join(','),
     FromDate: from.replace(/-/g, ''),
@@ -26,16 +35,16 @@ export async function list({ from, to, tools }) {
   const records = new Map();
   for (const row of rows) {
     const instrument = String(row.file_num ?? '').trim();
-    const date = String(row.rec_date).slice(0, 10);
+    const date = day(row.rec_date);
     if (
       !/^\d+$/.test(instrument) ||
-      !mortgages.includes(row.doc_type) ||
+      !mortgages.includes(row.doc_type) || !/^\d+$/.test(String(row.doc_id)) ||
       !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
       date < from ||
       date > to
     )
       throw Error('Unexpected instrument in mortgage search');
-    if (records.has(instrument) && records.get(instrument).doc_id !== String(row.doc_id))
+    if (records.has(instrument) && (records.get(instrument).doc_id !== String(row.doc_id) || records.get(instrument).recording_date !== date))
       throw Error('Ambiguous instrument number');
     records.set(instrument, {
       request_identifier: instrument,
@@ -46,10 +55,16 @@ export async function list({ from, to, tools }) {
   return [...records.values()];
 }
 
-export async function fetch({ input, tools }) {
-  const instrument = String(input.request_identifier ?? input.instrumentNumber ?? '').trim();
-  if (!/^\d+$/.test(instrument)) throw Error('Expected a clerk instrument number');
+export async function fetch({ input, params, tools }) {
+  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
+  if (Object.keys(input).sort().join() !== 'doc_id,recording_date,request_identifier' ||
+      typeof input.request_identifier !== 'string' || !/^\d+$/.test(input.request_identifier) ||
+      typeof input.doc_id !== 'string' || !/^\d+$/.test(input.doc_id) ||
+      day(input.recording_date) !== input.recording_date) throw Error('Expected an unchanged Osceola list row');
+  const instrument = input.request_identifier;
   const rows = await search(tools, { FileNumber: instrument });
+  if (rows.some(r => String(r.file_num).trim() !== instrument || !mortgages.includes(r.doc_type)))
+    throw Error('Unexpected search result');
   const ids = new Set(
     rows
       .filter((r) => String(r.file_num).trim() === instrument && mortgages.includes(r.doc_type))
@@ -57,7 +72,7 @@ export async function fetch({ input, tools }) {
   );
   if (ids.size !== 1) throw Error('No unique mortgage for instrument');
   const [id] = ids;
-  if (!/^\d+$/.test(id) || (input.doc_id != null && String(input.doc_id) !== id))
+  if (!/^\d+$/.test(id) || input.doc_id !== id)
     throw Error('Document ID mismatch');
   // BrowserView expects leading spaces in the image request fields.
   const ID = ' ' + id;
@@ -67,7 +82,9 @@ export async function fetch({ input, tools }) {
     String(doc.id) !== id ||
     String(doc.file_num).trim() !== instrument ||
     !mortgages.includes(doc.type) ||
-    (input.recording_date && String(doc.rec_date).slice(0, 10) !== input.recording_date)
+    rows.some(r => day(r.rec_date) !== day(doc.rec_date) || r.doc_type !== doc.type ||
+      String(r.book) !== String(doc.book) || String(r.page) !== String(doc.page)) ||
+    day(doc.rec_date) !== input.recording_date
   )
     throw Error('Clerk returned a different document');
   const pages = Number(doc.doc_pages);
@@ -79,7 +96,7 @@ export async function fetch({ input, tools }) {
     pages < 1
   )
     throw Error('No public image available');
-  const pdf = await post(tools, 'pdf', { ID, StartPage: ' 1', Pages: ' ' + pages });
+  const pdf = await post(tools, 'pdf', { ID, StartPage: ' 1', Pages: ' ' + Math.min(4, pages) });
   if (pdf.body.subarray(0, 5).toString() !== '%PDF-') throw Error('Expected a mortgage PDF');
   await tools.capture.save('index-record', index);
   await tools.capture.save('document', pdf);
