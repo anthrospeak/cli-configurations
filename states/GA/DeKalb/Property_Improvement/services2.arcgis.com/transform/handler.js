@@ -1,288 +1,237 @@
-const suffixes = {
-  Road: 'Rd',
-  Street: 'St',
-  Court: 'Ct',
-  Avenue: 'Ave',
-  Circle: 'Cir',
-  Drive: 'Dr',
-  Boulevard: 'Blvd',
-  Lane: 'Ln',
-  Trail: 'Trl',
-  Way: 'Way',
-  Place: 'Pl',
-  Terrace: 'Ter',
-  Parkway: 'Pkwy',
-  Highway: 'Hwy',
-  Cove: 'Cv',
-  Point: 'Pt',
-  Bend: 'Bnd',
-  Trace: 'Trce',
-  Pass: 'Pass',
-  Walk: 'Walk',
-  Path: 'Path',
-  Run: 'Run',
-  Crossing: 'Xing',
-  Square: 'Sq',
-  Loop: 'Loop',
-}
-const clean = (value) =>
-  String(value ?? '')
+const clean = (v) =>
+  String(v ?? '')
     .trim()
     .replace(/\s+/g, ' ')
-    .toUpperCase()
-function street(number, line, city, state, zip, plus) {
-  const words = clean(line).split(' ')
-  const dir = (s) => /^(?:N|E|S|W|NE|NW|SE|SW)$/.test(s)
-  const post = dir(words.at(-1)) ? words.pop() : null
-  const suffix = Object.entries(suffixes).find(([a, b]) => [clean(a), clean(b)].includes(words.at(-1)))
-  if (!suffix || !number || !city || !/^\d{5}$/.test(zip))
-    throw Error('Incomplete address or unsupported suffix')
-  words.pop()
-  const pre = dir(words[0]) ? words.shift() : null
-  if (!words.length || words.some(dir) || words.some((w) => /^(UNIT|APT|STE|SUITE|#)/.test(w)))
-    throw Error('Ambiguous street or unit')
+const suffixes =
+  'Rd St Ct Ave Cir Dr Blvd Ln Trl Way Pl Ter Pkwy Hwy Cv Pt Bnd Trce Pass Walk Path Run Xing Sq Loop Gln Plz Ests Rdg'.split(
+    ' ',
+  )
+function street(line, city, state, postal, unit) {
+  const match = /^([1-9]\d*) (.+)$/.exec(line)
+  const zip = /^([0-9]{5})(?:-(\d{4}))?$/.exec(postal)
+  const bad =
+    /^(?:NONE|N\/?A|NO ADDRESS|NULL|UNKNOWN|UNASSIGNED|UNNAMED|UNINCORPORATED|TBD|VACANT|NOT AVAILABLE|NO NAME|NOT ASSIGNED|UNDEFINED|TBA|NO STREET|NOT FOUND|NOT APPLICABLE)$/i
+  if (
+    !match ||
+    !zip ||
+    /^(00000|99999)$/.test(zip[1]) ||
+    !/^[A-Z][A-Z '\-]*$/.test(city) ||
+    bad.test(city) ||
+    (unit && (bad.test(unit) || !/^[A-Z0-9-]+$/.test(unit)))
+  )
+    throw Error('Missing or placeholder DeKalb address')
+  const tokens = match[2].split(' ')
+  const dir = (x) => /^(?:N|E|S|W|NE|NW|SE|SW)$/.test(x)
+  const post = dir(tokens.at(-1)) ? tokens.pop() : null
+  const suffix = suffixes.find((s) => s.toUpperCase() === tokens.at(-1))
+  if (!suffix) throw Error('Unsupported street suffix or unit')
+  tokens.pop()
+  const pre = dir(tokens[0]) ? tokens.shift() : null
+  const name = tokens.join(' ')
+  if (
+    !/[A-Z]/.test(name) ||
+    bad.test(name) ||
+    tokens.some(dir) ||
+    /\b(?:APT|UNIT|STE|SUITE|BLDG|FLOOR|PO BOX)\b|#/.test(name)
+  )
+    throw Error('Ambiguous street')
   return {
-    street_number: String(number),
-    street_name: words.join(' '),
-    street_suffix_type: suffix[1],
+    street_number: match[1],
+    street_name: name,
+    street_suffix_type: suffix,
     street_pre_directional_text: pre,
     street_post_directional_text: post,
-    city_name: clean(city),
-    state_code: clean(state),
-    country_code: 'US',
-    postal_code: String(zip),
-    plus_four_postal_code: /^\d{4}$/.test(plus) ? String(plus) : null,
-    unit_identifier: null,
+    unit_identifier: unit || null,
+    city_name: city,
+    state_code: state,
+    postal_code: zip[1],
+    plus_four_postal_code: zip[2] || null,
     route_number: null,
+    country_code: 'US',
   }
 }
-function situs(a) {
-  if (
-    clean(a.UNIT_NO) ||
-    clean(a.UNIT_TYPE) ||
-    a.STATE !== 'GA' ||
-    clean(a.SITEADDRESS).replace(/,/g, '') !==
-      clean([a.ADDRESS_NUMBER, a.FULL_STREET_NAME, a.CITY, 'GA', a.ZIP].join(' '))
-  )
-    throw Error('Situs conflict or unsupported unit')
-  return {
-    ...street(a.ADDRESS_NUMBER, a.FULL_STREET_NAME, a.CITY, a.STATE, a.ZIP, a.ZIP_EXTENSION),
-    county_name: 'DeKalb',
-  }
-}
-function party(value, lastFirst = false) {
-  const s = clean(value).replace(/\*$/, '')
-  if (!s || s === 'OWNER AS CONTRACTOR') return
-  if (
-    /\b(LLC|L\.L\.C\.?|INC|CORP|LTD|CO|COMPANY|CORPORATION|BANK|ASSOCIATES|ENTERPRISES|PLUMBING|TRUST|LP)\b/.test(
-      s,
+function situs(value) {
+  const match =
+    /^(.+?)(?: (?:APT|STE|SUITE|UNIT|#)\s*([A-Z0-9-]+))?, ([A-Z '\-]+), GA (\d{5}(?:-\d{4})?)-?$/.exec(
+      clean(value).toUpperCase(),
     )
-  )
-    return ['company', { name: value.trim().replace(/\*$/, ''), sunbiz_document_number: null }]
-  if (!/^[A-Z'-]+(?: [A-Z'-]+\.?){1,2}$/.test(s) || /\b(AND|OR|ET AL|JR|SR|II|III)\b/.test(s)) return
-  const parts = s
-    .toLowerCase()
-    .replace(/\./g, '')
-    .replace(/\b[a-z]/g, (c) => c.toUpperCase())
-    .split(' ')
-  const last = lastFirst ? parts.shift() : parts.pop()
-  return [
-    'person',
-    {
-      first_name: parts.shift(),
-      last_name: last,
-      middle_name: parts.join(' ') || null,
-      prefix_name: null,
-      suffix_name: null,
-      birth_date: null,
-      us_citizenship_status: null,
-      veteran_status: null,
-    },
-  ]
+  if (!match) throw Error('Missing or unsupported permit address')
+  return { ...street(match[1], match[3], 'GA', match[4], match[2]), county_name: 'DeKalb' }
 }
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
-  const requests = {}
+  const [capture, ...others] = input.captures.captures
+  const req = capture?.request
+  if (
+    others.length ||
+    capture?.name !== 'permit' ||
+    req.method !== 'GET' ||
+    req.url !==
+      'https://services2.arcgis.com/IxVN2oUE9EYLSnPE/arcgis/rest/services/Building_Permits_2017_2020/FeatureServer/0/query'
+  )
+    throw Error('Expected one permit capture')
+  const where = req.multiValueQueryString.where
+  const match =
+    /^OBJECTID = ([1-9]\d*) AND APNO = ([1-9]\d*) AND Issue_Date >= DATE '(\d{4}-\d\d-\d\d)' AND Issue_Date < DATE '(\d{4}-\d\d-\d\d)'$/.exec(
+      where[0],
+    )
+  const body = JSON.parse(await readCapture('permit'))
+  if (
+    !match ||
+    where.length !== 1 ||
+    body.error ||
+    body.exceededTransferLimit ||
+    body.features?.length !== 1
+  )
+    throw Error('Expected one complete permit')
+  const r = body.features[0].attributes
+  if (
+    !Number.isSafeInteger(r.OBJECTID) ||
+    !Number.isSafeInteger(r.APNO) ||
+    !Number.isSafeInteger(r.Issue_Date) ||
+    String(r.OBJECTID) !== match[1] ||
+    String(r.APNO) !== match[2] ||
+    new Date(r.Issue_Date).toISOString().slice(0, 10) !== match[3] ||
+    new Date(r.Issue_Date + 86400000).toISOString().slice(0, 10) !== match[4] ||
+    String(r.Year) !== match[3].slice(0, 4)
+  )
+    throw Error('Conflicting permit number or date')
+  const address = situs(r.Address)
+  if (JSON.stringify(address) !== JSON.stringify(situs(r.Site_Property)))
+    throw Error('Conflicting permit address or unit')
+  const id = r.Parcel_ID
+  if (typeof id !== 'string' || !/^\d{2} \d{3} \d{2} \d{3}$/.test(id) || !/[1-9]/.test(id))
+    throw Error('Missing or ambiguous permit parcel')
   const link = (type, from, to) =>
     writeRelationship({ type, from, to, name: 'rel_' + type + '_' + from + '_' + to })
-  async function entity(type, name, value, source) {
-    await writeJson(name, value)
-    await link(type + '_has_source_http_request', name, 'source_http_request_' + source)
+  async function entity(type, value) {
+    await writeJson(type, value)
+    await link(type + '_has_source_http_request', type, 'source_http_request_permit')
   }
-  for (const c of input.captures.captures) {
-    const key = c.name.startsWith('issue-') ? 'issue' : c.name
-    if (requests[key]) throw Error('Duplicate source')
-    requests[key] = c.request
-    await writeJson('source_http_request_' + key, c.request)
-    const doc = input.capture_documents?.[c.name]
-    if (doc) await link('source_http_request_has_source_document', 'source_http_request_' + key, doc)
-  }
-  const id = /^PARCELID='(\d\d \d{3} \d\d \d{3})'$/.exec(
-    requests.situs.multiValueQueryString.where[0],
-  )?.[1]
-  if (!id) throw Error('Missing parcel filter')
-  async function rows(key, field) {
-    const data = JSON.parse(await readCapture(key))
-    if (
-      !Array.isArray(data.features) ||
-      data.error ||
-      data.exceededTransferLimit ||
-      data.features.some((f) => f.attributes[field] !== id) ||
-      requests[key].multiValueQueryString.where[0] !== field + "='" + id + "'"
+  await writeJson('source_http_request_permit', req)
+  if (input.capture_documents?.permit)
+    await link(
+      'source_http_request_has_source_document',
+      'source_http_request_permit',
+      input.capture_documents.permit,
     )
-      throw Error('Incomplete or conflicting ' + key)
-    return data.features.map((f) => f.attributes)
+  await entity('normalized_address', address)
+  await entity('parcel', { parcel_identifier: id })
+  const property = {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
   }
-  const [a, ...others] = await rows('situs', 'PARCELID')
-  if (!a || others.length) throw Error('Expected one DeKalb parcel')
-  const address = situs(a)
-  await entity('normalized_address', 'normalized_address', address, 'situs')
-  await entity('parcel', 'parcel', { parcel_identifier: id }, 'situs')
-  await entity(
-    'property',
-    'property',
+  const work = clean(r.Work_Type),
+    ap = clean(r.Ap_Type)
+  const detached = clean(r.Structure_Type) === 'Single Family Detached' && work !== 'D-DEM'
+  if (detached) property.structure_form = 'SingleFamilyDetached'
+  if (clean(r.Property_Type) === 'Residential') property.property_usage_type = 'Residential'
+  await entity('property', property)
+  const action =
     {
-      parcel_identifier: id,
-      property_type: 'LandParcel',
-      property_legal_description_text: a.PRPRTYDSCRP || null,
-    },
-    'situs',
-  )
-  const permits = (await rows('permits', 'Parcel_ID')).sort(
-    (a, b) => b.Issue_Date - a.Issue_Date || b.APNO - a.APNO,
-  )
-  const expected = clean(
-    [
-      address.street_number,
-      address.street_pre_directional_text,
-      address.street_name,
-      address.street_suffix_type,
-      address.street_post_directional_text,
-      address.city_name,
-      'GA',
-      address.postal_code,
-    ]
-      .filter(Boolean)
-      .join(' '),
-  )
-  const seen = new Set()
-  for (const [i, r] of permits.entries()) {
-    for (const loc of [r.Address, r.Site_Property].filter(Boolean)) {
-      const line = clean(loc).replace(/,/g, '').replace(/-$/, '')
-      if (line !== expected && line !== clean(a.SITEADDRESS).replace(/,/g, ''))
-        throw Error('Permit situs or unit mismatch')
-    }
-    if (!r.Address || !r.APNO || seen.has(r.APNO)) throw Error('Ambiguous permit')
-    seen.add(r.APNO)
-    const action = {
       'D-REP': 'Repair',
       'D-ADD': 'Addition',
       'D-DEM': 'Remove',
       'D-ALT': 'Alteration',
       'D-NEW': 'New',
-    }[r.Work_Type]
-    const trade = { 'D-ELEC': 'Electrical', 'D-HVAC': 'MechanicalHVAC', 'D-PLUMB': 'Plumbing' }[
-      r.Ap_Type
-    ]
-    const kind =
-      trade ||
-      {
-        Remove: 'Demolition',
-        Addition: 'BuildingAddition',
-        New: r.Property_Type === 'Residential' ? 'ResidentialConstruction' : null,
-      }[action] ||
-      'GeneralBuilding'
-    const owner = r.Contr_Name === 'OWNER AS CONTRACTOR'
-    const name = 'property_improvement_' + i
-    await entity(
-      'property_improvement',
-      name,
-      {
-        permit_number: String(r.APNO),
-        permit_issue_date: r.Issue_Date ? new Date(r.Issue_Date).toISOString().slice(0, 10) : null,
-        improvement_type: kind,
-        improvement_action: action || null,
-        improvement_status:
-          {
-            Complete: 'Completed',
-            Inspections: 'InProgress',
-            'Issue Permit': 'Permitted',
-            Cancelled: 'Cancelled',
-          }[r.Application_Milestone] || null,
-        completion_date: null,
-        contractor_type: null,
-        is_owner_builder: owner ? true : null,
-      },
-      'permits',
+    }[work] || null
+  const trade = { 'D-ELEC': 'Electrical', 'D-HVAC': 'MechanicalHVAC', 'D-PLUMB': 'Plumbing' }[ap]
+  const kind =
+    trade ||
+    {
+      Remove: 'Demolition',
+      Addition: 'BuildingAddition',
+      New: clean(r.Property_Type) === 'Residential' ? 'ResidentialConstruction' : null,
+    }[action] ||
+    (['D-STRUCT', 'D-MISC', 'D-WHITEBOX'].includes(ap) ? 'GeneralBuilding' : null)
+  if (!kind) throw Error('Unclassified permit type')
+  const status =
+    {
+      Complete: 'Completed',
+      Completed: 'Completed',
+      Inspections: 'InProgress',
+      'Issue Permit': 'Permitted',
+      Cancelled: 'Cancelled',
+      Canceled: 'Cancelled',
+    }[clean(r.Application_Milestone)] || null
+  const contractor = clean(r.Contr_Name).replace(/\*$/, '')
+  const owner = contractor === 'OWNER AS CONTRACTOR'
+  const business =
+    /\b(?:LLC|L\.L\.C|INC|CORP|LTD|CO|COMPANY|CORPORATION|ASSOCIATES|ENTERPRISES|PLUMBING|LP)\b/i.test(
+      contractor,
     )
-    await link('property_has_property_improvement', 'property', name)
-    // The schema permits one direct address and parcel edge. All permits link to this property.
-    if (!i) {
-      await link('property_improvement_has_address', name, 'normalized_address')
-      await link('parcel_has_property_improvement', 'parcel', name)
-    }
-    const contractor = party(r.Contr_Name)
-    if (contractor?.[0] === 'company') {
-      const ref = 'company_contractor_' + i
-      await entity('company', ref, contractor[1], 'permits')
-      await link('property_improvement_has_contractor', name, ref)
-    }
+  const name = 'property_improvement'
+  await entity(name, {
+    permit_number: String(r.APNO),
+    permit_issue_date: new Date(r.Issue_Date).toISOString().slice(0, 10),
+    improvement_action: action,
+    improvement_type: kind,
+    improvement_status: status,
+    completion_date: null,
+    contractor_type: null,
+    is_owner_builder: owner ? true : null,
+  })
+  await link('property_has_property_improvement', 'property', name)
+  await link('parcel_has_property_improvement', 'parcel', name)
+  await link('property_improvement_has_address', name, 'normalized_address')
+  if (business) {
+    await entity('company', { name: contractor, sunbiz_document_number: null })
+    await link('property_improvement_has_contractor', name, 'company')
   }
-  if (!permits.length) throw Error('No permit history')
-  // Use the recorded building type. Permit work areas are not dwelling floor areas.
-  const detached = permits.findIndex(
-    (p) => p.Structure_Type === 'Single Family Detached' && p.Work_Type !== 'D-DEM',
-  )
-  if (detached >= 0) {
-    await entity(
-      'structure',
-      'structure',
-      {
-        architectural_style_type: null,
-        attachment_type: 'Detached',
-        exterior_wall_material_primary: null,
-        exterior_wall_material_secondary: null,
-        exterior_wall_condition: null,
-        exterior_wall_insulation_type: null,
-        flooring_material_primary: null,
-        flooring_material_secondary: null,
-        subfloor_material: null,
-        flooring_condition: null,
-        interior_wall_structure_material: null,
-        interior_wall_surface_material_primary: null,
-        interior_wall_surface_material_secondary: null,
-        interior_wall_finish_primary: null,
-        interior_wall_finish_secondary: null,
-        interior_wall_condition: null,
-        roof_covering_material: null,
-        roof_underlayment_type: null,
-        roof_structure_material: null,
-        roof_design_type: null,
-        roof_condition: null,
-        roof_age_years: null,
-        gutters_material: null,
-        gutters_condition: null,
-        roof_material_type: null,
-        foundation_type: null,
-        foundation_material: null,
-        foundation_waterproofing: null,
-        foundation_condition: null,
-        ceiling_structure_material: null,
-        ceiling_surface_material: null,
-        ceiling_insulation_type: null,
-        ceiling_height_average: null,
-        ceiling_condition: null,
-        exterior_door_material: null,
-        interior_door_material: null,
-        window_frame_material: null,
-        window_glazing_type: null,
-        window_operation_type: null,
-        window_screen_material: null,
-        primary_framing_material: null,
-        secondary_framing_material: null,
-        structural_damage_indicators: null,
-      },
-      'permits',
-    )
-    await link('property_improvement_has_structure', 'property_improvement_' + detached, 'structure')
+  const original_url =
+    req.url +
+    '?' +
+    Object.entries(req.multiValueQueryString)
+      .map(([k, v]) => k + '=' + encodeURIComponent(v[0]).replace(/'/g, '%27'))
+      .join('&')
+  await entity('file', { name: 'DeKalb County permit ' + r.APNO, original_url })
+  await link('property_improvement_has_file', name, 'file')
+  if (detached) {
+    await entity('structure', {
+      architectural_style_type: null,
+      attachment_type: 'Detached',
+      exterior_wall_material_primary: null,
+      exterior_wall_material_secondary: null,
+      exterior_wall_condition: null,
+      exterior_wall_insulation_type: null,
+      flooring_material_primary: null,
+      flooring_material_secondary: null,
+      subfloor_material: null,
+      flooring_condition: null,
+      interior_wall_structure_material: null,
+      interior_wall_surface_material_primary: null,
+      interior_wall_surface_material_secondary: null,
+      interior_wall_finish_primary: null,
+      interior_wall_finish_secondary: null,
+      interior_wall_condition: null,
+      roof_covering_material: null,
+      roof_underlayment_type: null,
+      roof_structure_material: null,
+      roof_design_type: null,
+      roof_condition: null,
+      roof_age_years: null,
+      gutters_material: null,
+      gutters_condition: null,
+      roof_material_type: null,
+      foundation_type: null,
+      foundation_material: null,
+      foundation_waterproofing: null,
+      foundation_condition: null,
+      ceiling_structure_material: null,
+      ceiling_surface_material: null,
+      ceiling_insulation_type: null,
+      ceiling_height_average: null,
+      ceiling_condition: null,
+      exterior_door_material: null,
+      interior_door_material: null,
+      window_frame_material: null,
+      window_glazing_type: null,
+      window_operation_type: null,
+      window_screen_material: null,
+      primary_framing_material: null,
+      secondary_framing_material: null,
+      structural_damage_indicators: null,
+    })
+    await link('property_improvement_has_structure', name, 'structure')
   }
 }
