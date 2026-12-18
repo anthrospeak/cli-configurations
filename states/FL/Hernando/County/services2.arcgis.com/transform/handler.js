@@ -1,119 +1,3 @@
-const clerk = 'https://subscriber.hernandoclerk.com/'
-const directory = clerk + 'data_files/official_records/'
-const filename = /^\d\d-\d\d-(?:20)?\d\d\.csv$/
-const unique = (items) => [...new Set(items)]
-// Clerk exports repeat rows by party and legal description. Blank legal templates
-// carry no collateral, but their party, book and timestamp fields still matter.
-function parseIndex(csv) {
-  const entries = []
-  const pattern =
-    /"((?:[^"]|"")*)","((?:[^"]|"")*)","(\d+)","([^"]*)","([^"]*)","([^"]*)","((?:[^"]|"")*)",([^,\r\n]+)(?:\r?\n|$)/y
-  let pos = 0
-  while (pos < csv.length) {
-    const match = pattern.exec(csv)
-    if (!match) throw Error('Unexpected Official Record Index row')
-    const [grantor, grantee, id, book, page, type, legal, time] = match
-      .slice(1)
-      .map((x) => clean(x.replace(/""/g, '"')))
-    entries.push({ grantor, grantee, id, book, page, type, legal, time, start: pos, end: pattern.lastIndex })
-    pos = pattern.lastIndex
-  }
-  return entries
-}
-function matchIndex(a, rows) {
-  const plat = /^(.+) UNIT (\d+)$/.exec(clean(a.LEGAL1))
-  const lot = /^BLK (\d+) LOT (\d+)$/.exec(clean(a.LEGAL2))
-  if (
-    !plat ||
-    !lot ||
-    !/^\d+$/.test(a.LOT) ||
-    !/^\d+$/.test(a.BLOCK) ||
-    +lot[1] !== +a.BLOCK ||
-    +lot[2] !== +a.LOT ||
-    [a.LEGAL3, a.LEGAL4].some((line) => clean(line) && !/^ORB \d+ PG \d+$/.test(clean(line)))
-  )
-    throw Error('Expected single platted lot')
-  const target = 'L' + lot[2] + ' Blk' + lot[1] + ' Un' + plat[2] + ' Sub' + plat[1] + ' S T R'
-  const deedIds = unique(
-    rows
-      .filter(
-        (r) => r.type === 'DEED' && r.book === String(a.LSALE_ORBOOK) && r.page === String(a.LSALE_ORPAGE),
-      )
-      .map((r) => r.id),
-  )
-  if (deedIds.length !== 1) throw Error('No matching recorded deed')
-  function document(id, type) {
-    const all = rows.filter((r) => r.id === id)
-    const first = all[0]
-    if (
-      !/^\d+$/.test(first.book) ||
-      !/^\d+$/.test(first.page) ||
-      !all.some((r) => r.legal === target) ||
-      all.some(
-        (r) =>
-          r.type !== type ||
-          r.book !== first.book ||
-          r.page !== first.page ||
-          r.time !== first.time ||
-          (r.legal && r.legal !== 'L Blk Un Sub S T R' && r.legal !== target),
-      )
-    )
-      throw Error('Inconsistent or multi-parcel instrument')
-    return {
-      ...first,
-      grantors: unique(all.map((r) => r.grantor)),
-      grantees: unique(all.map((r) => r.grantee)),
-    }
-  }
-  const deed = document(deedIds[0], 'DEED')
-  const date = /^(\d\d)\/(\d\d)\/(\d\d) \d{1,2}:\d\d:\d\d [AP]M$/.exec(deed.time)
-  if (!date) throw Error('Unrecognized recording date')
-  const recorded = '20' + date[3] + '-' + date[1] + '-' + date[2]
-  const stamp = Date.parse(recorded)
-  if (
-    !Number.isFinite(stamp) ||
-    new Date(stamp).toISOString().slice(0, 10) !== recorded ||
-    !(a.LSALE_DATE > 0 && a.LSALE_DATE <= stamp) ||
-    stamp > Date.now()
-  )
-    throw Error('Conflicting sale and recording dates')
-  const same = (x, y) => x.length === y.length && x.every((v) => v && y.includes(v))
-  if (!same(deed.grantees, owners(a))) throw Error('Deed grantees do not match the parcel owners')
-  return { deed, related: rows.filter((r) => r.id === deed.id) }
-}
-const emptyLayout = {
-  space_type: null,
-  space_type_index: null,
-  flooring_material_type: null,
-  size_square_feet: null,
-  has_windows: null,
-  window_design_type: null,
-  window_material_type: null,
-  window_treatment_type: null,
-  is_finished: null,
-  furnished: null,
-  paint_condition: null,
-  flooring_wear: null,
-  clutter_level: null,
-  visible_damage: null,
-  countertop_material: null,
-  cabinet_style: null,
-  fixture_finish_quality: null,
-  design_style: null,
-  natural_light_quality: null,
-  decor_elements: null,
-  pool_type: null,
-  pool_equipment: null,
-  spa_type: null,
-  safety_features: null,
-  view_type: null,
-  lighting_features: null,
-  condition_issues: null,
-  is_exterior: null,
-  pool_condition: null,
-  pool_surface_type: null,
-  pool_water_quality: null,
-}
 const emptyStructure = {
   architectural_style_type: null,
   attachment_type: null,
@@ -227,20 +111,29 @@ function parcel(data, id) {
   const a = data.features[0].attributes
   if (a.PARCEL_NUMBER !== id || a.STCOFIPS !== '12053' || a.CONFIDENTIAL !== 'N')
     throw Error('Parcel or county mismatch')
-  const line = ['HOUSENO', 'PREDIR', 'STREET', 'STRTYPE', 'SUFFDIR']
+  const line = ['HOUSENO', 'PREDIR', 'STREET', 'STRTYPE', 'SUFFDIR', 'SECTYPE', 'SECLOC']
     .map((k) => clean(a['SITUS_' + k]))
     .filter(Boolean)
     .join(' ')
+  const placeholder =
+    /^(?:N\/?A|UNK(?:NOWN)?|UNAVAILABLE|UNNAMED|NONE|NULL|TBD|NOT (?:AVAILABLE|ASSIGNED)|NO (?:ADDRESS|SITUS|NAME|STREET)(?: ASSIGNED)?|UNASSIGNED|VACANT|PRIVATE|REDACTED|CONFIDENTIAL|EXEMPT|WITHHELD|X+|0+)$/i
+  const unit = clean(a.SITUS_SECLOC)
+  const unitType = clean(a.SITUS_SECTYPE)
   if (
-    !(a.SITUS_HOUSENO > 0) ||
-    !clean(a.SITUS_STREET) ||
-    !clean(a.SITUS_CITY) ||
-    !/^\d{5}$/.test(clean(a.SITUS_ZIP5)) ||
-    clean(a.SITUS_SECTYPE) ||
-    clean(a.SITUS_SECLOC) ||
+    !Number.isSafeInteger(a.SITUS_HOUSENO) ||
+    a.SITUS_HOUSENO <= 0 ||
+    [a.SITUS_STREET, a.SITUS_CITY].some(
+      (v) => typeof v !== 'string' || !/[A-Z]/i.test(v) || placeholder.test(clean(v)),
+    ) ||
+    /\b(?:APT|UNIT|STE|SUITE)\b|#/.test(a.SITUS_STREET) ||
+    !/^[A-Z .'-]+$/i.test(clean(a.SITUS_CITY)) ||
+    !/^3[2-4]\d{3}$/.test(clean(a.SITUS_ZIP5)) ||
+    (clean(a.SITUS_ZIP4) && !/^\d{4}$/.test(clean(a.SITUS_ZIP4))) ||
+    ((unit || unitType) &&
+      (!/^(APT|UNIT|STE|#)$/.test(unitType) || !/^[A-Z0-9-]+$/.test(unit) || placeholder.test(unit))) ||
     clean(a.SITUS_ADDRESS) !== line
   )
-    throw Error('Incomplete, conflicting or multi-unit situs')
+    throw Error('Incomplete, conflicting or placeholder situs')
   return a
 }
 export async function handler({ input, readCapture, writeJson, writeRelationship }) {
@@ -248,7 +141,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const data = JSON.parse(await readCapture('source'))
   const id = data.features?.[0]?.attributes?.PARCEL_NUMBER
   const query = request('source')
-  if (query?.method !== 'GET' || query.url !== layer || query.multiValueQueryString?.where?.[0] !== where(id))
+  if (
+    input.captures.captures.length !== 1 ||
+    query?.multiValueQueryString?.where?.length !== 1 ||
+    query?.method !== 'GET' ||
+    query.url !== layer ||
+    query.multiValueQueryString?.where?.[0] !== where(id)
+  )
     throw Error('Unmatched parcel request')
   const a = parcel(data, id)
   const suffix = clean(a.SITUS_STRTYPE)
@@ -264,7 +163,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     county_name: 'Hernando',
     state_code: 'FL',
     country_code: 'US',
-    unit_identifier: null,
+    unit_identifier: clean(a.SITUS_SECLOC) || null,
     route_number: null,
   }
   const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
@@ -325,14 +224,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const mail = clean(a.MAIL_POSTALCODE).match(/^(\d{5})(?:-?(\d{4}))?$/)
   const same =
     a.MAIL_VALID_FLAG === 'Y' &&
+    a.MAIL_CNTRY_CODE === 'US' &&
+    !clean(a.MAIL_ADDR3) &&
+    !clean(a.MAIL_ADDR4) &&
+    (!clean(a.MAIL_ADDR2) ||
+      clean(a.MAIL_ADDR2) === [clean(a.MAIL_CITY), a.MAIL_STATE, clean(a.MAIL_POSTALCODE)].join(' ')) &&
     clean(a.MAIL_ADDR1) === clean(a.SITUS_ADDRESS) &&
     clean(a.MAIL_CITY) === address.city_name &&
     a.MAIL_STATE === 'FL' &&
     mail?.[1] === address.postal_code
   let mailing = 'normalized_address'
-  if (same && mail[2] && mail[2] !== address.plus_four_postal_code) {
+  if (same && (mail[2] || null) !== address.plus_four_postal_code) {
     mailing = 'normalized_address_mail'
-    await emit('normalized_address', { ...address, plus_four_postal_code: mail[2] }, mailing)
+    await emit('normalized_address', { ...address, plus_four_postal_code: mail[2] || null }, mailing)
   }
   for (const [i, name] of owners(a).entries()) {
     const parsed = party(name)
@@ -347,11 +251,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   for (let i = 1; i <= 4; i++) {
     const year = a['TAX_YEAR' + i],
       amount = a['TAXES_YEAR' + i]
-    if (!year || !Number.isFinite(amount)) continue
+    if (!year && !amount) continue
+    if (!Number.isInteger(year) || year < 1900 || !Number.isFinite(amount) || amount < 0)
+      throw Error('Incomplete annual tax record')
     if (years.has(year) && years.get(year) !== amount) throw Error('Conflicting annual tax totals')
     years.set(year, amount)
   }
   const roll = a.CER_ROLL_YEAR
+  if (years.has(roll) && Number.isFinite(a.CER_AD_VAL_TAXES)) {
+    let total = a.CER_AD_VAL_TAXES
+    for (let n = 1; n <= 6; n++) total += a['CER_NAD_TAX' + n + '_AMT'] ?? 0
+    if (Math.round(total * 100) !== Math.round(years.get(roll) * 100))
+      throw Error('Conflicting certified tax total')
+  }
   if (roll && !years.has(roll)) years.set(roll, undefined)
   if (!years.size) throw Error('No tax years')
   for (const [year, amount] of years) {
@@ -429,75 +341,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     })
     await link('property_has_sales_history', 'property', 'sales_history')
     if (a.LSALE_ORBOOK > 0 && a.LSALE_ORPAGE > 0) {
-      const index = input.captures.captures.find((c) => /^index-\d+-\d+$/.test(c.name))
-      let instrument
-      if (index) {
-        if (
-          index.request.method !== 'GET' ||
-          !index.request.url.startsWith(directory) ||
-          !filename.test(index.request.url.slice(directory.length))
-        )
-          throw Error('Missing Clerk index request')
-        const csv = await readCapture(index.name)
-        const [, start, end] = index.name.split('-')
-        if (Buffer.from(csv).length !== +end - +start + 1) throw Error('Truncated Clerk transaction')
-        const rows = parseIndex(csv)
-        const { deed, related } = matchIndex(a, rows)
-        if (related.length !== rows.length) throw Error('Unrelated rows in transaction')
-        const source = 'source_http_request_clerk'
-        await evidence(index.name, source)
-
-        instrument = deed.id
-        await link('sales_history_has_source_http_request', 'sales_history', source)
-        for (const [i, name] of owners(a).entries()) {
-          const parsed = party(name)
-          if (!parsed) continue
-          const type = parsed[0],
-            key = type + '_' + i
-          await link('sales_history_has_' + type, 'sales_history', key)
-          await link(type + '_has_source_http_request', key, source)
-        }
-      }
       await emit('deed', {
         book: String(a.LSALE_ORBOOK),
         page: String(a.LSALE_ORPAGE),
-        instrument_number: instrument,
       })
       await link('sales_history_has_deed', 'sales_history', 'deed')
       await link('deed_has_file', 'deed', 'file')
-      if (index) await link('deed_has_source_http_request', 'deed', 'source_http_request_clerk')
     }
   }
-  // The public view describes structure 1. Its base and auxiliary areas must reconcile.
-  if (
-    home &&
-    built &&
-    a.STRUCTURE_COUNT === 1 &&
-    a.STRUCT1_BASE_SQFT > 0 &&
-    Number.isInteger(a.STRUCT1_AUX_SQFT) &&
-    a.STRUCT1_AUX_SQFT >= 0 &&
-    a.STRUCT1_BASE_SQFT + a.STRUCT1_AUX_SQFT === a.CER_STRU_SQFT
-  ) {
-    await emit('property_improvement', {
-      improvement_type: 'ResidentialConstruction',
-      improvement_status: null,
-      contractor_type: null,
-      completion_date: null,
-    })
-    await link('property_has_property_improvement', 'property', 'property_improvement')
-    await emit('layout', {
-      ...emptyLayout,
-      space_type: 'Building',
-      space_type_index: '1',
-      built_year: built,
-      is_finished: true,
-      is_exterior: false,
-      size_square_feet: a.STRUCT1_BASE_SQFT,
-      total_area_sq_ft: a.CER_STRU_SQFT,
-    })
+
+  // The parcel view supplies a building count, but neither finish flags nor a permit.
+  if (Number.isInteger(a.STRUCTURE_COUNT) && a.STRUCTURE_COUNT > 0) {
+    if (
+      a.STRUCTURE_COUNT === 1 &&
+      a.STRUCT1_BASE_SQFT > 0 &&
+      a.STRUCT1_AUX_SQFT >= 0 &&
+      a.CER_STRU_SQFT > 0 &&
+      a.STRUCT1_BASE_SQFT + a.STRUCT1_AUX_SQFT !== a.CER_STRU_SQFT
+    )
+      throw Error('Inconsistent building area')
     await emit('structure', { ...emptyStructure, number_of_buildings: a.STRUCTURE_COUNT })
-    await link('property_has_layout', 'property', 'layout')
     await link('property_has_structure', 'property', 'structure')
-    await link('layout_has_structure', 'layout', 'structure')
   }
 }

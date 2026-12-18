@@ -1,96 +1,3 @@
-function owners(a) {
-  return [
-    ...new Set(
-      [a.OWNER_NAME, a.OWNER_NAME2]
-        .map(clean)
-        .filter(Boolean)
-        .flatMap((name) => (/\b(?:INC|LLC|TRUST|CORP|LTD)\b/.test(name) ? [name] : name.split(/,\s*/))),
-    ),
-  ]
-}
-const clerk = 'https://subscriber.hernandoclerk.com/'
-const directory = clerk + 'data_files/official_records/'
-const filename = /^\d\d-\d\d-(?:20)?\d\d\.csv$/
-const unique = (items) => [...new Set(items)]
-// Clerk exports repeat rows by party and legal description. Blank legal templates
-// carry no collateral, but their party, book and timestamp fields still matter.
-function parseIndex(csv) {
-  const entries = []
-  const pattern =
-    /"((?:[^"]|"")*)","((?:[^"]|"")*)","(\d+)","([^"]*)","([^"]*)","([^"]*)","((?:[^"]|"")*)",([^,\r\n]+)(?:\r?\n|$)/y
-  let pos = 0
-  while (pos < csv.length) {
-    const match = pattern.exec(csv)
-    if (!match) throw Error('Unexpected Official Record Index row')
-    const [grantor, grantee, id, book, page, type, legal, time] = match
-      .slice(1)
-      .map((x) => clean(x.replace(/""/g, '"')))
-    entries.push({ grantor, grantee, id, book, page, type, legal, time, start: pos, end: pattern.lastIndex })
-    pos = pattern.lastIndex
-  }
-  return entries
-}
-function matchIndex(a, rows) {
-  const plat = /^(.+) UNIT (\d+)$/.exec(clean(a.LEGAL1))
-  const lot = /^BLK (\d+) LOT (\d+)$/.exec(clean(a.LEGAL2))
-  if (
-    !plat ||
-    !lot ||
-    !/^\d+$/.test(a.LOT) ||
-    !/^\d+$/.test(a.BLOCK) ||
-    +lot[1] !== +a.BLOCK ||
-    +lot[2] !== +a.LOT ||
-    [a.LEGAL3, a.LEGAL4].some((line) => clean(line) && !/^ORB \d+ PG \d+$/.test(clean(line)))
-  )
-    throw Error('Expected single platted lot')
-  const target = 'L' + lot[2] + ' Blk' + lot[1] + ' Un' + plat[2] + ' Sub' + plat[1] + ' S T R'
-  const deedIds = unique(
-    rows
-      .filter(
-        (r) => r.type === 'DEED' && r.book === String(a.LSALE_ORBOOK) && r.page === String(a.LSALE_ORPAGE),
-      )
-      .map((r) => r.id),
-  )
-  if (deedIds.length !== 1) throw Error('No matching recorded deed')
-  function document(id, type) {
-    const all = rows.filter((r) => r.id === id)
-    const first = all[0]
-    if (
-      !/^\d+$/.test(first.book) ||
-      !/^\d+$/.test(first.page) ||
-      !all.some((r) => r.legal === target) ||
-      all.some(
-        (r) =>
-          r.type !== type ||
-          r.book !== first.book ||
-          r.page !== first.page ||
-          r.time !== first.time ||
-          (r.legal && r.legal !== 'L Blk Un Sub S T R' && r.legal !== target),
-      )
-    )
-      throw Error('Inconsistent or multi-parcel instrument')
-    return {
-      ...first,
-      grantors: unique(all.map((r) => r.grantor)),
-      grantees: unique(all.map((r) => r.grantee)),
-    }
-  }
-  const deed = document(deedIds[0], 'DEED')
-  const date = /^(\d\d)\/(\d\d)\/(\d\d) \d{1,2}:\d\d:\d\d [AP]M$/.exec(deed.time)
-  if (!date) throw Error('Unrecognized recording date')
-  const recorded = '20' + date[3] + '-' + date[1] + '-' + date[2]
-  const stamp = Date.parse(recorded)
-  if (
-    !Number.isFinite(stamp) ||
-    new Date(stamp).toISOString().slice(0, 10) !== recorded ||
-    !(a.LSALE_DATE > 0 && a.LSALE_DATE <= stamp) ||
-    stamp > Date.now()
-  )
-    throw Error('Conflicting sale and recording dates')
-  const same = (x, y) => x.length === y.length && x.every((v) => v && y.includes(v))
-  if (!same(deed.grantees, owners(a))) throw Error('Deed grantees do not match the parcel owners')
-  return { deed, related: rows.filter((r) => r.id === deed.id) }
-}
 const layer =
   'https://services2.arcgis.com/x5zvhhxfUuRDntRe/arcgis/rest/services/Parcels/FeatureServer/0/query'
 const clean = (value) =>
@@ -111,30 +18,43 @@ function parcel(data, id) {
   const a = data.features[0].attributes
   if (a.PARCEL_NUMBER !== id || a.STCOFIPS !== '12053' || a.CONFIDENTIAL !== 'N')
     throw Error('Parcel or county mismatch')
-  const line = ['HOUSENO', 'PREDIR', 'STREET', 'STRTYPE', 'SUFFDIR']
+  const line = ['HOUSENO', 'PREDIR', 'STREET', 'STRTYPE', 'SUFFDIR', 'SECTYPE', 'SECLOC']
     .map((k) => clean(a['SITUS_' + k]))
     .filter(Boolean)
     .join(' ')
+  const placeholder =
+    /^(?:N\/?A|UNK(?:NOWN)?|UNAVAILABLE|UNNAMED|NONE|NULL|TBD|NOT (?:AVAILABLE|ASSIGNED)|NO (?:ADDRESS|SITUS|NAME|STREET)(?: ASSIGNED)?|UNASSIGNED|VACANT|PRIVATE|REDACTED|CONFIDENTIAL|EXEMPT|WITHHELD|X+|0+)$/i
+  const unit = clean(a.SITUS_SECLOC)
+  const unitType = clean(a.SITUS_SECTYPE)
   if (
-    !(a.SITUS_HOUSENO > 0) ||
-    !clean(a.SITUS_STREET) ||
-    !clean(a.SITUS_CITY) ||
-    !/^\d{5}$/.test(clean(a.SITUS_ZIP5)) ||
-    clean(a.SITUS_SECTYPE) ||
-    clean(a.SITUS_SECLOC) ||
+    !Number.isSafeInteger(a.SITUS_HOUSENO) ||
+    a.SITUS_HOUSENO <= 0 ||
+    [a.SITUS_STREET, a.SITUS_CITY].some(
+      (v) => typeof v !== 'string' || !/[A-Z]/i.test(v) || placeholder.test(clean(v)),
+    ) ||
+    /\b(?:APT|UNIT|STE|SUITE)\b|#/.test(a.SITUS_STREET) ||
+    !/^[A-Z .'-]+$/i.test(clean(a.SITUS_CITY)) ||
+    !/^3[2-4]\d{3}$/.test(clean(a.SITUS_ZIP5)) ||
+    (clean(a.SITUS_ZIP4) && !/^\d{4}$/.test(clean(a.SITUS_ZIP4))) ||
+    ((unit || unitType) &&
+      (!/^(APT|UNIT|STE|#)$/.test(unitType) || !/^[A-Z0-9-]+$/.test(unit) || placeholder.test(unit))) ||
     clean(a.SITUS_ADDRESS) !== line
   )
-    throw Error('Incomplete, conflicting or multi-unit situs')
+    throw Error('Incomplete, conflicting or placeholder situs')
   return a
 }
 const fields =
-  'PARCEL_NUMBER,STCOFIPS,CONFIDENTIAL,SITUS_ADDRESS,SITUS_HOUSENO,SITUS_PREDIR,SITUS_STREET,SITUS_STRTYPE,SITUS_SUFFDIR,SITUS_SECTYPE,SITUS_SECLOC,SITUS_CITY,SITUS_ZIP5,SITUS_ZIP4,LEGAL1,LEGAL2,LEGAL3,LEGAL4,BLOCK,LOT,SECTION,TOWNSHIP,RANGE,CER_DOR_CODE,CER_RESID_UNITS,STRUCT1_ACT_YEAR,CER_ROLL_YEAR,OWNER_NAME,OWNER_NAME2,LAND_ACRES,LAND_SQFT,MAIL_ADDR1,MAIL_CITY,MAIL_POSTALCODE,MAIL_STATE,MAIL_VALID_FLAG,STRUCTURE_COUNT,STRUCT1_BASE_SQFT,STRUCT1_AUX_SQFT,CER_STRU_SQFT,LSALE_DATE,LSALE_ORBOOK,LSALE_ORPAGE,LSALE_PRICE,LSALE_QUALCD,LSALE_VORICD,CER_AD_VAL_TAXES,CER_ASSESSED_CNTY,CER_ASSESSED_MUNI,CER_ASSESSED_SCHL,CER_ASSESSED_SWFW,CER_BLDG_VALUE,CER_EXEM_CODES,CER_EXEMPT_CNTY,CER_EXEMPT_MUNI,CER_EXEMPT_SWFW,CER_EXEMPT_SCHL,CER_FEAT_VALUE,CER_JUST_VALUE,CER_LAND_VALUE,CER_NAD_TAX1_AMT,CER_NAD_TAX1_DSC,CER_NAD_TAX2_AMT,CER_NAD_TAX2_DSC,CER_NAD_TAX3_AMT,CER_NAD_TAX3_DSC,CER_NAD_TAX4_AMT,CER_NAD_TAX4_DSC,CER_NAD_TAX5_AMT,CER_NAD_TAX5_DSC,CER_NAD_TAX6_AMT,CER_NAD_TAX6_DSC,CER_TAXABLE_MUNI,CER_TAXABLE_CNTY,CER_TAXABLE_SWFW,CER_TAXABLE_SCHL,TAX_YEAR1,TAXES_YEAR1,TAX_YEAR2,TAXES_YEAR2,TAX_YEAR3,TAXES_YEAR3,TAX_YEAR4,TAXES_YEAR4'
-export async function fetch({ input, tools }) {
-  const id =
-    input.parcel_id ?? input.parcel?.parcel_identifier ?? input.source_identifier ?? input.request_identifier
+  'PARCEL_NUMBER,STCOFIPS,CONFIDENTIAL,SITUS_ADDRESS,SITUS_HOUSENO,SITUS_PREDIR,SITUS_STREET,SITUS_STRTYPE,SITUS_SUFFDIR,SITUS_SECTYPE,SITUS_SECLOC,SITUS_CITY,SITUS_ZIP5,SITUS_ZIP4,LEGAL1,LEGAL2,LEGAL3,LEGAL4,BLOCK,LOT,SECTION,TOWNSHIP,RANGE,CER_DOR_CODE,CER_RESID_UNITS,STRUCT1_ACT_YEAR,CER_ROLL_YEAR,OWNER_NAME,OWNER_NAME2,LAND_ACRES,LAND_SQFT,MAIL_ADDR1,MAIL_ADDR2,MAIL_ADDR3,MAIL_ADDR4,MAIL_CNTRY_CODE,MAIL_CITY,MAIL_POSTALCODE,MAIL_STATE,MAIL_VALID_FLAG,STRUCTURE_COUNT,STRUCT1_BASE_SQFT,STRUCT1_AUX_SQFT,CER_STRU_SQFT,LSALE_DATE,LSALE_ORBOOK,LSALE_ORPAGE,LSALE_PRICE,LSALE_QUALCD,LSALE_VORICD,CER_AD_VAL_TAXES,CER_ASSESSED_CNTY,CER_ASSESSED_MUNI,CER_ASSESSED_SCHL,CER_ASSESSED_SWFW,CER_BLDG_VALUE,CER_EXEM_CODES,CER_EXEMPT_CNTY,CER_EXEMPT_MUNI,CER_EXEMPT_SWFW,CER_EXEMPT_SCHL,CER_FEAT_VALUE,CER_JUST_VALUE,CER_LAND_VALUE,CER_NAD_TAX1_AMT,CER_NAD_TAX1_DSC,CER_NAD_TAX2_AMT,CER_NAD_TAX2_DSC,CER_NAD_TAX3_AMT,CER_NAD_TAX3_DSC,CER_NAD_TAX4_AMT,CER_NAD_TAX4_DSC,CER_NAD_TAX5_AMT,CER_NAD_TAX5_DSC,CER_NAD_TAX6_AMT,CER_NAD_TAX6_DSC,CER_TAXABLE_MUNI,CER_TAXABLE_CNTY,CER_TAXABLE_SWFW,CER_TAXABLE_SCHL,TAX_YEAR1,TAXES_YEAR1,TAX_YEAR2,TAXES_YEAR2,TAX_YEAR3,TAXES_YEAR3,TAX_YEAR4,TAXES_YEAR4'
+export async function fetch({ input, params, tools }) {
+  if (
+    !input ||
+    Object.keys(input).length !== 1 ||
+    !Object.hasOwn(input, 'parcel_id') ||
+    Object.keys(params ?? {}).length
+  )
+    throw Error('Expected only parcel_id')
+  const id = input.parcel_id
   const condition = where(id)
-  for (const key of [input.parcel_id, input.parcel?.parcel_identifier, input.source_identifier])
-    if (key != null && key !== id) throw Error('Conflicting parcel identifiers')
   const reply = await tools.http.request({
     method: 'GET',
     url: layer,
@@ -146,60 +66,6 @@ export async function fetch({ input, tools }) {
     },
   })
   if (reply.status !== 200) throw Error('Public parcel HTTP ' + reply.status)
-  const row = parcel(reply.json(), id)
-  const expected = input.address ?? input.normalized_address
-  if (expected) {
-    for (const [key, column] of Object.entries({
-      street_number: 'HOUSENO',
-      street_name: 'STREET',
-      street_suffix_type: 'STRTYPE',
-      street_pre_directional_text: 'PREDIR',
-      street_post_directional_text: 'SUFFDIR',
-      city_name: 'CITY',
-      postal_code: 'ZIP5',
-      unit_identifier: 'SECLOC',
-    })) {
-      if (clean(expected[key]) && clean(expected[key]).toUpperCase() !== clean(row['SITUS_' + column]))
-        throw Error('Seed address mismatch')
-    }
-    if (
-      (expected.state_code && expected.state_code !== 'FL') ||
-      (expected.county_name && !/^Hernando(?: County)?$/i.test(expected.county_name))
-    )
-      throw Error('Seed jurisdiction mismatch')
-  }
+  parcel(reply.json(), id)
   await tools.capture.save('source', reply)
-  if (!input.index_file) return
-  if (!(row.LSALE_ORBOOK > 0 && row.LSALE_ORPAGE > 0)) throw Error('No recorded sale reference')
-  const file = input.index_file
-  if (typeof file !== 'string' || !filename.test(file))
-    throw Error('Expected a published Clerk index filename')
-  const url = directory + file
-  const response = await tools.http.get(url)
-  if (response.status !== 200) throw Error('Clerk index HTTP ' + response.status)
-  const csv = response.text()
-  if (csv.includes('\uFFFD')) throw Error('Unexpected index encoding')
-  const { related } = matchIndex(row, parseIndex(csv))
-  // Embed only the complete consecutive block returned by the Clerk for
-  // this transaction. Do not embed the weekly file or unrelated parties.
-  const first = related[0].start,
-    last = related.at(-1).end
-  if (related.some((r, i) => i > 0 && r.start !== related[i - 1].end))
-    throw Error('Noncontiguous transaction')
-  const offset = Buffer.from(csv.slice(0, first)).length
-  const end = offset + Buffer.from(csv.slice(first, last)).length - 1
-  const records = await tools.http.request({
-    method: 'GET',
-    url,
-    headers: { Range: 'bytes=' + offset + '-' + end },
-  })
-  if (
-    records.status !== 206 ||
-    records.headers['content-range'] !== 'bytes ' + offset + '-' + end + '/' + response.body.length ||
-    records.text() !== csv.slice(first, last)
-  )
-    throw Error('Clerk range differs from index')
-  // The HTTP request schema omits GET headers. Preserve the inclusive byte
-  // offsets in the capture name for reproducibility.
-  await tools.capture.save('index-' + offset + '-' + end, records)
 }
