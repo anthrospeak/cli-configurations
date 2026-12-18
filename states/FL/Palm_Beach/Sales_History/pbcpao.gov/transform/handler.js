@@ -1,0 +1,236 @@
+const cardUrl = 'https://pbcpao.gov/Property/Details'
+const clean = (v) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+function pcn(v) {
+  if (
+    typeof v !== 'string' ||
+    !/^(?:\d{8}[A-Z0-9]{9}|\d{2}-\d{2}-\d{2}-\d{2}-[A-Z0-9]{2}-[A-Z0-9]{3}-[A-Z0-9]{4})$/.test(v)
+  )
+    throw Error('Expected a Palm Beach PCN as text')
+  return v.replace(/-/g, '')
+}
+function parseCard(html, id) {
+  const records = [...html.matchAll(/\bvar model\s*=\s*(\{[^\r\n]+\})\s*;/g)]
+  if (records.length !== 1) throw Error('Expected one public PAO assessment')
+  const model = JSON.parse(records[0][1])
+  const d = model.propertyDetail
+  if (d?.PCN !== id || pcn(d.FormattedPCN) !== id || d.ConfidentialFlag !== 'N')
+    throw Error('Mismatched or non-public assessment')
+  // The page prints the card header separately from the serialized detail tables.
+  function label(key) {
+    const pattern = new RegExp('<span id="MainContent_lbl' + key + '">([^<]*)</span>', 'g')
+    const header = html.slice(html.indexOf('<span id="MainContent_lblLocation"')).split('</table>')[0]
+    const values = [...header.matchAll(pattern)]
+    if (values.length !== 1) throw Error('Missing or duplicate card label ' + key)
+    return clean(
+      values[0][1]
+        .replace(/&amp;/g, '&')
+        .replace(/&#39;/g, "'")
+        .replace(/&quot;/g, '"')
+        .replace(/&nbsp;/g, ' '),
+    )
+  }
+  if (pcn(label('PCN')) !== id) throw Error('Header PCN mismatch')
+  for (const key of ['Location', 'LegalDesc', 'SaleDate', 'Book', 'Page'])
+    if (clean(d[key]) !== label(key)) throw Error('Conflicting ' + key)
+  if (
+    !clean(d.LegalDesc) ||
+    !/^0*[1-9]\d*[A-Z]? .+/.test(clean(d.Location)) ||
+    /\b(?:UNKNOWN|NOT ASSIGNED|NO ADDRESS|UNASSIGNED|UNAVAILABLE|CONFIDENTIAL|VACANT|TBD|REDACTED|NONE|NULL|UNDETERMINED)\b/i.test(
+      d.Location,
+    )
+  )
+    throw Error('Missing property location or legal description')
+  return model
+}
+function dateOf(raw) {
+  const pieces = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(clean(raw))
+  if (!pieces) throw Error('Missing date')
+  const iso = pieces[3] + '-' + pieces[1].padStart(2, '0') + '-' + pieces[2].padStart(2, '0')
+  const date = new Date(iso)
+  if (date.toISOString().slice(0, 10) !== iso || date.getTime() > Date.now()) throw Error('Invalid date')
+  return iso
+}
+function address(line) {
+  const words = clean(line).toUpperCase().split(' ')
+  const number = words.shift()
+  const at = words.findIndex((w) => /^(?:UNIT|STE|APT|#.*)$/.test(w))
+  const unit =
+    at < 0
+      ? null
+      : words
+          .splice(at)
+          .join(' ')
+          .replace(/^(?:(?:UNIT|STE|APT) |#\s*)/, '')
+  const dir = /^(N|NE|E|SE|S|SW|W|NW)$/
+  const pre = dir.test(words[0]) ? words.shift() : null
+  const post = dir.test(words.at(-1)) ? words.pop() : null
+  const types =
+    'Ave Blvd Cir Ct Dr Hwy Ln Loop Pl Pkwy Rd Run Sq St Ter Trl Way Pt Cv Aly Plz Row Path Drs Xing Bnd Trce Isle Vw Walk Mews Gln Lndg Grv'.split(
+      ' ',
+    )
+  const type = types.find((x) => x.toUpperCase() === words.at(-1))
+  if (type) words.pop()
+  if (
+    !/^0*[1-9]\d*[A-Z]?$/.test(number) ||
+    !words.length ||
+    !/[A-Z]/.test(words.join(' ')) ||
+    /\b(?:UNK|UNNAMED|UNDETERMINED|NO SITUS|NO STREET|NOT AVAILABLE|PENDING|TBA|UNASSIGNED|UNKNOWN|PLACEHOLDER|ADDRESS NOT FOUND|AND|OR|TO)\b/.test(
+      words.join(' '),
+    ) ||
+    !type ||
+    words.some((w) => dir.test(w) || !/^[A-Z0-9'-]+$/.test(w)) ||
+    (unit !== null &&
+      (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) || /^(UNIT|APT|STE|NONE|UNKNOWN|TBD|0+)$/.test(unit)))
+  )
+    throw Error('Unresolved street or unit')
+  // Municipality and owner mailing lines are not part of Location Address.
+  return {
+    street_number: number,
+    street_name: words.join(' '),
+    street_suffix_type: type,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    unit_identifier: unit,
+    route_number: null,
+    city_name: null,
+    state_code: 'FL',
+    postal_code: null,
+    plus_four_postal_code: null,
+    county_name: 'Palm Beach',
+    country_code: 'US',
+  }
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  const req = captures[0]?.request
+  const query = req?.multiValueQueryString
+  if (
+    captures.length !== 1 ||
+    captures[0].name !== 'card' ||
+    req?.url !== cardUrl ||
+    req.method !== 'GET' ||
+    Object.keys(query || {}).length !== 1 ||
+    query.parcelId?.length !== 1
+  )
+    throw Error('Unexpected assessment request')
+  const id = pcn(query.parcelId[0])
+  const html = await readCapture('card')
+  const model = parseCard(html, id)
+  const d = model.propertyDetail
+  const site = address(d.Location)
+  const legalUnits = [...clean(d.LegalDesc).matchAll(/\bUNIT ([A-Z0-9-]+)\b/g)]
+  if (site.unit_identifier && legalUnits.some((m) => m[1] !== site.unit_identifier))
+    throw Error('Conflicting situs and legal unit')
+  if (!/^\d{2}-\d{2}-\d{2}-\d{2}-/.test(d.FormattedPCN)) throw Error('Missing PCN segments')
+
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to + '_' + type })
+  await writeJson('source_http_request_card', req)
+  await link(
+    'source_http_request_has_source_document',
+    'source_http_request_card',
+    input.capture_documents.card,
+  )
+  async function emit(name, obj) {
+    await writeJson(name, obj)
+    await link(name.replace(/_\d+$/, '') + '_has_source_http_request', name, 'source_http_request_card')
+  }
+  await emit('normalized_address', site)
+
+  function amount(v) {
+    if (v == null || clean(v) === '') return null
+    if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(clean(v)) || !Number.isFinite(Number(v)))
+      throw Error('Invalid numeric assessment field')
+    return Number(v)
+  }
+  const legal = clean(d.LegalDesc)
+  const numbers = model.structuralDetails?.BuildingNumbers || []
+  const elements = model.structuralDetails?.StructuralElements || []
+  const year = elements.filter((x) => clean(x.ElementName) === 'Year Built' && clean(x.ElementValue))
+  if (year.some((x) => !numbers.includes(x.BuildingNumber)) || year.length > numbers.length)
+    throw Error('Conflicting building year')
+  const built = numbers.length === 1 && year.length === 1 ? amount(year[0].ElementValue) : null
+  const usage = {
+    'SINGLE FAMILY': 'Residential',
+    TOWNHOUSE: 'Residential',
+    CONDOMINIUM: 'Residential',
+    RETIREMENT: 'Retirement',
+  }[clean(d.UseCodeDesc)]
+  const form = d.UseCodeDesc === 'TOWNHOUSE' ? 'TownhouseRowhouse' : undefined
+  await emit('property', {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: legal,
+    subdivision: clean(d.Subdivision) || undefined,
+    zoning: clean(d.Zoning) || undefined,
+    property_structure_built_year: built || undefined,
+    build_status: built ? 'Improved' : undefined,
+    number_of_units: amount(d.Units) || undefined,
+    property_usage_type: usage,
+    structure_form: form,
+  })
+
+  await link('property_has_address', 'property', 'normalized_address')
+  await emit('file', {
+    name: 'Palm Beach County Property Appraiser assessment',
+    original_url: cardUrl + '?parcelId=' + id,
+  })
+  await link('property_has_file', 'property', 'file')
+  // https://pbcpao.gov/pcn-info.htm documents positions 3–8 and the implicit PLSS directions.
+  // Later segments can encode buildings or floors, so take block and lot only from the legal.
+  const [, range, township, section] = d.FormattedPCN.split('-')
+  const lot = /\b(?:LOT|LT) ([A-Z0-9-]+)\b/.exec(legal)?.[1] || null
+  const block = /\b(?:BLOCK|BLK) ([A-Z0-9-]+)\b/.exec(legal)?.[1] || null
+  await emit('location', {
+    section: +section > 0 && +section <= 36 ? section : null,
+    township: +township ? township + 'S' : null,
+    range: +range ? range + 'E' : null,
+    block,
+    lot,
+  })
+  await link('property_has_location', 'property', 'location')
+  const sales = (model.salesInfo || []).filter((x) => !x.NoSalesInfo)
+  const digits = (v) => clean(v).replace(/^0+(?=\d)/, '')
+  if (!sales.length && clean(d.SaleDate)) throw Error('Missing sales rows')
+  if (
+    sales.length &&
+    (clean(sales[0].SaleDate) !== clean(d.SaleDate) ||
+      ['Page', 'Book'].some((k) => digits(sales[0][k]) !== digits(d[k])))
+  )
+    throw Error('Inconsistent last transfer')
+  const table = html.split('id="salesTable"')[1]?.split('</table>')[0] || ''
+  const printed = [...table.matchAll(/<tr>\s*<td>([\s\S]*?)<\/tr>/g)]
+  if (sales.length && printed.length !== sales.length) throw Error('Incomplete transfer table')
+  const instruments = new Set()
+  for (const [i, row] of sales.entries()) {
+    const name = 'sales_history_' + i
+    const price = amount(row.Price)
+    const date = dateOf(row.SaleDate)
+    if (i && date > dateOf(sales[i - 1].SaleDate)) throw Error('Unexpected sales ordering')
+    const fields = printed[i][1]
+      .split('</td>')
+      .map((v) => clean(v.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&')))
+    if (
+      dateOf(fields[0]) !== date ||
+      amount(fields[1].replace(/[$,]/g, '')) !== price ||
+      fields[3] !== clean(row.SaleType) ||
+      (row.ConfidentialFlag === 'N' && fields[4]?.replace(/&#39;/g, "'") !== clean(row.OwnerName))
+    )
+      throw Error('Conflicting transfer details')
+    if (clean(row.Book) && clean(row.Page)) {
+      const key = clean(row.Book) + ' / ' + clean(row.Page)
+      if (fields[2] !== key || instruments.has(key)) throw Error('Conflicting transfer book/page')
+      instruments.add(key)
+    }
+    await emit(name, { ownership_transfer_date: date, purchase_price_amount: price ?? undefined })
+    // Both direct relationships are singular in Sales History. Every row links to its source.
+    if (!i) {
+      await link('property_has_sales_history', 'property', name)
+      await link('sales_history_has_file', name, 'file')
+    }
+  }
+  if (!sales.length) throw Error('No sales history')
+}
