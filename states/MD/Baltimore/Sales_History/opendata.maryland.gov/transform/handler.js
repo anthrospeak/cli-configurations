@@ -1,0 +1,283 @@
+const url = 'https://opendata.maryland.gov/resource/jpfc-qkxp.json'
+const key = 'account_id_mdp_field_acctid'
+const valid = (id) => typeof id === 'string' && /^04\d{12}$/.test(id)
+
+function account(rows, id) {
+  if (!valid(id) || !Array.isArray(rows) || rows.length !== 1)
+    throw Error('Expected one Baltimore SDAT account')
+  const row = rows[0]
+  if (!row || typeof row !== 'object') throw Error('Invalid account record')
+  if (
+    row[key] !== id ||
+    row.jurisdiction_code_mdp_field_jurscode !== 'BACO' ||
+    row.county_name_mdp_field_cntyname !== 'Baltimore' ||
+    row.record_key_county_code_sdat_field_1 !== '04' ||
+    row.record_key_district_ward_sdat_field_2 !== id.slice(2, 4) ||
+    row.record_key_account_number_sdat_field_3 !== id.slice(4) ||
+    row.record_deletion_date_yyyy_mm_dd_sdat_field_398 !== '0000.00.00'
+  )
+    throw Error('Conflicting or deleted SDAT account')
+  const details = row.real_property_search_link?.url
+  if (details) {
+    const codes = ['County', 'District', 'AccountNumber'].map(
+      (name) => new RegExp('[?&]' + name + '=(\\d+)(?:&|$)').exec(details)?.[1],
+    )
+    if (codes.some((v, i) => v?.length !== [2, 2, 10][i]) || codes.join('') !== id)
+      throw Error('Conflicting SDAT details identifier')
+  }
+  const finder = row.finder_online_link?.url
+  if (finder && !finder.includes('ACCTID%3D%27' + id + '%27'))
+    throw Error('Conflicting mapping account')
+  return row
+}
+
+const clean = (v) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+const direction = /^(N|S|E|W|NE|NW|SE|SW)$/
+const placeholders =
+  /\b(?:UNKNOWN|UNASSIGNED|UNNAMED|TBD|NONE|NOT ASSIGNED|NULL|N\/A|NO ADDRESS|UNAVAILABLE|P\.? ?O\.? BOX|VACANT|TEMPORARY|PENDING|UNDETERMINED|TO BE DETERMINED|NO NAME|UNDEFINED|NA|UNK)\b/
+const suffixes =
+  'Rds Blvd Lk Pike Ky Vw Curv Psge Ldg Mt Un Mdw Via Cor Kys Vl Pr Cv Isle Lgt Hbr Btm Hl Mews Hls Pnes Lgts Strm Hwy Trwy Skwy Is Est Vws Ave Exts Cvs Row Rte Fall Gtwy Wls Clb Frk Cpe Fwy Knls Rdg Jct Rst Spgs Cir Crst Expy Smt Trfy Cors Land Uns Jcts Ways Trl Way Trlr Aly Spg Pkwy Cmn Dr Grns Oval Cirs Pt Shls Vly Hts Clf Flt Mall Frds Cyn Lndg Mdws Rd Xrds Ter Prt Radl Grvs Rdgs Inlt Trak Byu Vlgs Ctr Ml Cts Arc Bnd Riv Flds Mtwy Msn Shrs Rue Crse Cres Anx Drs Sts Holw Vlg Prts Sta Fld Xrd Wall Tpke Ft Bg Knl Plz St Cswy Bgs Rnch Frks Ln Mtn Ctrs Orch Iss Brks Br Fls Trce Park Gdns Rpds Shl Lf Rpd Lcks Gln Pl Path Vis Lks Run Frg Brg Sqs Xing Pln Glns Blfs Plns Dl Clfs Ext Pass Gdn Brk Grn Mnr Cp Pne Spur Opas Upas Tunl Sq Lck Ests Shr Dm Mls Wl Mnrs Stra Frgs Frst Flts Ct Mtns Frd Nck Ramp Vlys Pts Bch Loop Byp Cmns Fry Walk Hbrs Dv Hvn Blf Grv Crk'.split(
+    ' ',
+  )
+const longTypes = {
+  ROAD: 'RD',
+  AVENUE: 'AVE',
+  DRIVE: 'DR',
+  CIRCLE: 'CIR',
+  TERRACE: 'TER',
+  LANE: 'LN',
+  STREET: 'ST',
+  BOULEVARD: 'BLVD',
+  COURT: 'CT',
+  HIGHWAY: 'HWY',
+  PLACE: 'PL',
+  PARKWAY: 'PKWY',
+  SQUARE: 'SQ',
+  TRAIL: 'TRL',
+  CROSSING: 'XING',
+}
+
+function address(number, pre, street, type, post, unit, city, zip, plus) {
+  const suffix = suffixes.find((s) => s.toUpperCase() === (longTypes[type] || type))
+  if (
+    !/^[1-9]\d*[A-Z]?(?:-\d+[A-Z]?)?$/.test(number) ||
+    !/^[A-Z0-9 '-]+$/.test(street) ||
+    !/[A-Z]/.test(street) ||
+    street.split(' ').some((w) => direction.test(w)) ||
+    placeholders.test([street, city, unit].join(' ')) ||
+    (type && !suffix) ||
+    (pre && !direction.test(pre)) ||
+    (post && !direction.test(post)) ||
+    !/^[A-Z][A-Z '-]*$/.test(city) ||
+    !/^21[012]\d\d$/.test(zip) ||
+    (plus && !/^\d{4}$/.test(plus)) ||
+    (unit && (!/^[A-Z0-9]+(?:[-./ ][A-Z0-9]+)*$/.test(unit) || /^0+$/.test(unit)))
+  )
+    throw Error('Incomplete or ambiguous Baltimore property address')
+  return {
+    street_number: number,
+    street_pre_directional_text: pre || null,
+    street_name: street,
+    street_suffix_type: suffix || null,
+    street_post_directional_text: post || null,
+    unit_identifier: unit || null,
+    route_number: null,
+    city_name: city,
+    postal_code: zip,
+    plus_four_postal_code: plus && plus !== '0000' ? plus : null,
+    county_name: 'Baltimore',
+    state_code: 'MD',
+    country_code: 'US',
+  }
+}
+
+// SDAT field numbers are stable across the different sales segment headings.
+function fields(row) {
+  const result = {}
+  for (const [k, value] of Object.entries(row)) {
+    const n = /_sdat_field_(\d+)$/.exec(k)?.[1]
+    if (!n) continue
+    if (Object.hasOwn(result, n)) throw Error('Duplicate SDAT field ' + n)
+    result[n] = String(value ?? '').trim()
+  }
+  return result
+}
+
+function premise(row, f) {
+  // The MDP display address can come from owner mail. Only SDAT premise fields supply facts.
+  const number = clean(f[20]).replace(/^0+/, '') + clean(f[21])
+  const [pre, street, type, city, zip, plus, unit] = [22, 23, 24, 25, 26, 27, 28].map((i) =>
+    clean(f[i]),
+  )
+  const secondary = clean(row.mdp_street_address_units_mdp_field_strtunt).replace(
+    /^(?:(?:UNIT|STE|APT|SUITE) +|# *)/,
+    '',
+  )
+  const recordedUnit = /(?:^| )(?:UNIT|U) +#?([A-Z0-9-]+)\b/.exec(clean(f[17]))?.[1]
+  const line = [number, pre, street, type].filter(Boolean).join(' ')
+  const mdp = clean(row.mdp_street_address_mdp_field_address).replace(/^0+/, '')
+  const cityCheck = clean(row.mdp_street_address_city_mdp_field_city)
+  const zipCheck = clean(row.mdp_street_address_zip_code_mdp_field_zipcode)
+  if (
+    !/^\d+$/.test(f[20]) ||
+    (mdp &&
+      mdp !== line &&
+      !(
+        unit && [line + ' UNIT ' + unit, line + ' #' + unit, line + ' APT ' + unit].includes(mdp)
+      )) ||
+    placeholders.test(cityCheck) ||
+    (zipCheck && zipCheck !== zip) ||
+    (secondary && secondary !== unit) ||
+    /^(?:UNIT|STE|APT|SUITE|PARKING|STORAGE|GARAGE)\b/.test(unit) ||
+    (recordedUnit && recordedUnit !== unit) ||
+    (!unit &&
+      (row.mdp_street_address_type_code_mdp_field_resityp === 'CN' ||
+        /Condominium/i.test(f[50]))) ||
+    /\b(?:UNIT|APT|STE|SUITE)\b/.test(street)
+  )
+    throw Error('Conflicting premise or unit')
+  const site = address(number, pre, street, type, '', unit, city, zip, plus)
+  // SDAT and MDP can disagree on the locality for the same numbered street and ZIP.
+  // Preserve the undisputed components and withhold the disputed city.
+  if (cityCheck && cityCheck !== city) site.city_name = null
+  return site
+}
+
+function amount(value) {
+  if (!value) return null
+  if (!/^\d+(?:\.\d+)?$/.test(value) || !Number.isFinite(+value))
+    throw Error('Invalid numeric SDAT value')
+  return Number(value)
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  const request = captures[0]?.request
+  const query = request?.multiValueQueryString
+  if (
+    captures.length !== 1 ||
+    captures[0].name !== 'assessment' ||
+    request.url !== url ||
+    request.method !== 'GET' ||
+    Object.keys(query || {}).join() !== key ||
+    query[key].length !== 1
+  )
+    throw Error('Invalid SDAT capture request')
+  const row = account(JSON.parse(await readCapture('assessment')), query[key][0])
+  const id = row[key]
+  const f = fields(row)
+  const site = premise(row, f)
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + type + '_' + from + '_' + to })
+  async function emit(type, value, name = type) {
+    await writeJson(name, value)
+    await link(type + '_has_source_http_request', name, 'source_http_request')
+  }
+  await writeJson('source_http_request', request)
+  await link(
+    'source_http_request_has_source_document',
+    'source_http_request',
+    input.capture_documents.assessment,
+  )
+  const condo = /Condominium/i.test(f[50])
+  const use = /^(Residential|Town House|Commercial|Industrial|Agricultural)\b/.exec(f[50])?.[1]
+  const built =
+    /^[12]\d{3}$/.test(f[235]) && +f[235] <= new Date().getUTCFullYear() ? +f[235] : undefined
+  const townhouse = use === 'Town House' || /^STRY TH /.test(f[264])
+  await emit('property', {
+    parcel_identifier: id,
+    property_type: condo ? 'Unit' : 'LandParcel',
+    ownership_estate_type: condo ? 'Condominium' : undefined,
+    property_legal_description_text: [f[17], f[18], f[19]].filter(Boolean).join(' ') || null,
+    subdivision: /^0+$/.test(f[37]) ? undefined : f[37],
+    zoning: f[45] || undefined,
+    property_usage_type: /^JUR Public School/.test(f[49])
+      ? 'PublicSchool'
+      : /^JUR Parks and Recreation/.test(f[49])
+        ? 'Recreational'
+        : /^OFFICE Building/.test(f[264])
+          ? 'OfficeBuilding'
+          : use === 'Town House'
+            ? 'Residential'
+            : use,
+    structure_form: townhouse ? 'TownhouseRowhouse' : undefined,
+    number_of_units: amount(f[239]) || undefined,
+    property_structure_built_year: built,
+    build_status: built || /^IMPS\b/.test(f[17]) ? 'Improved' : undefined,
+  })
+  await emit('normalized_address', site)
+  await link('property_has_address', 'property', 'normalized_address')
+  const location = {
+    block: f[40] || null,
+    lot: f[41] || null,
+    section: f[39] || null,
+    township: null,
+    range: null,
+  }
+  const lat = row.mdp_latitude_mdp_field_digycord_converted_to_wgs84
+  const lon = row.mdp_longitude_mdp_field_digxcord_converted_to_wgs84
+  if (lat && lon) {
+    const point = /^POINT \(([-\d.]+) ([-\d.]+)\)$/.exec(row.mappable_latitude_and_longitude)
+    if (
+      !(+lat > 38 && +lat < 40 && +lon > -78 && +lon < -76) ||
+      (row.mappable_latitude_and_longitude &&
+        (!point || Number(point[1]) !== +lon || Number(point[2]) !== +lat))
+    )
+      throw Error('Invalid or conflicting parcel coordinates')
+    Object.assign(location, { latitude: +lat, longitude: +lon })
+  }
+  if (location.lot || location.block || location.section || location.latitude) {
+    await emit('location', location)
+    await link('property_has_location', 'property', 'location')
+  }
+  await emit('file', {
+    name: 'Baltimore SDAT assessment ' + id,
+    original_url: input.captures.sourceUrl,
+  })
+  await link('property_has_file', 'property', 'file')
+
+  const seen = new Set()
+  let newer
+  let transfers = 0
+  for (const offset of [0, 20, 40]) {
+    const raw = f[89 + offset]
+    const price = amount(f[90 + offset])
+    if (!raw || raw === '0000.00.00') {
+      if (price || f[80 + offset] || Number(f[79 + offset]) > 0)
+        throw Error('Incomplete transfer segment')
+      continue
+    }
+    const date = raw.replaceAll('.', '-')
+    if (
+      !/^(18|19|20)\d\d-\d\d-\d\d$/.test(date) ||
+      !Number.isFinite(Date.parse(date)) ||
+      new Date(date).toISOString().slice(0, 10) !== date ||
+      date === '1899-12-30' ||
+      (newer && newer < date)
+    )
+      throw Error('Invalid SDAT transfer chronology')
+    if (date > new Date().toISOString().slice(0, 10)) throw Error('Future transfer')
+    // SDAT conveyance code 3 reports one amount for multiple parcels.
+    const multiple = /multiple|multi[- ]?parcel|bulk sale|(?:^|\()3\)?$/i.test(f[87 + offset] || '')
+    // Zero and token dollar consideration do not establish a purchase price.
+    const parcelPrice = price > 1 && !multiple && /\([124]\)$/.test(f[87 + offset]) ? price : null
+    // Identical facts would collapse onto one entity during hashing.
+    const signature = date + '/' + (parcelPrice || 0)
+    if (seen.has(signature)) throw Error('Indistinguishable transfer segments')
+    seen.add(signature)
+    newer = date
+    const sale = 'sales_history_' + offset
+    const fact = { ownership_transfer_date: date }
+    if (parcelPrice > 0) fact.purchase_price_amount = parcelPrice
+    await emit('sales_history', fact, sale)
+    // This group permits only one direct transfer. All rows link to the account capture.
+    if (!transfers) await link('property_has_sales_history', 'property', sale)
+    transfers++
+    if (transfers === 1) await link('sales_history_has_file', sale, 'file')
+  }
+  if (!transfers) throw Error('No dated transfer')
+}
