@@ -1,0 +1,162 @@
+import * as cheerio from 'cheerio'
+
+const endpoint = 'https://smithcad-search.gsacorp.io/parcel/'
+const validId = id => typeof id === 'string' && /^[1-9]\d{17}$/.test(id)
+const text = v => (v ?? '').replace(/\s+/g, ' ').trim()
+const upper = v => text(v).toUpperCase()
+const missing = /\b(?:MISSING|T B D|TBA|TEST|MULTIPLE|VARIOUS|NONAME|UNADDRESSED|UNKNOWN|UNK|NONE|NULL|UNASSIGNED|UNNAMED|UNAVAILABLE|UNDISCLOSED|UNDETERMINED|INVALID|VACANT|PENDING|TBD|REDACTED|CONFIDENTIAL|N A|NA|NO (?:STREET|SITUS|ADDRESS|NAME)|NOT (?:ASSIGNED|APPLICABLE|AVAILABLE))\b|^X+$/
+function street(line) {
+  const match = /^([1-9]\d*[A-Z]?) (.+?)(?: (?:#\s*|(?:APT|UNIT|SUITE|STE)[ -]#?\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*))?$/.exec(line)
+  if (!match) throw Error('Expected a numbered street')
+  const [, number, raw, unit] = match
+  const parts = raw.split(' ')
+  const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/
+  const pre = parts.length > 1 && dir.test(parts[0]) ? parts.shift() : null
+  const post = parts.length > 1 && dir.test(parts.at(-1)) ? parts.pop() : null
+  const type = /^(?:ST|LN|RD|AVE|DR|CT|BLVD|HWY|EXPY|FWY|PKWY|PL|TER|CIR|TRL|CV|TRCE|WAY|LOOP|PASS|BND|PT|SQ|XING|WALK|RUN|PATH|VW|CRK)$/
+  const suffix = parts.length > 1 && type.test(parts.at(-1)) ? parts.pop() : null
+  const name = parts.join(' ')
+  if (/^9{5,}/.test(number) || !/^[A-Z0-9][A-Z0-9 .'-]*$/.test(name) || !/[A-Z]/.test(name) ||
+      /\b(?:APT|SUITE|UNIT|STE|BLDG|BUILDING|LOT|TRLR|P\.?O\.? BOX)\b/.test(name) ||
+      /\b(?:N|S|W|E|NE|NW|SE|SW)\b/.test(name) || missing.test(name) || missing.test(unit || '') || /^0+$/.test(unit) ||
+      /\b(?:ST|DR|LN|RD|BLVD|CT|EXPY|FWY) \d/.test(name))
+    throw Error('Ambiguous street or unit')
+  const route = /^(?:FM|CR|SH|HWY|COUNTY ROAD|STATE HIGHWAY) ?(\d+[A-Z]?)$/.exec(name)
+  return { street_number: number, street_name: name, street_pre_directional_text: pre,
+    street_post_directional_text: post, street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    unit_identifier: unit || null, route_number: route?.[1] || null }
+}
+
+
+function appraisal($, html, id) {
+  if (!validId(id) || /csrf|access_token|sessionid=|client_secret|captcha|<input[^>]*(?:token|password)/i.test(html))
+    throw Error('Invalid ID or private form state')
+  const detail = $('section.parcel-info .parcel-detail')
+  const printed = id.replace(/^(\d)(\d{5})(\d{4})(\d{2})(\d{6})$/, '$1.$2.$3.$4.$5')
+  function field(label, optional = false) {
+    const rows = detail.find('tr').toArray().filter(r => text($(r).children('th').text()) === label)
+    if (!rows.length && optional) return ''
+    if (rows.length !== 1 || $(rows[0]).children('td').length !== 1) throw Error('Missing or duplicate ' + label)
+    const cell = $(rows[0]).children('td').clone()
+    cell.find('br').replaceWith('\n')
+    return label === 'Location' ? cell.text().trim().split(/\r?\n/).map(upper).filter(Boolean) : text(cell.text())
+  }
+  const lines = field('Location')
+  if (detail.length !== 1 || field('Parcel ID') !== printed || !/^R\d{6,}$/.test(field('PIN')) ||
+      text($('h1.title-heading').text()) !== 'Parcel ' + printed ||
+      upper($('title').text()) !== lines[0] + ' - ' + printed + ' - SMITH COUNTY APPRAISAL DISTRICT' ||
+      $('a.map-link').first().attr('href') !== '/map/#' + id ||
+      $('section.notices a').toArray().some(a => $(a).attr('href') !== '/notices/' + text($(a).text()) + '/' + id))
+    throw Error('Conflicting Smith parcel, title or notice')
+  const legalSection = detail.find('section.legal').clone()
+  if (legalSection.length !== 1 || text(legalSection.find('h2').text()) !== 'Legal Description')
+    throw Error('Missing or conflicting legal section')
+  legalSection.find('h2').remove()
+  legalSection.find('br').replaceWith(' ')
+  const legal = text(legalSection.text())
+  const place = /^(?:([A-Z][A-Z '-]+), )?TX(?: (75\d{3})(?:-?(\d{4}))?)?$/.exec(lines[1])
+  if (lines.length !== 2 || !place || missing.test(place[1])) throw Error('Missing or ambiguous situs')
+  const address = { ...street(lines[0]), county_name: 'Smith', country_code: 'US', state_code: 'TX',
+    city_name: place[1] || null, postal_code: place[2] || null, plus_four_postal_code: place[3] || null }
+  const units = [...upper(legal).matchAll(/\b(?:UNIT|SUITE|APT|BLDG|BUILDING) #?([A-Z0-9-]+)/g)]
+  if ((/\bCONDO(?:S|MINIUMS?)?\b/.test(upper(legal + ' ' + field('Use Code'))) && !address.unit_identifier) ||
+      units.some(m => m[1] !== address.unit_identifier)) throw Error('Missing or conflicting legal unit')
+  return { field, address, legal }
+}
+
+function table($, selector, header) {
+  const section = $(selector)
+  const grid = section.find('table')
+  if (section.length !== 1) throw Error('Missing or duplicate ' + selector)
+  if (!grid.length && / None$/.test(text(section.text()))) return []
+  if (grid.length !== 1 || grid.find('thead th').toArray().map(c => text($(c).text())).join('|') !== header)
+    throw Error('Unexpected columns for ' + selector)
+  return grid.find('tbody tr').toArray().map(r => {
+    $(r).find('br').replaceWith(' '); const cells = $(r).children('td').toArray().map(c => text($(c).text()))
+    if (cells.length !== header.split('|').length) throw Error('Incomplete ' + selector)
+    return cells
+  })
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  if (!input.capture_documents?.appraisal || captures.length !== 1 || captures[0].name !== 'appraisal') throw Error('Expected one CAD appraisal')
+  const request = captures[0].request
+  const id = request.url.split('/').at(-1)
+  if (request.method !== 'GET' || request.url !== endpoint + id || Object.keys(request.multiValueQueryString || {}).length)
+    throw Error('Unexpected CAD request')
+  const html = await readCapture('appraisal')
+  const $ = cheerio.load(html)
+  const { field, address, legal } = appraisal($, html, id)
+  const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
+  async function emit(type, value, name = type) {
+    await writeJson(name, value)
+    await link(type + '_has_source_http_request', name, 'source_http_request')
+    return name
+  }
+  await writeJson('source_http_request', request)
+  await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.appraisal)
+  const use = upper(field('Use Code'))
+  const single = /: SINGLE FAMILY RESIDENCE$/.test(use)
+  const property = { parcel_identifier: id, property_legal_description_text: legal || null,
+    property_type: single ? 'SingleFamily' : /CONDO/.test(use) ? 'Unit' : 'LandParcel' }
+  if (single || /RESIDENTIAL LOTS|CONDO/.test(use)) property.property_usage_type = 'Residential'
+  const subdivision = field('Subdivision', true).replace(/^S\d+ - /, '')
+  if (subdivision && !missing.test(upper(subdivision))) property.subdivision = subdivision
+  const buildings = table($, 'section.buildings', 'Type|Description|Class CD|Year Built|SQFT')
+  const homes = buildings.filter(r => r[0] === 'RESIDENCE')
+  if (buildings.length && buildings.every(r => /^(?:MULTI-USE OFFICE|OFFICES)$/.test(r[0]))) {
+    property.property_usage_type = 'OfficeBuilding'
+    property.build_status = 'Improved'
+    if (buildings.length === 1) property.property_type = 'Building'
+  }
+  if (homes.length === 1) {
+    const [, , , year, area] = homes[0]
+    if (/^\d{4}$/.test(year) && +year > 1600 && +year <= new Date().getUTCFullYear() + 1)
+      property.property_structure_built_year = +year
+    const main = $('section.value-summary tbody tr').toArray().filter(r => text($(r).children('th').text()) === 'Main Area Sq Ft')
+    const current = text($(main[0]).children('td').first().text()).replaceAll(',', '')
+    if (single && /^[1-9]\d*$/.test(current) && +current >= +area) property.livable_floor_area = current
+    property.build_status = 'Improved'
+  }
+  const pair = /^([A-Z0-9-]*)\/([A-Z0-9-]*)$/.exec(upper(field('Block/Lot', true)))
+  const loc = { block: pair?.[1] || null, lot: pair?.[2] || null, section: null, range: null, township: null }
+  for (const [, k, value] of upper(legal).matchAll(/\b(BLOCK|LOT) ([A-Z0-9-]+)\b/g)) {
+    if (loc[k.toLowerCase()] && loc[k.toLowerCase()] !== value) throw Error('Conflicting legal ' + k)
+    loc[k.toLowerCase()] = value
+  }
+  await emit('property', property)
+  await emit('normalized_address', address)
+  await link('property_has_address', 'property', 'normalized_address')
+  await emit('file', { name: 'Smith CAD property detail ' + id, original_url: request.url })
+  await link('property_has_file', 'property', 'file')
+  await emit('location', loc)
+  await link('property_has_location', 'property', 'location')
+
+  const documents = table($, 'section.sale', 'Instrument /Official Record|Date|Type|Ownership')
+  const summary = field('Transfer Date', true), reference = field('Instrument Number', true)
+  if (summary && !documents.some(([ref, date]) => date === summary && (!reference || ref === reference)))
+    throw Error('Transfer summary and document list disagree')
+  const transfers = []
+  for (const [instrument, date, label, parties] of documents) {
+    if ((!/\bDEED\b/.test(label) && label !== 'CONVEYANCE') || /DEED OF TRUST|CORRECTION|MORTGAGE|RELEASE|EASEMENT|CONTRACT FOR DEED/.test(label))
+      continue
+    const m = /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(date)
+    const iso = m && m[3] + '-' + m[1] + '-' + m[2]
+    if (date && (!iso || iso <= '1900-01-01' || !Number.isFinite(Date.parse(iso)) ||
+        new Date(iso).toISOString().slice(0, 10) !== iso || Date.parse(iso) > Date.now()))
+      throw Error('Invalid transfer date')
+    const actors = parties.split(/(?:Grantor|Grantee): */).map(text).filter(Boolean)
+    transfers.push({ instrument, iso, label, actors })
+  }
+  transfers.sort((a,b) => (b.iso || '').localeCompare(a.iso || ''))
+  const dated = transfers.filter(d => d.iso)
+  if (!dated.length) throw Error('No dated conveyances in Smith CAD document history')
+  for (const [i, d] of dated.entries()) {
+    const sale = await emit('sales_history', { ownership_transfer_date: d.iso }, 'sales_history_' + i)
+    // This group allows a single property edge. County links each deed and its parties.
+    if (i === 0) {
+      await link('property_has_sales_history', 'property', sale)
+      await link('sales_history_has_file', sale, 'file')
+    }
+  }
+}
