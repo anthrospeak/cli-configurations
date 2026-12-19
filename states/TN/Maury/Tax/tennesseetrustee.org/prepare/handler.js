@@ -1,0 +1,236 @@
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+const invalid =
+  /\b(?:REDACTED|UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|T B D|T\.B\.D|TEST|MISSING|NOT PROVIDED|ADDRESS|NO SITE|NOT KNOWN|NO STREET|UNLOCATED|NOT APPLICABLE|NOT SET|UNLISTED|N\.A|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|NO ADDRESS|TBD|UNDEVELOPED|NOT LISTED|TBA|NONE|N A|NA|NULL|MULTIPLE|VARIOUS|PENDING|NONAME|X+)\b/
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+const types =
+  'Ave Blf Blvd Bnd Cir Crst Ct Cv Dr Fls Gln Grv Holw Hwy Knl Ln Lndg Loop Park Pike Pass Path Pkwy Pl Pt Rd Rdg Run Spur Sq St Ter Trce Trl Vis Vw Walk Way Xing'.split(
+    ' ',
+  )
+const suffix = (s) =>
+  ({
+    COVE: 'Cv',
+    ROAD: 'Rd',
+    DRIVE: 'Dr',
+    LANE: 'Ln',
+    STREET: 'St',
+    TRAIL: 'Trl',
+    TRACE: 'Trce',
+    COURT: 'Ct',
+    CIRCLE: 'Cir',
+    PARKWAY: 'Pkwy',
+    AVENUE: 'Ave',
+    HIGHWAY: 'Hwy',
+    PLACE: 'Pl',
+    BOULEVARD: 'Blvd',
+  })[s] || types.find((t) => t.toUpperCase() === s)
+function address(number, pre, name, type, post, unit, city, zip, state = 'TN') {
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    [name, unit, city].some((x) => invalid.test(x.replaceAll('.', ''))) ||
+    /\b(?:BOX|AND|P O BOX|PO BOX|PARCEL|LOT|APT|UNIT|SUITE|STE|BLDG|TRLR|N|E|S|W|NE|NW|SE|SW)\b/.test(
+      name,
+    ) ||
+    /\b(?:RD|ST|LN|DR|AVE|CT|ROAD|LANE|DRIVE|STREET) \d/.test(name) ||
+    (type && !suffix(type)) ||
+    (!type && !/^(?:TN |US )?(?:HWY|HIGHWAY|ROUTE) \d+(?:-?[A-Z])?$/.test(name)) ||
+    (pre && !direction.test(pre)) ||
+    (post && !direction.test(post)) ||
+    /^(?:UNIT|APT|SUITE|STE|LOT|BLDG)$/.test(unit) ||
+    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
+    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    (zip && !/^\d{5}(-\d{4})?$/.test(zip))
+  )
+    throw Error('Missing, conflicting or unsupported address')
+  return {
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null,
+    street_suffix_type: suffix(type) || null,
+    unit_identifier: unit || null,
+    city_name: city || null,
+    state_code: state,
+    country_code: 'US',
+    postal_code: zip?.slice(0, 5) || null,
+    plus_four_postal_code: zip?.slice(6) || null,
+    route_number: /^(?:TN |US )?(?:HWY|HIGHWAY|ROUTE) (\d+(?:-?[A-Z])?)$/.exec(name)?.[1] ?? null,
+  }
+}
+
+function siteOf(a) {
+  // The street sometimes repeats the separate unit. Check both before splitting the street.
+  const line = clean(a.street).replace(/\.(?= |$)/g, '')
+  const marker = /(?:^| )(?:UNIT |SUITE |STE |APT |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)?)$/
+  const inline = marker.exec(line)
+  const separate = clean(a.unit)
+  const unit = marker.exec(separate)?.[1] || separate
+  if (inline && separate && inline[1] !== unit) throw Error('Conflicting site units')
+  if (separate && !/^(?:(?:UNIT |SUITE |STE |APT |# ?))?[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(separate))
+    throw Error('Ambiguous site unit')
+
+  const words = line.replace(marker, '').split(' '),
+    number = words.shift()
+  const pre = direction.test(words[0]) && words.length > 2 ? words.shift() : ''
+  const post = direction.test(words.at(-1)) && words.length > 2 ? words.pop() : ''
+  const type = suffix(words.at(-1)) ? words.pop() : ''
+  return {
+    ...address(
+      number,
+      pre,
+      words.join(' '),
+      type,
+      post,
+      unit || inline?.[1] || '',
+      clean(a.city),
+      a.zip,
+      a.state,
+    ),
+    county_name: 'Maury',
+  }
+}
+
+// Maury County Trustee archive. Query the public Map search, including paid receipts.
+const root = 'https://tennesseetrustee.org/'
+const pin = /^((?!000)\d{3}[A-Z]?)([A-Z]?)((?!00000)\d{5})(000)$/
+function form(id) {
+  const [, map, group, parcel] = pin.exec(id)
+  return (
+    'search%5B6%5D=' +
+    map +
+    '&search%5B8%5D=' +
+    group +
+    '&search%5B9%5D=' +
+    parcel.slice(0, 3) +
+    '.' +
+    parcel.slice(3) +
+    '&search%5B11%5D='
+  )
+}
+function table($, id) {
+  const [, map, group, parcel] = pin.exec(id)
+  if (!/MAURY COUNTY/.test(clean($('body').text())) || !$('a[href*="entity=maury"]').length)
+    throw Error('Wrong trustee')
+  const table = $('[data-open-card]').first().closest('table')
+  const labels = table
+    .find('thead th')
+    .toArray()
+    .map((el) => clean($(el).text()))
+  if (
+    labels.slice(1, 8).join('|') !==
+    'PROPERTY ADDRESS|RECEIPT NUMBER|RECEIPT YEAR|CONTROL MAP|GROUP|PARCEL|SL'
+  )
+    throw Error('Missing tax search results')
+  const rows = []
+  for (const tr of table.find('tbody tr').toArray()) {
+    const cells = $(tr)
+      .children('td')
+      .toArray()
+      .map((x) => clean($(x).text()))
+    const [, street, receipt, year, sheet, g, p, si] = cells
+    if (
+      !/^\d{1,3}\.\d\d$/.test(p) ||
+      sheet !== map ||
+      g !== group ||
+      p.replace('.', '').padStart(5, '0') !== parcel ||
+      (si && si !== '000')
+    )
+      throw Error('Conflicting map, parcel or special interest')
+    const cards = $(tr).find('[data-open-card]'),
+      key = cards.attr('data-open-card')
+    if (
+      cards.length !== 1 ||
+      !/^\d+$/.test(key) ||
+      !/^\d+$/.test(receipt) ||
+      !/^20\d\d$/.test(year) ||
+      rows.some((x) => x.key === key || x.year === year)
+    )
+      throw Error('Ambiguous trustee receipt')
+    const site = taxSite(street)
+    if (rows.length && JSON.stringify(rows[0].site) !== JSON.stringify(site))
+      throw Error('Conflicting property addresses')
+    rows.push({ year, receipt, key, site })
+  }
+  if (!rows.length || rows.length !== $('[data-open-card]').length)
+    throw Error('Missing trustee receipt')
+  return rows.sort((a, b) => b.year - a.year)
+}
+function taxSite(street) {
+  // Early search rows print the house number last. The tax cards repeat the situs.
+  const line = clean(street)
+  const reversed = /^([A-Z].*) (\d+[A-Z]?)$/.exec(line)
+  return siteOf({
+    street: reversed ? reversed[2] + ' ' + reversed[1] : line,
+    city: null,
+    zip: null,
+    state: 'TN',
+  })
+}
+function field($, name) {
+  const cell = $('td').filter((_, e) => clean($(e).text()) === name + ':')
+  if (cell.length !== 1 || !cell.next('td').length) throw Error('Missing or repeated ' + name)
+  return clean(cell.next('td').text())
+}
+function validateCard($, id, row) {
+  if (
+    !clean($.root().text()).includes('MAURY COUNTY') ||
+    field($, 'COUNTY #') !== '60' ||
+    field($, 'PROPERTY ID').replaceAll(' ', '') !== id ||
+    field($, 'RECEIPT YEAR') !== row.year ||
+    field($, 'RECEIPT NUMBER') !== row.receipt
+  )
+    throw Error('Conflicting trustee card ' + row.year)
+  if (JSON.stringify(taxSite(field($, 'PROPERTY ADDRESS'))) !== JSON.stringify(row.site))
+    throw Error('Conflicting card address ' + row.year)
+}
+export async function fetch({ input, params, tools }) {
+  const id = input?.parcel_id
+  if (
+    typeof id !== 'string' ||
+    !pin.test(id) ||
+    Array.isArray(input) ||
+    !Object.hasOwn(input, 'parcel_id') ||
+    Object.keys(input).length !== 1 ||
+    Object.keys(params || {}).length
+  )
+    throw Error('Only a Maury parcel_id string is accepted')
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 2000))
+  async function request(spec) {
+    const res = await tools.http.request(spec)
+    if (res.status !== 200) throw Error('Trustee HTTP ' + res.status)
+    if (/captcha|password|access.token|sessionid|api.key|verificationtoken/i.test(res.text()))
+      throw Error('Unexpected protected trustee response')
+    return res
+  }
+  const home = await request({
+    url: root,
+    multiValueQueryString: { entity: ['maury'], state: ['TN'] },
+  })
+  if (!home.text().includes('Maury County') || !home.text().includes('action="search.php"'))
+    throw Error('Missing Maury County map search')
+  await pause()
+  const result = await request({
+    url: root + 'search.php',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form(id),
+  })
+  const rows = table(tools.cheerio.load(result.text()), id)
+  await tools.capture.save('search', result)
+  for (const row of rows) {
+    await pause()
+    const card = await request({
+      url: root + 'taxcard.php',
+      multiValueQueryString: { id: [row.key] },
+    })
+    validateCard(tools.cheerio.load(card.text()), id, row)
+    await tools.capture.save('card-' + row.year, card)
+  }
+}
