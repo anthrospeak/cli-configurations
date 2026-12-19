@@ -1,0 +1,23 @@
+version: 1
+sources:
+  hcpa_parcels:
+    mode: bulk
+    host: services.arcgis.com
+  hcpa_owners:
+    mode: bulk
+    host: services.arcgis.com
+  hcpa_exemptions:
+    mode: bulk
+    host: services.arcgis.com
+  hcpa_sales:
+    mode: bulk
+    host: downloads.hcpafl.org
+datasets:
+  parcels:
+    sources: [hcpa_parcels, hcpa_owners, hcpa_exemptions, hcpa_sales]
+    assemble: by_parcel
+transforms:
+  county:
+    dataset: parcels
+publications:
+  County: [county]
