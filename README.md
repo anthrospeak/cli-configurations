@@ -34,8 +34,8 @@ Key contract rules:
 
 ## Author and PR guidelines
 
-- **County PRs**: Follow [AGENTS.md](AGENTS.md) for evidence, OCR (pages 1–4 for mortgages), verification across five properties, and same-property address CID checks. Do not add tests, READMEs, or sample data under `states/`.
-- **Infrastructure-only PRs** (schemas, docs, validators, tests, CI workflows, templates with no `states/` handler edits): Use the Infrastructure-only section of [`.github/pull_request_template.md`](.github/pull_request_template.md) and run the offline validation suite below. Do not fabricate county verification or IPFS evidence.
+- **County PRs**: Follow [AGENTS.md](AGENTS.md) for evidence, OCR (pages 1–4 for mortgages), verification across five properties, same-property address CID checks, and authorized IPFS uploads. County PRs contain only that county's configuration under `states/<ST>/<County_Name>/` (`manifest.yaml`, declared `sources/`/`transforms/`/`assemblers/` handlers, legacy handlers, and valid sidecars such as `params.json`), with no tests, READMEs, or sample data under `states/`.
+- **Infrastructure-only PRs** (schemas, docs, validators, tests, CI workflows, templates with **no changes under `states/`** — excluding any county manifest, handler, or county config edits): Use the Infrastructure-only section of [`.github/pull_request_template.md`](.github/pull_request_template.md), run the offline validation suite below, and state clearly that only offline verification was performed (never fabricate live acquisition results or IPFS evidence).
 
 ## Local validation
 

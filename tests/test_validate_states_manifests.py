@@ -68,17 +68,68 @@ def _run_cli_inproc(repo_root: Path) -> tuple[int, str, str]:
 
 
 class ValidateStatesManifestsTests(unittest.TestCase):
-    def test_current_repository_legacy_tree_passes(self) -> None:
+    def test_current_repository_states_tree_passes(self) -> None:
         rc, stdout, stderr = _run_cli_inproc(REPO_ROOT)
         self.assertEqual(rc, 0, f"Unexpected failure on current repo:\n{stderr}")
         self.assertEqual(stderr, "")
         self.assertIn("States manifest validation PASSED:", stdout)
-        self.assertIn("legacy-only counties checked under states/.", stdout)
 
         report = MOD.validate_states_repository(REPO_ROOT)
         self.assertEqual(report.issues, [])
-        self.assertEqual(report.manifest_counties, 0)
-        self.assertGreater(report.legacy_only_counties, 0)
+        self.assertGreaterEqual(report.manifest_counties, 0)
+        self.assertGreaterEqual(report.legacy_only_counties, 0)
+        self.assertGreaterEqual(report.coexisting_counties, 0)
+        self.assertLessEqual(report.coexisting_counties, report.manifest_counties)
+
+    def test_county_adoption_and_all_manifest_repo_states_pass(self) -> None:
+        """Validator and test invariants work for legacy-only, mixed adoption, and manifest-only states/."""
+        with tempfile.TemporaryDirectory(prefix="states-adoption-") as tmp:
+            root = Path(tmp)
+
+            # 1. Legacy-only states tree.
+            _write(
+                root / "states/AZ/Pinal/County/app1.pinal.gov/prepare/handler.js",
+                "export async function fetch() {}\n",
+            )
+            _write(
+                root / "states/TX/Denton/County/dentoncad.com/prepare/handler.js",
+                "export async function fetch() {}\n",
+            )
+            report = MOD.validate_states_repository(root)
+            self.assertEqual(report.issues, [])
+            self.assertEqual(report.manifest_counties, 0)
+            self.assertEqual(report.coexisting_counties, 0)
+            self.assertEqual(report.legacy_only_counties, 2)
+
+            # 2. First county migrates to Manifest v1 while coexisting with legacy.
+            _scaffold_minimal_direct(root, "AZ", "Pinal")
+            report = MOD.validate_states_repository(root)
+            self.assertEqual(report.issues, [])
+            self.assertEqual(report.manifest_counties, 1)
+            self.assertEqual(report.coexisting_counties, 1)
+            self.assertEqual(report.legacy_only_counties, 1)
+
+            # 3. All counties migrated with zero legacy-only counties remaining.
+            _scaffold_minimal_direct(root, "TX", "Denton")
+            for legacy_file in (
+                root / "states/AZ/Pinal/County/app1.pinal.gov/prepare/handler.js",
+                root / "states/TX/Denton/County/dentoncad.com/prepare/handler.js",
+            ):
+                legacy_file.unlink()
+            for legacy_dir in (
+                root / "states/AZ/Pinal/County/app1.pinal.gov/prepare",
+                root / "states/AZ/Pinal/County/app1.pinal.gov",
+                root / "states/AZ/Pinal/County",
+                root / "states/TX/Denton/County/dentoncad.com/prepare",
+                root / "states/TX/Denton/County/dentoncad.com",
+                root / "states/TX/Denton/County",
+            ):
+                legacy_dir.rmdir()
+            report = MOD.validate_states_repository(root)
+            self.assertEqual(report.issues, [])
+            self.assertEqual(report.manifest_counties, 2)
+            self.assertEqual(report.coexisting_counties, 0)
+            self.assertEqual(report.legacy_only_counties, 0)
 
     def test_valid_manifest_coexistence_and_all_example_patterns(self) -> None:
         with tempfile.TemporaryDirectory(prefix="states-valid-") as tmp:
@@ -334,17 +385,149 @@ class ValidateStatesManifestsTests(unittest.TestCase):
             self.assertIn("states/AZ/Pinal/transforms/taxes/handler.js", stderr)
             self.assertIn("LAYOUT_HANDLER_FILES", stderr)
 
-    def test_unrecognized_county_entries_fail(self) -> None:
-        with tempfile.TemporaryDirectory(prefix="states-unrecognized-") as tmp:
+    def test_nested_undeclared_handlers_sidecars_and_section_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="states-nested-") as tmp:
             root = Path(tmp)
+            fl = root / "states/FL/Hillsborough"
+            _write(
+                fl / "manifest.yaml",
+                (VALID_EXAMPLES / "multi-source-assembly.yaml").read_text(encoding="utf-8"),
+            )
+            for rel in (
+                "sources/assessor_roll/prepare/handler.js",
+                "sources/tax_collector/prepare/handler.js",
+                "sources/clerk_mortgages/prepare/handler.js",
+                "transforms/county/handler.js",
+                "transforms/tax/handler.js",
+                "transforms/mortgage/handler.js",
+                "assemblers/by_parcel/handler.js",
+            ):
+                _write(fl / rel, "export async function handler() {}\n")
+
+            # Valid sidecars in sources, transforms, and assemblers (including helper subdirs) pass.
+            for sidecar in (
+                "sources/assessor_roll/prepare/params.json",
+                "transforms/tax/params.json",
+                "transforms/tax/helpers.js",
+                "transforms/tax/lib/normalize.js",
+                "assemblers/by_parcel/config.json",
+            ):
+                _write(fl / sidecar, "{}\n")
+            rc, _, stderr = _run_cli_inproc(root)
+            self.assertEqual(rc, 0, stderr)
+
+            # Nested undeclared handler.js (or wrong-case Handler.js) under any section must fail.
+            for nested_rel in (
+                "transforms/tax/extra/handler.js",
+                "transforms/tax/deep/sub/Handler.js",
+                "sources/assessor_roll/prepare/extra/handler.js",
+                "assemblers/by_parcel/extra/handler.js",
+            ):
+                with self.subTest(nested_rel=nested_rel):
+                    nested = _write(fl / nested_rel, "throw new Error('must never execute');\n")
+                    rc, _, stderr = _run_cli_inproc(root)
+                    self.assertNotEqual(rc, 0)
+                    self.assertIn(f"states/FL/Hillsborough/{nested_rel}", stderr)
+                    self.assertIn("LAYOUT_UNDECLARED_PATH", stderr)
+                    nested.unlink()
+
+            # Escaping sidecar symlink must fail LAYOUT_PATH_SAFETY.
+            outside = _write(root / "outside.json", "{}\n")
+            sidecar_link = fl / "transforms/tax/escaped.json"
+            sidecar_link.symlink_to(outside)
+            rc, _, stderr = _run_cli_inproc(root)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("states/FL/Hillsborough/transforms/tax/escaped.json", stderr)
+            self.assertIn("LAYOUT_PATH_SAFETY", stderr)
+            sidecar_link.unlink()
+
+            # Symlinked subdirectory inside handler dir must fail LAYOUT_PATH_SAFETY.
+            dir_link = fl / "transforms/tax/linked_dir"
+            dir_link.symlink_to(fl / "transforms/county")
+            rc, _, stderr = _run_cli_inproc(root)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("states/FL/Hillsborough/transforms/tax/linked_dir", stderr)
+            self.assertIn("LAYOUT_PATH_SAFETY", stderr)
+            dir_link.unlink()
+
+            # Dangling sidecar symlink must fail LAYOUT_PATH_SAFETY.
+            dangling = fl / "sources/assessor_roll/prepare/dangling.json"
+            dangling.symlink_to(fl / "sources/assessor_roll/prepare/does-not-exist.json")
+            rc, _, stderr = _run_cli_inproc(root)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("states/FL/Hillsborough/sources/assessor_roll/prepare/dangling.json", stderr)
+            self.assertIn("LAYOUT_PATH_SAFETY", stderr)
+            dangling.unlink()
+
+        # Case mismatches on directory names across sources, transforms, and assemblers must fail.
+        for label, setup_rel, expected_loc in (
+            ("source-prepare-case", "sources/assessor/Prepare/handler.js", "states/AZ/Pinal/sources/assessor/Prepare"),
+            ("transform-id-case", "transforms/Taxes/handler.js", "states/AZ/Pinal/transforms/Taxes"),
+        ):
+            with self.subTest(label=label), tempfile.TemporaryDirectory(prefix="states-dir-case-") as tmp:
+                root = Path(tmp)
+                county_dir = _scaffold_minimal_direct(root)
+                if label == "source-prepare-case":
+                    (county_dir / "sources/assessor/prepare/handler.js").unlink()
+                    (county_dir / "sources/assessor/prepare").rmdir()
+                else:
+                    (county_dir / "transforms/taxes/handler.js").unlink()
+                    (county_dir / "transforms/taxes").rmdir()
+                _write(county_dir / setup_rel, "export async function handler() {}\n")
+                rc, _, stderr = _run_cli_inproc(root)
+                self.assertNotEqual(rc, 0)
+                self.assertIn(expected_loc, stderr)
+                self.assertIn("LAYOUT_HANDLER_FILES", stderr)
+
+        with tempfile.TemporaryDirectory(prefix="states-asm-case-") as tmp:
+            root = Path(tmp)
+            fl = root / "states/FL/Hillsborough"
+            _write(
+                fl / "manifest.yaml",
+                (VALID_EXAMPLES / "multi-source-assembly.yaml").read_text(encoding="utf-8"),
+            )
+            for rel in (
+                "sources/assessor_roll/prepare/handler.js",
+                "sources/tax_collector/prepare/handler.js",
+                "sources/clerk_mortgages/prepare/handler.js",
+                "transforms/county/handler.js",
+                "transforms/tax/handler.js",
+                "transforms/mortgage/handler.js",
+                "assemblers/By_Parcel/handler.js",
+            ):
+                _write(fl / rel, "export async function handler() {}\n")
+            rc, _, stderr = _run_cli_inproc(root)
+            self.assertNotEqual(rc, 0)
+            self.assertIn("states/FL/Hillsborough/assemblers/By_Parcel", stderr)
+            self.assertIn("LAYOUT_HANDLER_FILES", stderr)
+
+    def test_unrelated_legacy_entries_are_not_over_validated(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="states-legacy-unrelated-") as tmp:
+            root = Path(tmp)
+            # Legacy-only county with arbitrary legacy folder layout passes without over-checking.
             _write(
                 root / "states/AZ/Pinal/CustomGroup/handler.js",
                 "export async function handler() {}\n",
             )
+            _write(root / "states/AZ/Pinal/legacy-notes.txt", "notes\n")
+            rc, _, stderr = _run_cli_inproc(root)
+            self.assertEqual(rc, 0, stderr)
+
+            # Coexisting county with manifest.yaml still permits unrelated legacy entries.
+            _scaffold_minimal_direct(root, "AZ", "Pinal")
+            rc, _, stderr = _run_cli_inproc(root)
+            self.assertEqual(rc, 0, stderr)
+
+            # Misplaced manifest inside an unrelated legacy directory is still caught.
+            bad_manifest = _write(
+                root / "states/AZ/Pinal/CustomGroup/manifest.yaml",
+                (VALID_EXAMPLES / "minimal-direct.yaml").read_text(encoding="utf-8"),
+            )
             rc, _, stderr = _run_cli_inproc(root)
             self.assertNotEqual(rc, 0)
-            self.assertIn("states/AZ/Pinal/CustomGroup", stderr)
-            self.assertIn("REPO_UNRECOGNIZED_PATH", stderr)
+            self.assertIn("states/AZ/Pinal/CustomGroup/manifest.yaml", stderr)
+            self.assertIn("REPO_MISPLACED_MANIFEST", stderr)
+            bad_manifest.unlink()
 
     def test_path_safety_symlinks_and_bad_segments_fail(self) -> None:
         with tempfile.TemporaryDirectory(prefix="states-safety-") as tmp:

@@ -1,7 +1,7 @@
 <!--
 Contribution type (select one and remove the unused section below):
-- [ ] County configuration PR: complete County + Verification + Same-property address CID check (remove Infrastructure-only section).
-- [ ] Infrastructure-only PR (schemas, validators, CI, docs, templates — no states/ handler changes): complete Infrastructure-only change only (remove County sections; do not fabricate county verification or IPFS proofs).
+- [ ] County configuration PR (county `manifest.yaml`, declared `sources/`/`transforms/`/`assemblers/` handlers, legacy handlers, and valid sidecars under `states/<ST>/<County_Name>/`): complete County + Verification + Same-property address CID check (remove Infrastructure-only section). Production county PRs require live acquisition, five-property, address-CID, and authorized IPFS upload proofs; if only offline checks were run (e.g., draft or scoped offline check), state that explicitly and never fabricate live or IPFS results.
+- [ ] Infrastructure-only PR (schemas, validators, CI, docs, templates — no changes under `states/`, excluding any county manifest, handler, or county config edits): complete Infrastructure-only change only (remove County sections; state that only offline verification was run and never fabricate live acquisition or IPFS proofs).
 -->
 
 ## {County}, {State}
@@ -34,7 +34,8 @@ Elephant CLI {version} · {fresh}/{attempted} · {replayed} replays · {uploads}
 
 ## Infrastructure-only change (remove for county PRs)
 
-- **Scope**: {What changed; confirm no `states/` handler files were modified}
+- **Scope**: {What changed; confirm no files under `states/` (county manifests, handlers, or other county config) were modified}
+- **Verification mode**: Offline verification only (no live acquisition, county mining, or IPFS uploads were run)
 - **Validation commands and results**:
   - `{command}` → `{result}`
 - **Limitations / follow-ups**: {Any known limitations or next slices}
