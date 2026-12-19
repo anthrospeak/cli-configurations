@@ -1,0 +1,120 @@
+// Effingham County GIS, Parcels2024. The owner mailing block is not a situs.
+const url =
+  'https://services.arcgis.com/9scQWTgPOi3GxJRr/arcgis/rest/services/Parcels2024/FeatureServer/0/query';
+const valid = (id) =>
+  typeof id === 'string' &&
+  /^(?!0+$)(?:[A-Z]\d{3}|\d{4})[0-9A-Z]{4,8}$/.test(id);
+const query = (id) => ({
+  where: ["PARCEL_NO='" + id + "'"],
+  outFields: ['*'],
+  returnGeometry: ['false'],
+  outSR: ['4326'],
+  f: ['json'],
+});
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .replace(/\s+/g, ' ');
+const upper = (x) => clean(x).toUpperCase();
+function read(data, id) {
+  const row = data.features?.[0]?.attributes;
+  if (
+    !valid(id) ||
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    data.features.length !== 1 ||
+    row?.PARCEL_NO !== id ||
+    row.WPIN !== id ||
+    (clean(row.PropRecCar) && !row.PropRecCar.endsWith('&KeyValue=' + id))
+  )
+    throw Error('Expected one matching Effingham parcel');
+  const number = String(row.HOUSE_NO),
+    name = upper(row.STREET_NAM),
+    direction = upper(row.stdirect),
+    type = upper(row.sttype),
+    unit = upper(row.unit);
+  const suffix =
+    'Aly Ave Blf Blvd Bnd Cir Crst Ct Cv Dr Fls Gln Grv Hl Holw Hwy Byp Knl Ln Lndg Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Spur Sq St Ter Trce Trl Vis Vw Walk Way Xing'
+      .split(' ')
+      .find((t) => upper(t) === type);
+  const route = /^(?:GA |US |GEORGIA )?(?:HWY|HIGHWAY|ROUTE) (\d+[A-Z]?)$/.exec(
+    name,
+  );
+  // StreetAdd omits stdirect even when the dedicated direction is populated.
+  const line = upper(row.StreetAdd);
+  const expected = (d) =>
+    [number, d, name, type, unit].filter(Boolean).join(' ');
+  if (
+    !Number.isSafeInteger(row.HOUSE_NO) ||
+    !/^[1-9]\d{0,5}$/.test(number) ||
+    /^9{5}/.test(number) ||
+    clean(row.extension) ||
+    ![expected(''), expected(direction)].includes(line) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    !/[A-Z]/.test(name) ||
+    /\b(?:UNKNOWN|UNK|UNASSIGNED|UNNAMED|UNAVAILABLE|NONE|NO NAME|TBD|TBA|NOT ASSIGNED|ADDRESS|N A|NA|NULL|TEST|VARIOUS|PENDING|MISSING|VACANT|X+|MULTIPLE|LOT|TRACT|PO BOX|P O BOX|APT|UNIT|BLDG|STE|SUITE)\b/.test(
+      line.replaceAll('.', ''),
+    ) ||
+    /\b(N|S|E|W|NE|NW|SE|SW)\b/.test(name) ||
+    (direction && !/^(N|S|E|W|NE|NW|SE|SW)$/.test(direction)) ||
+    (!suffix && (type || !route)) ||
+    (unit && (!/^[A-Z0-9]+$/.test(unit) || /^0+$/.test(unit))) ||
+    ['StreetAdd', 'STREET_NAM', 'unit', 'stdirect', 'sttype', 'extension'].some(
+      (k) => typeof row[k] !== 'string',
+    )
+  )
+    throw Error('Missing or conflicting Effingham street or unit');
+  const legalUnit = /\bUNIT\s+#?([A-Z0-9-]+)\b/.exec(upper(row.LEGAL_DESC));
+  if (legalUnit && legalUnit[1] !== unit) throw Error('Conflicting legal unit');
+  const site = {
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: direction || null,
+    street_post_directional_text: null,
+    street_suffix_type: suffix || null,
+    unit_identifier: unit || null,
+    route_number: route?.[1] || null,
+    city_name: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+    state_code: 'GA',
+    county_name: 'Effingham',
+    country_code: 'US',
+  };
+  const ms = row.SalesDate;
+  let date = null;
+  if (ms != null) {
+    if (
+      !Number.isSafeInteger(ms) ||
+      ms % 86400000 !== 0 ||
+      ms > Date.now() ||
+      ms < Date.UTC(1800, 0, 1) ||
+      ms === 0
+    )
+      throw Error('Invalid GIS transfer timestamp');
+    date = new Date(ms).toISOString().slice(0, 10);
+    if (['1899-12-30', '1900-01-01'].includes(date))
+      throw Error('Placeholder transfer');
+  }
+  if (!date) throw Error('Missing GIS transfer date');
+  return { row, site, date };
+}
+export async function fetch({ input, params, tools }) {
+  const id = input?.parcel_id;
+  if (
+    !valid(id) ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    Object.keys(params ?? {}).length
+  )
+    throw Error('Expected only an Effingham parcel_id string');
+  const response = await tools.http.request({
+    url,
+    method: 'GET',
+    multiValueQueryString: query(id),
+  });
+  if (response.status !== 200)
+    throw Error('Effingham GIS HTTP ' + response.status);
+  read(response.json(), id);
+  await tools.capture.save('parcel', response);
+}
