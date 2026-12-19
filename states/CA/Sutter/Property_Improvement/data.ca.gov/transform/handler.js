@@ -1,0 +1,277 @@
+const endpoint = 'https://data.ca.gov/api/3/action/datastore_search'
+const resource = 'fe505d9b-8c36-42ba-ba30-08bc4f34e022'
+
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+const invalid =
+  /\b(?:REDACTED|INVALID|WITHHELD|UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|T B D|TEST|MISSING|NOT PROVIDED|ADDRESS|NO SITE|NO CITY|NOT KNOWN|NO STREET|UNLOCATED|NOT APPLICABLE|NOT SET|UNLISTED|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|TBD|TBA|NONE|N A|NA|NULL|MULTIPLE|VARIOUS|PENDING|NONAME|X+|PLACEHOLDER|NOT FOUND)\b/
+function street(text, separateUnit) {
+  const line = clean(text).replace(/\.(?= |$)/g, '')
+  const marker = /(?:^| )(?:UNIT |SUITE |STE |APT |SPACE |SPC |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)?)$/
+  const inline = marker.exec(line)?.[1],
+    separate = clean(separateUnit)
+  if (
+    separate &&
+    !/^(?:(?:UNIT |SUITE |STE |APT |SPACE |SPC |# ?))?[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(separate)
+  )
+    throw Error('Ambiguous unit')
+  const unit = marker.exec(separate)?.[1] || separate || inline || null
+  if (
+    (inline && unit !== inline) ||
+    (unit && /^(?:0+|UNIT|APT|STE|SUITE|SPC|SPACE|BLDG|LOT)$/.test(unit)) ||
+    invalid.test(line.replaceAll('.', '') + ' ' + separate)
+  )
+    throw Error('Conflicting or invalid situs')
+  const words = line.replace(marker, '').split(' '),
+    number = words.shift()
+  const dir = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+  const pre = dir.test(words[0]) && words.length > 2 ? words.shift() : null
+  const post = dir.test(words.at(-1)) && words.length > 2 ? words.pop() : null
+  const suffixes = {
+    AVENUE: 'Ave',
+    STREET: 'St',
+    COURT: 'Ct',
+    BOULEVARD: 'Blvd',
+    DRIVE: 'Dr',
+    PLACE: 'Pl',
+    CIRCLE: 'Cir',
+    ROAD: 'Rd',
+    LANE: 'Ln',
+    TRAIL: 'Trl',
+    PARKWAY: 'Pkwy',
+    HIGHWAY: 'Hwy',
+    TERRACE: 'Ter',
+  }
+  const suffix =
+    suffixes[words.at(-1)] ||
+    'Ave Blvd Cir Ct Dr Hwy Ln Loop Pkwy Pl Rd Rdg St Ter Trl Way Xing'
+      .split(' ')
+      .find((t) => t.toUpperCase() === words.at(-1))
+  if (suffix) words.pop()
+  const name = words.join(' ')
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9][A-Z0-9 '-]*$/.test(name) ||
+    /\b(?:BOX|P O|APT|UNIT|SUITE|STE|SPC|SPACE|BLDG|LOT|PARCEL|TRLR|FLOOR|N|S|W|E|NE|NW|SE|SW)\b/.test(
+      name,
+    ) ||
+    /^\d+ /.test(name) ||
+    (!suffix && !/^(?:ROAD|AVENUE|HIGHWAY|HWY|STATE ROUTE) \d+[A-Z]?$/.test(name))
+  )
+    throw Error('Missing or ambiguous street')
+  return {
+    street_number: number,
+    street_name: name,
+    street_suffix_type: suffix || null,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    unit_identifier: unit,
+    route_number: null,
+  }
+}
+function address(parts, city, zip) {
+  if (
+    !/^[A-Z][A-Z '-]+$/.test(city) ||
+    invalid.test(city) ||
+    (zip && !/^9[56]\d{3}(?:-\d{4})?$/.test(zip))
+  )
+    throw Error('Missing or invalid situs locality')
+  return {
+    ...parts,
+    city_name: city,
+    county_name: 'Sutter',
+    state_code: 'CA',
+    country_code: 'US',
+    postal_code: zip.slice(0, 5) || null,
+    plus_four_postal_code: zip.slice(6) || null,
+  }
+}
+function day(s) {
+  return (
+    typeof s === 'string' &&
+    /^20\d\d-\d\d-\d\d$/.test(s) &&
+    Number.isFinite(Date.parse(s)) &&
+    new Date(s).toISOString().slice(0, 10) === s
+  )
+}
+function query(date, key) {
+  const filters = { CNTY_NAME: 'Sutter', BP_ISSUE_DT1: date }
+  if (key) {
+    filters._id = Number(key.request_identifier)
+    filters.JURS_TRACKING_ID = key.tracking_id
+  }
+  return {
+    resource_id: [resource],
+    filters: [JSON.stringify(filters)],
+    limit: [key ? '2' : '1000'],
+  }
+}
+function read(data, date) {
+  const d = data.result
+  if (
+    data.success !== true ||
+    d?.resource_id !== resource ||
+    !Array.isArray(d.records) ||
+    d.total !== d.records.length ||
+    d.records.some(
+      (r) =>
+        r.CNTY_NAME !== 'Sutter' ||
+        r.BP_ISSUE_DT1 !== date ||
+        !Number.isSafeInteger(r._id) ||
+        r._id <= 0,
+    )
+  )
+    throw Error('Incomplete or mismatched HCD permit search')
+  return d.records
+}
+// Only a single issued Sutter building permit qualifies. Ignore planning IDs,
+// multi-permit totals and other jurisdictions' tracking-number conventions.
+function identify(r) {
+  if (
+    r.NO_BUILDING_PERMITS !== 1 ||
+    typeof r.JURS_TRACKING_ID !== 'string' ||
+    !(
+      (r.JURIS_NAME === 'YUBA CITY' && /^BLD\d{2}-\d{5}$/.test(r.JURS_TRACKING_ID)) ||
+      (r.JURIS_NAME === 'SUTTER COUNTY' && /^BLD20\d{2}-\d{4}$/.test(r.JURS_TRACKING_ID))
+    ) ||
+    r.UNIT_CAT !== 'SFD'
+  )
+    return null
+  if (
+    !day(r.BP_ISSUE_DT1) ||
+    !Number.isInteger(r.YEAR) ||
+    Number(r.BP_ISSUE_DT1.slice(0, 4)) !== r.YEAR
+  )
+    return null
+  if (r.CO_ISSUE_DT1 != null && (!day(r.CO_ISSUE_DT1) || r.CO_ISSUE_DT1 < r.BP_ISSUE_DT1))
+    throw Error('Inconsistent occupancy date')
+  return {
+    request_identifier: String(r._id),
+    tracking_id: r.JURS_TRACKING_ID,
+    issued: r.BP_ISSUE_DT1,
+  }
+}
+
+function site(r) {
+  if (typeof r.APN !== 'string' || !/^(?!00-000-000|99-999-999)\d{2}-\d{3}-\d{3}$/.test(r.APN))
+    throw Error('Missing or ambiguous permit APN')
+  const raw = /^([^,]+)(?:, ([A-Z][A-Z '-]+), CA(?: (95\d{3}(?:-\d{4})?))?)?$/.exec(
+    clean(r.STREET_ADDRESS),
+  )
+  if (!raw) throw Error('Invalid reported property address')
+  const parts = street(raw[1])
+  const std = /^([^,]+), ([A-Z][A-Z '-]+), CALIFORNIA, (95\d{3}(?:-\d{4})?)$/.exec(
+    clean(r.STD_ADDRESS),
+  )
+  if (
+    clean(r.STD_ADDRESS) &&
+    (!std ||
+      JSON.stringify(parts) !== JSON.stringify(street(std[1])) ||
+      (raw[2] && raw[2] !== std[2]) ||
+      (raw[3] && raw[3] !== std[3]))
+  )
+    throw Error('Conflicting standardized address')
+  if (!raw[2] && !std) throw Error('Missing permit locality')
+  const city = raw[2] || std[2],
+    zip = raw[3] || std?.[3] || ''
+  for (const value of [r.PROJECT_NAME, r.NOTES]) {
+    for (const m of clean(value).matchAll(
+      /\b(?:UNIT|APT|SUITE|STE|SPACE|SPC)\s*#?\s*(\d+[A-Z]?)\b/g,
+    ))
+      if (m[1] !== parts.unit_identifier) throw Error('Conflicting project unit')
+  }
+  return address(parts, city, zip)
+}
+function single(data, key) {
+  const rows = read(data, key.issued)
+  if (rows.length !== 1) throw Error('Missing or duplicate building permit')
+  const r = rows[0],
+    actual = identify(r)
+  if (!actual || Object.keys(actual).some((k) => actual[k] !== key[k]))
+    throw Error('Building permit identity mismatch')
+  return { r, address: site(r) }
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const list = input.captures.captures
+  const req = list[0]?.request,
+    q = req?.multiValueQueryString
+  if (
+    list.length !== 1 ||
+    list[0].type !== 'json' ||
+    list[0].path !== 'captures/permit.json' ||
+    Object.keys(req).length !== 3 ||
+    list[0].name !== 'permit' ||
+    req.url !== endpoint ||
+    req.method !== 'GET' ||
+    req.body != null ||
+    Object.keys(q).sort().join() !== 'filters,limit,resource_id'
+  )
+    throw Error('Expected HCD permit detail')
+  const filters = JSON.parse(q.filters[0])
+  const key = {
+    request_identifier: String(filters._id),
+    issued: filters.BP_ISSUE_DT1,
+    tracking_id: filters.JURS_TRACKING_ID,
+  }
+  const expected = query(key.issued, key)
+  if (
+    !day(key.issued) ||
+    !/^[1-9]\d{0,14}$/.test(key.request_identifier) ||
+    input.captures.request_identifier !== key.request_identifier ||
+    Object.keys(expected).some((k) => q[k]?.length !== 1 || q[k][0] !== expected[k][0])
+  )
+    throw Error('Conflicting HCD permit request')
+  const { r, address } = single(JSON.parse(await readCapture('permit')), key)
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + from + '_to_' + to })
+  async function emit(name, data) {
+    await writeJson(name, data)
+    await link(name + '_has_source_http_request', name, 'source_http_request')
+  }
+  await writeJson('source_http_request', req)
+  await link(
+    'source_http_request_has_source_document',
+    'source_http_request',
+    input.capture_documents.permit,
+  )
+  await emit('normalized_address', address)
+  // HCD's occupancy field can also mean other readiness, such as final inspection.
+  // It supports a completed status but does not identify a particular closing event.
+  const ready = r.CO_ISSUE_DT1 != null && r.NO_OTHER_FORMS_OF_READINESS === 1
+  const permit = r.JURS_TRACKING_ID
+  await emit('property_improvement', {
+    permit_number: permit,
+    permit_issue_date: r.BP_ISSUE_DT1,
+    improvement_status: ready ? 'Completed' : 'Permitted',
+    improvement_type: 'ResidentialConstruction',
+    completion_date: null,
+    contractor_type: null,
+  })
+  await link('property_improvement_has_address', 'property_improvement', 'normalized_address')
+  await emit('parcel', { parcel_identifier: r.APN })
+  await emit('property', {
+    parcel_identifier: r.APN,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
+    property_usage_type: 'Residential',
+    structure_form: 'SingleFamilyDetached',
+  })
+  await link('parcel_has_property_improvement', 'parcel', 'property_improvement')
+  await link('property_has_property_improvement', 'property', 'property_improvement')
+  await emit('file', {
+    name: r.JURIS_NAME + ' building permit ' + permit + ' in California HCD APR Table A2',
+    document_type: 'BuildingPermit',
+    original_url:
+      endpoint +
+      '?' +
+      Object.keys(expected)
+        .map((k) => k + '=' + encodeURIComponent(expected[k][0]))
+        .join('&'),
+  })
+  await link('property_improvement_has_file', 'property_improvement', 'file')
+}
