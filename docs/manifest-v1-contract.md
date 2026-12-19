@@ -46,7 +46,7 @@ states/<ST>/<County_Name>/
   - `sources.<source_id>` -> `sources/<source_id>/prepare/handler.js`
   - `transforms.<transform_id>` -> `transforms/<transform_id>/handler.js`
   - `datasets.<dataset_id>.assemble` (`<assembler_id>`) -> `assemblers/<assembler_id>/handler.js`
-- **No path traversal**: All logical IDs match `^[a-z][a-z0-9_-]{0,63}$` and forbid line breaks (`[\r\n]`), structurally preventing `.`, `..`, `/`, `\`, spaces, uppercase case collisions, line breaks, and NUL bytes. `states/`, `states/<ST>/`, and `states/<ST>/<County_Name>/` MUST NOT symlink or redirect outside their canonical repository location, and `manifest.yaml` plus every resolved handler path MUST stay strictly inside `states/<ST>/<County_Name>/` before reading (no symlink escaping the county directory).
+- **No path traversal**: All logical IDs match `^[a-z][a-z0-9_-]{0,63}$` and forbid line breaks (`[\r\n]`), structurally preventing `.`, `..`, `/`, `\`, spaces, uppercase case collisions, line breaks, and NUL bytes. `states/`, `states/<ST>/`, and `states/<ST>/<County_Name>/` MUST NOT symlink or redirect outside their canonical repository location, and `manifest.yaml` plus every resolved handler path MUST stay strictly inside `states/<ST>/<County_Name>/` before reading. Use regular files for the manifest and handlers. The CLI skips symlinks when it loads a checkout or an archive.
 - **No empty placeholder handlers**: Every declared `handler.js` file MUST exist and contain non-whitespace JavaScript implementing its required export(s).
 
 ---
@@ -98,8 +98,8 @@ sources (1..N) ──[1..* : 1..*]──▶ datasets (1..N) ──[1 : 1..*]─�
 
 | Rule ID | Layer | Requirement |
 | --- | --- | --- |
-| `YAML_SYNTAX` | Parse | Valid UTF-8 single-document YAML 1.2 mapping with no duplicate mapping keys at any level. |
-| `SCHEMA_VERSION` | Schema | Top-level `version` is required and MUST be integer `1` (not `"1"`, `2`, or boolean). |
+| `YAML_SYNTAX` | Parse | Valid UTF-8 single-document YAML 1.2 mapping without duplicate keys, anchors, aliases or explicit tags. Quote strings that spell true, false or null in any case. |
+| `SCHEMA_VERSION` | Schema | Top-level `version` is required and MUST be decimal integer `1` (not `"1"`, `2`, or boolean). |
 | `SCHEMA_REQUIRED_SECTIONS` | Schema | Top-level `sources`, `datasets`, `transforms`, and `publications` are all required non-empty objects. |
 | `SCHEMA_NO_EXTRA_FIELDS` | Schema | Unknown fields are forbidden on root, source, dataset, and transform objects (e.g., no `state`, `county`, `fallback`, `alternates`). |
 | `SCHEMA_LOGICAL_ID` | Schema | Every `source_id`, `dataset_id`, `transform_id`, and `assemble` ID MUST match `^[a-z][a-z0-9_-]{0,63}$` with no line breaks (`[\r\n]`). |

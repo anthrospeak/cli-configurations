@@ -65,17 +65,28 @@ class StrictYaml12Loader(yaml.SafeLoader):
     """YAML 1.2-like SafeLoader rejecting duplicate keys and YAML 1.1 yes/no/on/off
     booleans without mutating yaml.SafeLoader."""
 
-    yaml_implicit_resolvers = {
-        ch: [(tag, regexp) for tag, regexp in resolvers if tag != "tag:yaml.org,2002:bool"]
-        for ch, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
-    }
-    yaml_constructors = yaml.SafeLoader.yaml_constructors.copy()
+    # Only decimal integers, booleans and null have non-string meanings in v1.
+    # PyYAML's default numeric resolver also accepts 0x1 and 1.0 as version 1.
+    yaml_implicit_resolvers = {}
+
+    def compose_node(self, parent, index):
+        event = self.peek_event()
+        if event.anchor is not None or event.tag is not None:
+            raise yaml.YAMLError(f"anchors, aliases and tags are unsupported at {event.start_mark}")
+        return super().compose_node(parent, index)
 
 
 StrictYaml12Loader.add_implicit_resolver(
-    "tag:yaml.org,2002:bool",
-    re.compile(r"\A(?:true|True|TRUE|false|False|FALSE)\Z"),
-    list("tTfF"),
+    "tag:yaml.org,2002:bool", re.compile(r"(?ai)\A(?:true|false)\Z"), list("tTfF")
+)
+StrictYaml12Loader.add_implicit_resolver(
+    "tag:yaml.org,2002:null", re.compile(r"(?ai)\A(?:null|~|)\Z"), ["n", "N", "~", ""]
+)
+StrictYaml12Loader.add_implicit_resolver(
+    "tag:yaml.org,2002:int", re.compile(r"\A[+]?[0-9]+\Z"), list("+0123456789")
+)
+StrictYaml12Loader.add_constructor(
+    "tag:yaml.org,2002:int", lambda loader, node: int(node.value, 10)
 )
 
 
@@ -248,7 +259,7 @@ def _resolve_contained(
     except (OSError, RuntimeError) as exc:
         return None, ValidationError("LAYOUT_PATH_SAFETY", label, f"unresolvable path: {exc}")
     if not allow_symlink and (path.is_symlink() or resolved != path):
-        return None, ValidationError("LAYOUT_PATH_SAFETY", label, f"directory must not symlink/redirect ({resolved})")
+        return None, ValidationError("LAYOUT_PATH_SAFETY", label, f"path must not symlink/redirect ({resolved})")
     try:
         resolved.relative_to(container)
     except ValueError:
@@ -281,7 +292,7 @@ def validate_county_layout(
     manifest_path = county_dir / "manifest.yaml"
     if not manifest_path.exists() and not manifest_path.is_symlink():
         return [ValidationError("LAYOUT_HANDLER_FILES", "manifest.yaml", "missing manifest.yaml in county directory")]
-    manifest_resolved, err = _resolve_contained(manifest_path, county_dir, "manifest.yaml")
+    manifest_resolved, err = _resolve_contained(manifest_path, county_dir, "manifest.yaml", allow_symlink=False)
     if err or manifest_resolved is None:
         return [err] if err else []
     if manifest_resolved == county_dir or not manifest_resolved.is_file():
@@ -308,7 +319,7 @@ def validate_county_layout(
         if not handler_path.exists() and not handler_path.is_symlink():
             errors.append(ValidationError("LAYOUT_HANDLER_FILES", rel, "missing required handler.js"))
             continue
-        resolved, err = _resolve_contained(handler_path, county_dir, rel)
+        resolved, err = _resolve_contained(handler_path, county_dir, rel, allow_symlink=False)
         if err or resolved is None:
             if err:
                 errors.append(err)
@@ -399,6 +410,11 @@ def run_edge_case_tests(validator: Draft202012Validator) -> list[str]:
     base = (VALID_DIR / "minimal-direct.yaml").read_text(encoding="utf-8")
 
     cases = [
+        ("float-version", base.replace("version: 1", "version: 1.0", 1), "SCHEMA_VERSION"),
+        ("hex-version", base.replace("version: 1", "version: 0x1", 1), "SCHEMA_VERSION"),
+        ("explicit-tag", base.replace("County:", "!!str County:"), "YAML_SYNTAX"),
+        ("anchor", base.replace("sources:", "sources: &feeds", 1), "YAML_SYNTAX"),
+        ("plain-bool-key", base.replace("County:", "tRue:"), "YAML_SYNTAX"),
         ("boolean-version", base.replace("version: 1", "version: true", 1), "SCHEMA_VERSION"),
         ("uppercase-host", base.replace("assessor.example.org", "Assessor.Example.Org", 1), "SCHEMA_SOURCE_HOST"),
         ("host-with-port", base.replace("assessor.example.org", "assessor.example.org:443", 1), "SCHEMA_SOURCE_HOST"),
@@ -475,6 +491,10 @@ def run_layout_tests(validator: Draft202012Validator) -> list[str]:
         prep_handler.unlink()
         expect_rule("missing prepare handler", validate_county_layout(root, "AZ", "Pinal", validator), "LAYOUT_HANDLER_FILES")
 
+        prep_handler.symlink_to(tax_handler)
+        expect_rule("in-county handler symlink", validate_county_layout(root, "AZ", "Pinal", validator), "LAYOUT_PATH_SAFETY")
+        prep_handler.unlink()
+
         outside_js = write(root / "outside.js", "export async function fetch() {}\n")
         prep_handler.symlink_to(outside_js)
         expect_rule("escaping handler symlink", validate_county_layout(root, "AZ", "Pinal", validator), "LAYOUT_PATH_SAFETY")
@@ -483,6 +503,9 @@ def run_layout_tests(validator: Draft202012Validator) -> list[str]:
 
         # Symlinked manifest.yaml pointing outside county directory must fail LAYOUT_PATH_SAFETY before reading.
         outside_manifest = write(root / "outside-manifest.yaml", minimal_text)
+        manifest_file.unlink()
+        manifest_file.symlink_to(write(county_dir / "other.yaml", minimal_text))
+        expect_rule("in-county manifest symlink", validate_county_layout(root, "AZ", "Pinal", validator), "LAYOUT_PATH_SAFETY")
         manifest_file.unlink()
         manifest_file.symlink_to(outside_manifest)
         expect_rule("external manifest symlink", validate_county_layout(root, "AZ", "Pinal", validator), "LAYOUT_PATH_SAFETY")
