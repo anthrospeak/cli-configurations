@@ -2,18 +2,26 @@
 
 - Assign one subagent per county and reuse its findings. Prefer official APIs. Use NETR Online, Oracle and legacy scripts as leads. Flag blockers and large CSVs early.
 - For geoblocks use the approved Mac Studio proxy. Use the user's real Helium window for browser checks. Ask for CAPTCHA help and approval before accepting terms or enabling temporary debugging. Restore settings afterward.
-- Follow `states/<ST>/<County_Name>/<group>/<hostname>/{prepare,transform}/handler.js`. Keep identifiers as strings.
+- Supported county layouts (both keep identifiers as strings):
+  - **Legacy layout (preserved)**: `states/<ST>/<County_Name>/<group>/<hostname>/{prepare,transform}/handler.js`.
+  - **Opt-in Manifest v1 layout** (see [docs/manifest-v1-contract.md](docs/manifest-v1-contract.md)): `states/<ST>/<County_Name>/manifest.yaml` with `sources/<source_id>/prepare/handler.js`, `transforms/<transform_id>/handler.js`, and optional `assemblers/<assembler_id>/handler.js`. Legacy group folders may coexist during migration.
 
 ## Evidence rules
 
-- County, Tax and Sales_History use direct parcel fetch only. No list. Mortgage and Property_Improvement (permits) list by dates only. Pass each JSONL row byte-for-byte to fetch. Keep operator consent separate from data selection.
-- Keep handlers independent. Never look up another source, seed answers, join parcels or enrich inputs. Transform offline from that handler's own prepare ZIP alone.
+- County, Tax and Sales_History use direct parcel fetch only (no list), or `bulk` where an official county bulk export is split offline. Mortgage and Property_Improvement (permits) list by dates only. Pass each JSONL row byte-for-byte to fetch. Keep operator consent separate from data selection. Never add fallback or alternate sources.
+- Keep prepare handlers independent. Never look up another source, seed answers or enrich inputs during prepare.
+- Under Manifest v1:
+  - **Shared prepared archives**: multiple transforms may consume the same single-source dataset archive unchanged (passthrough, no extra fetch).
+  - **Explicit offline county assembly**: complementary sources (or a single bulk file that needs splitting) may be combined only by an explicit offline `assemblers/<assembler_id>/handler.js` declared on a dataset. Multiple sources require an assembler. No network access, no implicit matching of independent CSVs, no fabricated data; preserve identifier strings and capture provenance.
+  - **One archive per transform, many transforms per publication**: every transform runs offline from one prepared archive alone (never multi-archive transforms) and feeds exactly one canonical publication group. Many independent transforms may feed the same canonical publication group.
+- For legacy handlers, transform offline from that handler's own prepare ZIP alone.
 - Mortgage requires the original recorded mortgage or deed of trust. OCR only pages 1–4, including cover sheets. Stop at the last available page for shorter instruments. Extract the actual principal into `loan_amount` and all supported terms. Never substitute indexes, notices, summaries, tax estimates, credit limits or balances. Flag missing or conflicting amounts. Without the instrument, fail clearly.
 - Every fact and relationship needs evidence. Use only the record's property address. Never substitute a mailing address, jurisdiction or placeholder. Omit unsupported fields and links or fail if required.
 
 ## Verification and PRs
 
-1. Test five distinct properties per county, starting with recorded mortgages where possible. Test all available groups for the same property and unit. Select known test records outside the handlers. Never pass expected values to them. Run Elephant CLI prepare → offline transform with embedded captures → validate ZIP → hash → validate CAR → authorized IPFS upload. Exclude secrets and restricted data.
-2. Verify unchanged list inputs. Test normal, missing and conflicting evidence on every source and fallback. Reconcile every field, table row and in-scope PDF page with output. Map supported histories, units and relationships. Explain omissions and counts.
+1. **County PRs**: Test five distinct properties per county, starting with recorded mortgages where possible. Test all available groups for the same property and unit. Select known test records outside the handlers. Never pass expected values to them. Run Elephant CLI prepare → (offline assemble when declared) → offline transform with embedded captures → validate ZIP → hash → validate CAR → authorized IPFS upload. Exclude secrets and restricted data.
+2. Verify unchanged list inputs. Test normal, missing and conflicting evidence on every source. Reconcile every field, table row and in-scope PDF page with output. Map supported histories, units and relationships. Explain omissions and counts. When using `manifest.yaml`, also run `uv run scripts/validate-states-manifests.py`.
 3. Compare linked address CIDs after hashing. For each property, count a match if at least two groups have verified addresses and every available CID agrees, including every loan. Any difference is a mismatch. Ignore missing groups and exclude properties with fewer than two groups. Show full CIDs, differing fields and replays. Report source failures separately.
-4. Notify the user when all five sources are confirmed. Open one handlers-only PR per county using the [template](.github/pull_request_template.md). No tests, READMEs or sample data. Rerun affected pipelines and refresh proofs after fixes.
+4. Notify the user when all five sources are confirmed. Open one handlers-only PR per county using the [template](.github/pull_request_template.md). No tests, READMEs or sample data inside `states/`. Rerun affected pipelines and refresh proofs after fixes.
+5. **Infrastructure-only PRs** (schemas, docs, validation scripts, tests, CI workflows, templates with no `states/` handler changes): use the Infrastructure-only section of the [template](.github/pull_request_template.md) and report actual offline validation commands/results (`scripts/verify-manifest-v1.py`, `scripts/validate-states-manifests.py`, `tests/`). Do not run county mining or fabricate county verification or IPFS evidence.
