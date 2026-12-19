@@ -1,0 +1,174 @@
+// Richmond City Assessor, ProVal snapshot. The feature's property street
+// has no locality or ZIP. Parcel numbers are fixed-width, space-padded text.
+const url =
+  'https://services1.arcgis.com/k3vhq11XkBNeeOfM/arcgis/rest/services/AssessorProValLand_Publish/FeatureServer/0/query'
+const valid = (id) =>
+  typeof id === 'string' && /^[CEWNS](?!0{10}$)\d{10}$/.test(id)
+const query = (id) => ({
+  where: ["parcel_id='" + id + "'"],
+  outFields: ['*'],
+  returnGeometry: ['false'],
+  returnCentroid: ['true'],
+  outSR: ['4326'],
+  f: ['json'],
+})
+const clean = (s) => s?.trim().replace(/\s+/g, ' ').toUpperCase() || ''
+const positive = (n) => Number.isSafeInteger(n) && n > 0
+const invalid =
+  /\b(?:UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|TEST|MISSING|NOT PROVIDED|ADDRESS|NO SITE|NOT KNOWN|NO STREET|UNLOCATED|NOT APPLICABLE|NOT SET|UNLISTED|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|TBD|UNDEVELOPED|NOT LISTED|TBA|NONE|N A|NA|NULL|MULTIPLE|VARIOUS|PENDING|NONAME|X+|PO BOX|P O BOX|PARCEL|LOT|APT|UNIT|SUITE|STE|BLDG|TRLR)\b/
+function address(text) {
+  const line = clean(text).replace(/\.(?= |$)/g, '')
+  const unit =
+    /(?: (?:UNIT |APT |STE |SUITE |# ?))([A-Z0-9]+(?:-[A-Z0-9]+)?)$/.exec(line)
+  const parts = (unit ? line.slice(0, unit.index) : line).split(' ')
+  const number = parts.shift()
+  const direction = /^(?:[NS][EW]?|[EW])$/
+  const pre =
+    parts.length > 2 && direction.test(parts[0]) ? parts.shift() : null
+  const post =
+    parts.length > 2 && direction.test(parts.at(-1)) ? parts.pop() : null
+  const suffix = parts.pop()
+  const type =
+    {
+      ROAD: 'Rd',
+      STREET: 'St',
+      DRIVE: 'Dr',
+      LANE: 'Ln',
+      AVENUE: 'Ave',
+      COURT: 'Ct',
+      CIRCLE: 'Cir',
+      BOULEVARD: 'Blvd',
+      HIGHWAY: 'Hwy',
+      PLACE: 'Pl',
+      TERRACE: 'Ter',
+      PARKWAY: 'Pkwy',
+      TURNPIKE: 'Tpke',
+      TRAIL: 'Trl',
+    }[suffix] ||
+    'Rd St Dr Ln Ave Ct Cir Blvd Hwy Pl Ter Pkwy Tpke Trl Way Aly Mews Walk Plz Row Sq Loop Run Pike Path Rdg Park Grv Cres Pt'
+      .split(' ')
+      .find((t) => t.toUpperCase() === suffix)
+  const name = parts.join(' ')
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    !type ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    invalid.test(name) ||
+    parts.some((p) => direction.test(p)) ||
+    (unit && (invalid.test(unit[1]) || /^0+$/.test(unit[1])))
+  )
+    throw Error('Missing or ambiguous Richmond City situs')
+  return {
+    street_number: number,
+    street_name: name,
+    street_suffix_type: type,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    unit_identifier: unit?.[1] || null,
+    city_name: null,
+    county_name: 'Richmond city',
+    state_code: 'VA',
+    country_code: 'US',
+    postal_code: null,
+    plus_four_postal_code: null,
+    route_number: null,
+  }
+}
+function read(data, id) {
+  if (
+    !valid(id) ||
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    !data.features.length
+  )
+    throw Error('Missing or truncated Richmond City record')
+  const point = data.features[0].centroid
+  if (
+    data.spatialReference?.wkid !== 4326 ||
+    !point ||
+    !(
+      point.x > -77.61 &&
+      point.x < -77.38 &&
+      point.y > 37.44 &&
+      point.y < 37.61
+    ) ||
+    data.features.some(
+      (f) => f.centroid?.x !== point.x || f.centroid.y !== point.y,
+    )
+  )
+    throw Error('Missing or conflicting Richmond City location')
+  const location = {
+    latitude: point.y,
+    longitude: point.x,
+    lot: null,
+    block: null,
+    section: null,
+    range: null,
+    township: null,
+  }
+  const rows = data.features.map((f) => f.attributes)
+  const r = rows[0],
+    site = address(r.prop_street)
+  for (const x of rows) {
+    if (
+      x.parcel_id?.trim() !== id ||
+      !positive(x.lrsn) ||
+      !positive(x.gisParcelID) ||
+      x.lrsn !== r.lrsn ||
+      x.gisParcelID !== r.gisParcelID ||
+      JSON.stringify(address(x.prop_street)) !== JSON.stringify(site)
+    )
+      throw Error('Conflicting parcel or property street')
+  }
+
+  if (
+    rows.length !== 1 ||
+    !positive(r.OBJECTID) ||
+    !Number.isSafeInteger(r.eff_year) ||
+    !/^20\d\d0101$/.test(String(r.eff_year)) ||
+    !positive(r.tot) ||
+    [r.Land, r.Impr].some((n) => !Number.isSafeInteger(n) || n < 0) ||
+    r.Land + r.Impr !== r.tot
+  )
+    throw Error('Missing or conflicting assessment')
+  const tax = {
+    tax_year: Math.floor(r.eff_year / 10000),
+    property_land_amount: r.Land,
+    property_building_amount: r.Impr,
+    property_assessed_value_amount: r.tot,
+    period_start_date: null,
+    period_end_date: null,
+    monthly_tax_amount: null,
+  }
+
+  if (
+    r.ParcelID !== r.gisParcelID ||
+    r.asmt_date !== r.eff_year ||
+    clean(r.MultiPINLabel)
+  )
+    throw Error('Ambiguous assessment or multiple PINs')
+  return { site, tax, r, location }
+}
+
+export async function fetch({ input, params, tools }) {
+  const id = input?.parcel_id
+  if (
+    !valid(id) ||
+    Array.isArray(input) ||
+    !Object.hasOwn(input, 'parcel_id') ||
+    Object.keys(input).length !== 1 ||
+    Object.keys(params ?? {}).length
+  )
+    throw Error('Only a Richmond City parcel_id string is accepted')
+  const reply = await tools.http.request({
+    url,
+    method: 'GET',
+    multiValueQueryString: query(id),
+  })
+  if (reply.status !== 200) throw Error('ProVal HTTP ' + reply.status)
+  read(reply.json(), id)
+  await tools.capture.save('parcel', reply)
+}
