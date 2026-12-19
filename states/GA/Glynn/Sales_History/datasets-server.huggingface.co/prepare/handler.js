@@ -1,0 +1,268 @@
+const url = 'https://datasets-server.huggingface.co/filter';
+// RealEstateDataset.com, U.S. Property Records 2026-12, CC BY-NC 4.0.
+// https://creativecommons.org/licenses/by-nc/4.0/
+// Selected parcels, normalized situs and categories, withheld ambiguous prices.
+// The public mirror indexes part of the national snapshot. A hit gives one
+// lagged last sale. A miss is not evidence that no sale occurred.
+const dataset = 'realestatedataset/us-property-records';
+const valid = (id) => typeof id === 'string' && /^0[1-9]\d{5}$/.test(id);
+const query = (id) => ({
+  dataset: [dataset],
+  config: ['default'],
+  split: ['train'],
+  where: ['"county_fips"=\'13127\' AND "parcel_apn"=\'' + id + "'"],
+  length: ['2'],
+});
+// Count only. Do not download other parcels or use the result to add any facts.
+function countQuery(a) {
+  return {
+    dataset: [dataset],
+    config: ['default'],
+    split: ['train'],
+    where: [
+      `"county_fips"='13127' AND "last_sold_date"='${a.last_sold_date}' AND "last_sold_price"=${a.last_sold_price}`,
+    ],
+    length: ['0'],
+  };
+}
+function saleCount(data) {
+  if (
+    data.error ||
+    !Array.isArray(data.rows) ||
+    data.rows.length ||
+    (data.dataset != null && data.dataset !== dataset) ||
+    (data.config != null && data.config !== 'default') ||
+    (data.split != null && data.split !== 'train') ||
+    !Number.isSafeInteger(data.num_rows_total) ||
+    data.num_rows_total < 1
+  )
+    throw Error('Missing or conflicting sale count');
+  return data.num_rows_total;
+}
+// Reject conflicting place codes. Never supply either field from the other.
+function supportedPlace(city, zip) {
+  const codes = {
+    BRUNSWICK: ['31520', '31523', '31525'],
+    'SAINT SIMONS ISLAND': ['31522'],
+    'ST SIMONS ISLAND': ['31522'],
+    'SEA ISLAND': ['31561'],
+    'JEKYLL ISLAND': ['31527'],
+    WAVERLY: ['31565'],
+  };
+  return codes[city.trim().toUpperCase()]?.includes(zip);
+}
+function select(data, id) {
+  const result = data.rows?.[0],
+    a = result?.row;
+  if (
+    !valid(id) ||
+    data.error ||
+    (data.dataset != null && data.dataset !== dataset) ||
+    (data.config != null && data.config !== 'default') ||
+    (data.split != null && data.split !== 'train') ||
+    data.num_rows_total !== 1 ||
+    data.rows?.length !== 1 ||
+    result.truncated_cells?.length !== 0 ||
+    !Array.isArray(data.rows) ||
+    !/^stp_[A-Za-z0-9]+$/.test(a?.id ?? '') ||
+    (a.unit != null && typeof a.unit !== 'string') ||
+    a.parcel_apn !== id ||
+    a.county_fips !== '13127' ||
+    a.state !== 'GA' ||
+    typeof a.street !== 'string' ||
+    !/^[1-9]\d*[a-z]? +[a-z0-9]/i.test(a.street.trim()) ||
+    !a.street.trim() ||
+    typeof a.city !== 'string' ||
+    !a.city.trim() ||
+    typeof a.zip !== 'string' ||
+    !supportedPlace(a.city, a.zip) ||
+    typeof a.id !== 'string' ||
+    !Array.isArray(result.truncated_cells) ||
+    !['unit', 'property_type', 'year_built', 'sqft', 'lot_sqft', 'heating_type',
+      'central_air', 'last_sold_date', 'last_sold_price'].every(k => Object.hasOwn(a, k)) ||
+    ![null, true, false].includes(a.central_air)
+  )
+    throw Error(
+      'Missing, truncated, ambiguous or conflicting Glynn property record',
+    );
+  const date = a.last_sold_date,
+    price = a.last_sold_price;
+  if (
+    typeof date !== 'string' ||
+    date < '1800-01-01' ||
+    ['1899-12-30', '1900-01-01'].includes(date) ||
+    date > '2026-06-03' || // Last eligible sale in release 2026-12.
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    new Date(date).toISOString().slice(0, 10) !== date ||
+    (price !== null && (!Number.isSafeInteger(price) || price <= 0))
+  )
+    throw Error('Missing or invalid recorded sale');
+  return a;
+}
+
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+const invalid =
+  /\b(?:REDACTED|UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|T B D|T\.B\.D|TEST|MISSING|NOT PROVIDED|ADDRESS|NO SITE|NOT KNOWN|NO STREET|UNLOCATED|NOT APPLICABLE|NOT SET|UNLISTED|N\.A|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|NO ADDRESS|TBD|TBA|NONE|N A|NA|NULL|AND|OR|MULTIPLE|VARIOUS|PENDING|NONAME|X+)\b/;
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
+const types =
+  'Aly Ave Blf Blvd Bnd Cir Crst Ct Cv Dr Fls Gln Grv Hl Holw Hwy Byp Knl Ln Lndg Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Spur Sq St Ter Trce Trl Vis Vw Walk Way Xing'.split(
+    ' ',
+  );
+const suffix = (s) =>
+  ({
+    COVE: 'Cv',
+    ROAD: 'Rd',
+    DRIVE: 'Dr',
+    LANE: 'Ln',
+    STREET: 'St',
+    TRAIL: 'Trl',
+    COURT: 'Ct',
+    CIRCLE: 'Cir',
+    PARKWAY: 'Pkwy',
+    AVENUE: 'Ave',
+    HIGHWAY: 'Hwy',
+    PLACE: 'Pl',
+    BOULEVARD: 'Blvd',
+  })[s] || types.find((t) => t.toUpperCase() === s);
+function address(number, pre, name, type, post, unit, city, zip, state = 'GA') {
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    !/[A-Z]/.test(name) || /\b(?:RD|CT|LN|DR|AVE|ST|HWY|WAY|CIR|PL|TRL) +\d/.test(name) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    [name, unit, city].some((x) => invalid.test(x.replaceAll('.', ''))) ||
+    /\b(?:P O BOX|PO BOX|PARCEL|LOT|APT|UNIT|SUITE|STE|BLDG|TRLR|N|E|S|W|NE|NW|SE|SW)\b/.test(
+      name,
+    ) ||
+    (type && !suffix(type)) ||
+    (!type &&
+      !/\b(?:POINTE|BROADWAY)$/.test(name) &&
+      !/^(?:GA |US |GEORGIA )?(?:HWY|HIGHWAY|ROUTE) \d+[A-Z]?$/.test(name)) ||
+    (pre && !direction.test(pre)) ||
+    (post && !direction.test(post)) ||
+    /^(?:UNIT|APT|SUITE|STE|LOT|BLDG)$/.test(unit) ||
+    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
+    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    (zip && !/^\d{5}(-\d{4})?$/.test(zip))
+  )
+    throw Error('Missing, conflicting or unsupported address');
+  return {
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null,
+    street_suffix_type: suffix(type) || null,
+    unit_identifier: unit || null,
+    city_name: city || null,
+    state_code: state,
+    country_code: 'US',
+    postal_code: zip?.slice(0, 5) || null,
+    plus_four_postal_code: zip?.slice(6) || null,
+    route_number:
+      /^(?:GA |US |GEORGIA )?(?:HWY|HIGHWAY|ROUTE) (\d+[A-Z]?)$/.exec(
+        name,
+      )?.[1] ?? null,
+  };
+}
+
+function siteOf(a) {
+  // The street sometimes repeats the separate unit. Check both before splitting the street.
+  const line = clean(a.street);
+  const marker =
+    /(?:^| )(?:UNIT |SUITE |STE |APT |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)?)$/;
+  if (/\b(?:HWY|HIGHWAY|ROUTE) #/.test(line))
+    throw Error('Ambiguous highway or unit number');
+  const inline = marker.exec(line);
+  const separate = clean(a.unit);
+  const unit = marker.exec(separate)?.[1] || separate;
+  if (/^[A-Z]-[A-Z]$|^\d+-\d+$/.test(unit || inline?.[1] || ''))
+    throw Error('Possible range of units');
+  if (inline && separate && inline[1] !== unit)
+    throw Error('Conflicting site units');
+  if (
+    separate &&
+    !/^(?:(?:UNIT |SUITE |STE |APT |# ?))?[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(
+      separate,
+    )
+  )
+    throw Error('Ambiguous site unit');
+  const words = line.replace(marker, '').split(' '),
+    number = words.shift();
+  const pre = direction.test(words[0]) && words.length > 2 ? words.shift() : '';
+  const post =
+    direction.test(words.at(-1)) && words.length > 2 ? words.pop() : '';
+  const type = suffix(words.at(-1)) ? words.pop() : '';
+  const site = {
+    ...address(
+      number,
+      pre,
+      words.join(' '),
+      type,
+      post,
+      unit || inline?.[1] || '',
+      clean(a.city),
+      a.zip,
+      a.state,
+    ),
+    county_name: 'Glynn',
+  };
+  const latitude = a.lat,
+    longitude = a.lng;
+  // Sanity check against the rounded-out Glynn County extent.
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude))
+    throw Error('Invalid property coordinates');
+  if (
+    !(
+      latitude >= 31.0100 &&
+      latitude <= 31.4540 &&
+      longitude >= -81.7836 &&
+      longitude <= -81.2670
+    )
+  )
+    throw Error('Missing or inconsistent Glynn coordinates');
+  return { site, latitude, longitude };
+}
+
+export async function fetch({ input, params, tools }) {
+  const raw = input?.parcel_id;
+  const id = typeof raw === 'string' && /^0[1-9]-?\d{5}$/.test(raw)
+    ? raw.replace('-', '') : null;
+  if (
+    typeof id !== 'string' ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    Object.keys(params ?? {}).length ||
+    !valid(id)
+  )
+    throw Error('Expected only a Glynn parcel_id string');
+
+  async function get(q) {
+    const request = { url, method: 'GET', multiValueQueryString: q };
+    let response = await tools.http.request(request);
+    // On a cold index the viewer can spend a request loading the dataset.
+    for (
+      let retry = 0;
+      retry < 2 &&
+      response.status === 503 &&
+      response.json().error?.includes('index is loading');
+      retry++
+    )
+      response = await tools.http.request(request);
+    if (response.status !== 200)
+      throw Error('Property dataset HTTP ' + response.status);
+    return response;
+  }
+  const record = await get(query(id));
+  const a = select(record.json(), id);
+  siteOf(a);
+  await tools.capture.save('record', record);
+  if (a.last_sold_price !== null) {
+    const count = await get(countQuery(a));
+    saleCount(count.json());
+    await tools.capture.save('count', count);
+  }
+}
