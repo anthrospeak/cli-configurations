@@ -1,0 +1,394 @@
+const url = 'https://datasets-server.huggingface.co/filter';
+// RealEstateDataset.com, U.S. Property Records 2026-12, CC BY-NC 4.0.
+// https://creativecommons.org/licenses/by-nc/4.0/
+// Selected parcels, normalized situs and categories, withheld ambiguous prices.
+// The public mirror indexes part of the national snapshot. A hit gives one
+// lagged last sale. A miss is not evidence that no sale occurred.
+const dataset = 'realestatedataset/us-property-records';
+const valid = (id) =>
+  typeof id === 'string' &&
+  /^(?![0 ]+$)\d{3}[A-Z ]?\d{3}(?:[A-Z]?\d{1,5}|[A-Z])?$/.test(id);
+// Keep the original APN spacing, including internal padding.
+const query = (id) => ({
+  dataset: [dataset],
+  config: ['default'],
+  split: ['train'],
+  where: ['"county_fips"=\'13137\' AND "parcel_apn"=\'' + id + "'"],
+  length: ['2'],
+});
+// Count only. Do not download other parcels or use the result to add any facts.
+function countQuery(a) {
+  return {
+    dataset: [dataset],
+    config: ['default'],
+    split: ['train'],
+    where: [
+      `"county_fips"='13137' AND "last_sold_date"='${a.last_sold_date}' AND "last_sold_price"=${a.last_sold_price}`,
+    ],
+    length: ['0'],
+  };
+}
+function saleCount(data) {
+  if (
+    data.error ||
+    !Array.isArray(data.rows) ||
+    data.rows.length ||
+    (data.dataset != null && data.dataset !== dataset) ||
+    (data.config != null && data.config !== 'default') ||
+    (data.split != null && data.split !== 'train') ||
+    !Number.isSafeInteger(data.num_rows_total) ||
+    data.num_rows_total < 1
+  )
+    throw Error('Missing or conflicting sale count');
+  return data.num_rows_total;
+}
+// Reject conflicting place codes. Never supply either field from the other.
+function supportedPlace(city, zip) {
+  const codes = {
+    CLARKESVILLE: ['30523'],
+    CORNELIA: ['30531'],
+    DEMOREST: ['30535'],
+    'MOUNT AIRY': ['30563'],
+    'MT AIRY': ['30563'],
+    ALTO: ['30510'],
+    BALDWIN: ['30511'],
+    TOCCOA: ['30577'],
+    'SAUTEE NACOOCHEE': ['30571'],
+    LULA: ['30554'],
+  };
+  return codes[city.trim().toUpperCase()]?.includes(zip) === true;
+}
+function select(data, id) {
+  const result = data.rows?.[0],
+    a = result?.row;
+  if (
+    !valid(id) ||
+    data.error ||
+    (data.dataset != null && data.dataset !== dataset) ||
+    (data.config != null && data.config !== 'default') ||
+    (data.split != null && data.split !== 'train') ||
+    data.num_rows_total !== 1 ||
+    data.rows?.length !== 1 ||
+    !Array.isArray(result?.truncated_cells) ||
+    result.truncated_cells.length !== 0 ||
+    !Array.isArray(data.rows) ||
+    !a ||
+    !/^stp_[A-Za-z0-9]+$/.test(a?.id ?? '') ||
+    (a.unit != null && typeof a.unit !== 'string') ||
+    a.parcel_apn !== id ||
+    a.county_fips !== '13137' ||
+    a.state !== 'GA' ||
+    typeof a.street !== 'string' ||
+    !/^[1-9]\d*[a-z]? +[a-z0-9]/i.test(a.street.trim()) ||
+    /[\r\n]/.test(a.street) ||
+    typeof a.city !== 'string' ||
+    !a.city.trim() ||
+    typeof a.zip !== 'string' ||
+    !supportedPlace(a.city, a.zip) ||
+    !Object.hasOwn(a, 'unit') ||
+    !Object.hasOwn(a, 'heating_type') ||
+    (a.heating_type != null && typeof a.heating_type !== 'string') ||
+    ![true, false, null].includes(a.central_air)
+  )
+    throw Error(
+      'Missing, truncated, ambiguous or conflicting Habersham property record',
+    );
+  const date = a.last_sold_date,
+    price = a.last_sold_price;
+  if (
+    typeof date !== 'string' ||
+    date < '1800-01-01' ||
+    ['1899-12-30', '1900-01-01'].includes(date) ||
+    date > '2026-06-03' || // Last eligible sale in release 2026-12.
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    new Date(date).toISOString().slice(0, 10) !== date ||
+    (price !== null && (!Number.isSafeInteger(price) || price < 1000))
+  )
+    throw Error('Missing or invalid recorded sale');
+  return a;
+}
+
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+const invalid =
+  /\b(?:REDACTED|UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|UNKN|UNSPECIFIED|UNDEVELOPED|UNLOCATED|NO SITUS|NOT ON FILE|NOT LISTED|TO BE DETERMINED|T B D|T\.B\.D|TEST|MISSING|NOT PROVIDED|ADDRESS|NO SITE|NOT KNOWN|NO STREET|UNLOCATED|NOT APPLICABLE|NOT SET|UNLISTED|N\.A|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|NO ADDRESS|TBD|TBA|NONE|N A|NA|NULL|MULTIPLE|VARIOUS|PENDING|NONAME|X+)\b/;
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
+const types =
+  'Ave Blf Blvd Bnd Cir Crst Ct Cv Dr Fls Gln Grv Hl Holw Hwy Byp Knl Ln Lndg Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Spur Sq St Ter Trce Trl Vis Vw Walk Way Xing'.split(
+    ' ',
+  );
+const suffix = (s) =>
+  ({
+    COVE: 'Cv',
+    ROAD: 'Rd',
+    DRIVE: 'Dr',
+    LANE: 'Ln',
+    STREET: 'St',
+    TRAIL: 'Trl',
+    COURT: 'Ct',
+    CIRCLE: 'Cir',
+    PARKWAY: 'Pkwy',
+    AVENUE: 'Ave',
+    HIGHWAY: 'Hwy',
+    PLACE: 'Pl',
+    BOULEVARD: 'Blvd',
+  })[s] || types.find((t) => t.toUpperCase() === s);
+function address(number, pre, name, type, post, unit, city, zip, state = 'GA') {
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    !/[A-Z]/.test(name) ||
+    /\b\d+ +(?:[A-Z]+ +)*(?:RD|ST|AVE|DR|LN|CT|CIR|WAY)\b/.test(name) ||
+    /^(?:STREET|ROAD|DRIVE|LANE|HIGHWAY|UNKN|TBD|TO BE DETERMINED|NOT ON FILE|UNSPECIFIED|NO SITUS|NOT LOCATED)$/.test(
+      name,
+    ) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    [name, unit, city].some((x) => invalid.test(x.replaceAll('.', ''))) ||
+    /\b(?:P O BOX|PO BOX|TRACT|SPACE|APARTMENT|FLOOR|ROOM|RM|P O B|PARCEL|LOT|APT|UNIT|SUITE|STE|BLDG|TRLR|N|E|S|W|NE|NW|SE|SW)\b/.test(
+      name,
+    ) ||
+    (type && !suffix(type)) ||
+    (!type &&
+      !/\b(?:POINTE|BROADWAY)$/.test(name) &&
+      !/^(?:GA |US |STATE |GEORGIA )?(?:HWY|HIGHWAY|ROUTE) \d+[A-Z]?$/.test(name)) ||
+    (pre && !direction.test(pre)) ||
+    (post && !direction.test(post)) ||
+    /^(?:UNIT|APT|SUITE|STE|LOT|BLDG)$/.test(unit) ||
+    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
+    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    (zip && !/^\d{5}(-\d{4})?$/.test(zip))
+  )
+    throw Error('Missing, conflicting or unsupported address');
+  return {
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null,
+    street_suffix_type: suffix(type) || null,
+    unit_identifier: unit || null,
+    city_name: city || null,
+    state_code: state,
+    country_code: 'US',
+    postal_code: zip?.slice(0, 5) || null,
+    plus_four_postal_code: zip?.slice(6) || null,
+    route_number:
+      /^(?:GA |US |STATE |GEORGIA )?(?:HWY|HIGHWAY|ROUTE) (\d+[A-Z]?)$/.exec(
+        name,
+      )?.[1] ?? null,
+  };
+}
+
+function siteAddress(a) {
+  // The street sometimes repeats the separate unit. Check both before splitting the street.
+  const line = clean(a.street);
+  if (/[\r\n]/.test(a.unit || '') || /\b(?:LOT|TRACT)\b/i.test(a.unit || ''))
+    throw Error('Ambiguous lot or unit');
+  const marker =
+    /(?:^| )(?:UNIT |SUITE |STE |APT |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)?)$/;
+  if (/\b(?:HWY|HIGHWAY|ROUTE) #/.test(line))
+    throw Error('Ambiguous highway or unit number');
+  const inline = marker.exec(line);
+  const separate = clean(a.unit);
+  const unit = marker.exec(separate)?.[1] || separate;
+  if (inline && separate && inline[1] !== unit)
+    throw Error('Conflicting site units');
+  if (
+    separate &&
+    !/^(?:(?:UNIT |SUITE |STE |APT |# ?))?[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(
+      separate,
+    )
+  )
+    throw Error('Ambiguous site unit');
+  const words = line.replace(marker, '').split(' '),
+    number = words.shift();
+  const pre = direction.test(words[0]) && words.length > 2 ? words.shift() : '';
+  const post =
+    direction.test(words.at(-1)) && words.length > 2 ? words.pop() : '';
+  const type = suffix(words.at(-1)) ? words.pop() : '';
+  const site = {
+    ...address(
+      number,
+      pre,
+      words.join(' '),
+      type,
+      post,
+      unit || inline?.[1] || '',
+      clean(a.city),
+      a.zip,
+      a.state,
+    ),
+    county_name: 'Habersham',
+  };
+  return site;
+}
+function propertyData(a) {
+  const latitude = a.lat,
+    longitude = a.lng;
+  // Sanity check against the rounded-out TIGERweb extent for FIPS 13137.
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude))
+    throw Error('Invalid property coordinates');
+  if (
+    !(
+      latitude >= 34.43171 &&
+      latitude <= 34.82774 &&
+      longitude >= -83.68170 &&
+      longitude <= -83.33817
+    )
+  )
+    throw Error('Missing or inconsistent Habersham coordinates');
+  const types = {
+    single_family: 'SingleFamily',
+    townhouse: 'Townhouse',
+    multi_family: 'MultipleFamily',
+    manufactured: 'ManufacturedHome',
+    apartment: 'Apartment',
+    condo: 'Condominium',
+    coop: 'Cooperative',
+    land: 'LandParcel',
+  };
+  const fields = {
+    parcel_identifier: a.parcel_apn,
+    property_type: types[a.property_type],
+    property_legal_description_text: null,
+  };
+  if (
+    typeof a.property_type !== 'string' ||
+    !Object.hasOwn(types, a.property_type)
+  )
+    throw Error('Unsupported property type');
+  if (a.property_type !== 'land') fields.property_usage_type = 'Residential';
+  if (a.year_built !== null) {
+    if (
+      !Number.isInteger(a.year_built) ||
+      !/^[12]\d{3}$/.test(a.year_built) ||
+      a.year_built < 1700 ||
+      a.year_built > 2026
+    )
+      throw Error('Invalid construction year');
+    fields.property_structure_built_year = Number(a.year_built);
+  }
+  if (a.sqft !== null) {
+    if (!Number.isSafeInteger(a.sqft) || a.sqft <= 0)
+      throw Error('Invalid living area');
+    fields.livable_floor_area = String(a.sqft);
+  }
+  if (
+    a.lot_sqft !== null &&
+    (!Number.isSafeInteger(a.lot_sqft) || a.lot_sqft < 1)
+  )
+    throw Error('Invalid lot area');
+  return { fields, latitude, longitude };
+}
+function writer({ writeRelationship, writeJson, input }, capture) {
+  const req = 'source_http_request';
+  const link = (type, from, to) =>
+    writeRelationship({ name: [type, from, to].join('_'), type, from, to });
+  async function entity(type, data, index = '') {
+    const name = type + index;
+    await writeJson(name, data);
+    await link(type + '_has_source_http_request', name, req);
+    return name;
+  }
+  async function property(fields, site, location, name, original_url) {
+    await writeJson(req, capture.request);
+    const doc = input.capture_documents?.[capture.name];
+    if (!doc) throw Error('Missing embedded record');
+    await link('source_http_request_has_source_document', req, doc);
+    await entity('property', fields);
+    await link(
+      'property_has_address',
+      'property',
+      await entity('normalized_address', site),
+    );
+    if (location)
+      await link(
+        'property_has_location',
+        'property',
+        await entity('location', location),
+      );
+    await link(
+      'property_has_file',
+      'property',
+      await entity('file', { name, original_url, file_format: null }),
+    );
+  }
+  return { property, link, entity };
+}
+
+export async function handler(ctx) {
+  function read(c, name, expected) {
+    const q = c?.request?.multiValueQueryString;
+    if (
+      c?.name !== name ||
+      c.request?.method !== 'GET' ||
+      c.request.url !== url ||
+      c.request.body != null ||
+      !q ||
+      Object.keys(q).length !== Object.keys(expected).length ||
+      Object.keys(expected).some(
+        (k) =>
+          !Array.isArray(q[k]) ||
+          q[k].length !== 1 ||
+          q[k][0] !== expected[k][0],
+      )
+    )
+      throw Error('Unexpected Habersham property capture');
+    return JSON.parse(ctx.readCaptureBytes(name).toString());
+  }
+  const captures = ctx.input.captures.captures;
+  const c = captures.find((x) => x.name === 'record'),
+    count = captures.find((x) => x.name === 'count');
+  const q = c?.request?.multiValueQueryString;
+  const id = /"parcel_apn"='([A-Z0-9 ]+)'$/.exec(q?.where?.[0])?.[1];
+  if (!valid(id)) throw Error('Unexpected parcel query');
+  const a = select(read(c, 'record', query(id)), id);
+  const priced = a.last_sold_price !== null;
+  if (captures.length !== (priced ? 2 : 1))
+    throw Error('Unexpected number of captures');
+  // Suppress potentially pooled consideration when the same date and amount recur.
+  const unique = priced && saleCount(read(count, 'count', countQuery(a))) === 1;
+  const href =
+    url +
+    '?' +
+    Object.entries(q)
+      .map(([k, v]) => k + '=' + encodeURIComponent(v[0]).replace(/'/g, '%27'))
+      .join('&');
+  const site = siteAddress(a);
+  const { fields, latitude, longitude } = propertyData(a);
+  const { property, entity, link } = writer(ctx, c);
+  await property(
+    fields,
+    site,
+    {
+      latitude,
+      longitude,
+      lot: null,
+      block: null,
+      section: null,
+      range: null,
+      township: null,
+    },
+    'RealEstateDataset.com Habersham County GA 2026-12 (CC BY-NC 4.0)',
+    href,
+  );
+  const sale = { ownership_transfer_date: a.last_sold_date };
+  if (unique) sale.purchase_price_amount = a.last_sold_price;
+  await link(
+    'property_has_sales_history',
+    'property',
+    await entity('sales_history', sale),
+  );
+  await link('sales_history_has_file', 'sales_history', 'file');
+  if (count) {
+    const name = 'source_http_request_count';
+    const doc = ctx.input.capture_documents?.count;
+    if (!doc) throw Error('Missing embedded sale count');
+    await ctx.writeJson(name, count.request);
+    await link('source_http_request_has_source_document', name, doc);
+    await link('sales_history_has_source_http_request', 'sales_history', name);
+  }
+}
