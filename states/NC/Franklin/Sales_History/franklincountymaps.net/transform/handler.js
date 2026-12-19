@@ -1,0 +1,193 @@
+// Franklin OperationalLayers. Both requests take the original PIN directly.
+const root = 'https://franklincountymaps.net/arcgis/rest/services/OperationalLayers/MapServer/'
+const layers = { parcel: 0, site: 1 }
+const clean = (v) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+const valid = (id) =>
+  typeof id === 'string' && /^(?!0000-00-0000|9999-99-9999)\d{4}-\d{2}-\d{4}$/.test(id)
+function query(id) {
+  return {
+    where: ["PIN='" + id + "'"],
+    outFields: ['*'],
+    returnGeometry: ['true'],
+    outSR: ['4326'],
+    f: ['json'],
+  }
+}
+function extract(data, k, id) {
+  const f = data.features?.[0]
+  if (
+    !valid(id) ||
+    data.error ||
+    data.exceededTransferLimit ||
+    data.features?.length !== 1 ||
+    f?.attributes?.PIN !== id ||
+    !Number.isSafeInteger(f.attributes.OBJECTID) ||
+    data.spatialReference?.wkid !== 4326 ||
+    !f.geometry
+  )
+    throw Error('Expected exactly one Franklin ' + k + ' matching this PIN')
+  return f
+}
+function verify({ parcel, site }) {
+  const p = parcel.attributes,
+    s = site.attributes,
+    city = clean(s.Post_Comm).toUpperCase()
+  if (
+    !/^(?!000000|999999)\d{6}$/.test(p.PARID) ||
+    p.CUR !== 'Y' ||
+    !clean(p.ALTID) ||
+    clean(p.ALTID) !== clean(s.PID) ||
+    s.State !== 'NC' ||
+    !Number.isSafeInteger(s.Add_Number) ||
+    clean(s.AddNum_Suf) ||
+    !clean(s.L_FullName) ||
+    clean(s.L_FullAddress) !== s.Add_Number + ' ' + clean(s.L_FullName) ||
+    !/^27\d{3}$/.test(s.Post_Code) ||
+    (s.LOT_NO && p.SUBLOT && clean(s.LOT_NO) !== clean(p.SUBLOT))
+  )
+    throw Error('Inconsistent or ambiguous Franklin map record')
+  return { ...address(clean(s.L_FullAddress), city, 'NC', s.Post_Code, ''), county_name: 'Franklin' }
+}
+function sale(p) {
+  if (!Number.isSafeInteger(p.SALEDT) || p.SALEDT % 86400000 !== 0)
+    throw Error('Missing or incomplete GIS sale date')
+  const iso = new Date(p.SALEDT).toISOString().slice(0, 10)
+  if (iso < '1901-01-01' || iso === '1970-01-01' || iso > '2100-01-01')
+    throw Error('Invalid GIS sale date')
+  // PRICE is unqualified and this layer has no parcel allocation indicator.
+  return { ownership_transfer_date: iso }
+}
+function address(line, city, state, postal, unit) {
+  const bad =
+    /\b(?:UNASSIGNED|TBD|NO NAME|UNKNOWN|UNNAMED|UNAVAILABLE|NONE|NA|NULL|MISSING|UNDEFINED|TEST|VARIOUS|MULTIPLE|VACANT|NOT ASSIGNED|ADDRESS|REDACTED|UNDETERMINED|NOT AVAILABLE|UNK|X+)\b/i
+  const m = /^([1-9]\d{0,5}[A-Z]?) ([A-Z0-9][A-Z0-9 '.-]+)$/.exec(line)
+  const zip = /^(\d{5})(?:-(\d{4})?)?$/.exec(postal)
+  if (
+    !m ||
+    /^99999/.test(m[1]) ||
+    bad.test(line + ' ' + city + ' ' + unit) ||
+    !zip ||
+    /^(00000|99999)$/.test(zip[1]) ||
+    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    !/^(?:[A-Z0-9]+(?:-[A-Z0-9]+)?)?$/.test(unit) ||
+    /\b(?:APT|UNIT|STE|SUITE|BLDG|LOT|PO BOX|P O BOX|AND|OR)\b/.test(m[2])
+  )
+    throw Error('Missing or ambiguous address')
+  const tokens = m[2].split(' ')
+  const dir = (x) => /^(N|E|S|W|NE|NW|SE|SW)$/.test(x)
+  const post = dir(tokens.at(-1)) ? tokens.pop() : null
+  const suffix =
+    'Rd St Ct Ave Cir Dr Blvd Ln Trl Way Pl Ter Pkwy Hwy Cv Pt Bnd Trce Pass Walk Path Run Xing Sq Loop Gln Plz Ests Rdg'
+      .split(' ')
+      .find((s) => s.toUpperCase() === tokens.at(-1))
+  if (!suffix) throw Error('Unresolved street suffix or unit')
+  tokens.pop()
+  const pre = dir(tokens[0]) ? tokens.shift() : null
+  const name = tokens.join(' ')
+  if (
+    !/[A-Z]/.test(name) ||
+    tokens.some(dir) ||
+    tokens.some((x) => /^(?:RD|STREET|DR|LN|CT|AVE)$/.test(x))
+  )
+    throw Error('Ambiguous street')
+  return {
+    street_number: m[1],
+    street_name: name,
+    street_suffix_type: suffix,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    unit_identifier: unit || null,
+    city_name: city || null,
+    state_code: state,
+    postal_code: zip[1],
+    plus_four_postal_code: zip[2] || null,
+    route_number: null,
+    country_code: 'US',
+  }
+}
+function point(longitude, latitude) {
+  if (
+    !Number.isFinite(longitude) ||
+    !Number.isFinite(latitude) ||
+    latitude < 35.7 ||
+    latitude > 36.6 ||
+    longitude < -79 ||
+    longitude > -77.7
+  )
+    throw Error('Outside Franklin map extent')
+  return { latitude, longitude }
+}
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + type + '_' + from + '_' + to })
+  async function entity(type, name, data, ...keys) {
+    await writeJson(name, data)
+    for (const key of keys)
+      await link(type + '_has_source_http_request', name, 'source_http_request_' + key)
+  }
+  const caps = input.captures.captures,
+    records = {}
+  let id
+  if (caps.length !== 2) throw Error('Expected both map captures')
+  for (const [key, n] of Object.entries(layers)) {
+    const req = caps.find((c) => c.name === key)?.request,
+      q = req?.multiValueQueryString
+    id ??= /^PIN='([^']+)'$/.exec(q?.where?.[0])?.[1]
+    const expected = query(id)
+    if (
+      req?.url !== root + n + '/query' ||
+      req.method !== 'GET' ||
+      !valid(id) ||
+      Object.keys(q).length !== Object.keys(expected).length ||
+      Object.keys(expected).some((k) => JSON.stringify(q[k]) !== JSON.stringify(expected[k]))
+    )
+      throw Error('Invalid Franklin map request')
+    records[key] = extract(JSON.parse(await readCapture(key)), key, id)
+    const source = 'source_http_request_' + key
+    await writeJson(source, req)
+    if (input.capture_documents?.[key])
+      await link('source_http_request_has_source_document', source, input.capture_documents[key])
+    const original_url =
+      req.url +
+      '?' +
+      Object.entries(q)
+        .map(([k, v]) => k + '=' + encodeURIComponent(v[0]).replace('*', '%2A').replace(/'/g, '%27'))
+        .join('&')
+    await entity(
+      'file',
+      'file_' + key,
+      { name: 'Franklin County GIS ' + key + ' ' + id, original_url },
+      key,
+    )
+  }
+  const site = verify(records),
+    p = records.parcel.attributes,
+    geom = records.site.geometry,
+    coords = point(geom.x, geom.y)
+  const property = {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
+    zoning: clean(p.ZONING) || null,
+    subdivision: clean(p.SUBDIV) || null,
+  }
+  await entity('property', 'property', property, 'parcel')
+  await entity('normalized_address', 'normalized_address', site, 'site')
+  await link('property_has_address', 'property', 'normalized_address')
+  await entity(
+    'location',
+    'location',
+    { ...coords, lot: clean(p.SUBLOT) || null, block: null, township: null, section: null, range: null },
+    'site',
+    'parcel',
+  )
+  await link('property_has_location', 'property', 'location')
+  for (const k of Object.keys(layers)) await link('property_has_file', 'property', 'file_' + k)
+  await entity('sales_history', 'sales_history', sale(p), 'parcel')
+  await link('property_has_sales_history', 'property', 'sales_history')
+  await link('sales_history_has_file', 'sales_history', 'file_parcel')
+}
