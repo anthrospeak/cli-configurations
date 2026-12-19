@@ -1,0 +1,214 @@
+const url =
+  'https://services.arcgis.com/iCGWaR7ZHc5saRIl/arcgis/rest/services/Nightly_OpenData_Update/FeatureServer/1/query'
+const parcelQuery = (id) => ({
+  where: ["APN='" + id + "'"],
+  outFields: ['*'],
+  returnGeometry: ['false'],
+  f: ['json'],
+})
+function parcel(body) {
+  if (body.error || body.exceededTransferLimit || body.features?.length !== 1)
+    throw Error('Expected a single Washoe parcel')
+  const a = body.features[0].attributes
+  const id = String(a.APN)
+  if (
+    !/^[1-9]\d{0,7}$/.test(id) ||
+    a.STRAP !== id.padStart(8, '0') ||
+    !/^\d{3}-\d{3}-\d{2}$/.test(a.PIN) ||
+    a.PIN.replaceAll('-', '') !== a.STRAP
+  )
+    throw Error('Conflicting APN, PIN or STRAP')
+
+  return a
+}
+
+const clean = (v) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .toUpperCase()
+const missing =
+  /^(?:UNKNOWN|N\/A|NONE|TBD|NULL|NOT AVAILABLE|_?UNSPECIFIED|VACANT|NO ADDRESS|UNASSIGNED|UNDESIGNATED|PRIVATE|UNK|ADDRESS UNKNOWN|0+)$/i
+const direction = /^(?:N|S|W|E|NW|NE|SW|SE)$/
+const suffixes =
+  'ST RD LN DR PL ROW CIR CT AVE WAY TER HWY TRL LOOP PKWY BLVD SQ PT PLZ VW RUN PASS CV PATH ALY HTS XING RDG PARK GLN'.split(
+    ' ',
+  )
+function address(raw, city, zip) {
+  let line = clean(raw)
+  const unit = /(?:\s+(?:UNIT|STE|APT|SUITE)\s+|\s*#\s*)([A-Z0-9-]+)$/.exec(line)
+  if (unit) line = line.slice(0, unit.index).trim()
+  if (
+    /[#,;&/]|(?:^| )(?:UNIT|STE|APT|SUITE|UNKNOWN|UNASSIGNED|UNNAMED|NO ADDRESS|NOT AVAILABLE|VACANT|TBD|UNK|NULL|NONE)(?: |$)/.test(
+      line,
+    ) ||
+    missing.test(unit?.[1] ?? '')
+  )
+    throw Error('Ambiguous or missing situs')
+  const words = line.split(' '),
+    number = words.shift()
+  if (!/^[1-9]\d*[A-Z]?$/.test(number)) throw Error('Invalid street number')
+  const pre = words.length > 1 && direction.test(words[0]) ? words.shift() : null
+  const post = words.length > 1 && direction.test(words.at(-1)) ? words.pop() : null
+  const suffix = words.length > 1 && suffixes.includes(words.at(-1)) ? words.pop() : null
+  const name = words.join(' ')
+  if (
+    !/^[A-Z0-9 .'-]+$/.test(name) ||
+    !/[A-Z]/.test(name) ||
+    missing.test(name) ||
+    direction.test(name) ||
+    /\s\d+$/.test(name) ||
+    /^P\.?O\.? BOX\b/.test(name) ||
+    suffixes.includes(name)
+  )
+    throw Error('Missing or ambiguous street')
+  if (city && (!/^[A-Z .'-]+$/.test(city) || missing.test(city))) throw Error('Invalid situs city')
+  if (zip && !/^89\d{3}$/.test(zip)) throw Error('Invalid situs ZIP')
+  return {
+    street_number: number,
+    street_pre_directional_text: pre,
+    street_name: name,
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    street_post_directional_text: post,
+    unit_identifier: unit?.[1] ?? null,
+    route_number: null,
+    city_name: city || null,
+    postal_code: zip || null,
+    plus_four_postal_code: null,
+    county_name: 'Washoe',
+    state_code: 'NV',
+    country_code: 'US',
+  }
+}
+
+export async function handler({ input, readCapture, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  let seq = 0,
+    expected = 0
+  const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + ++seq })
+  async function evidence(name, query) {
+    const entries = captures.filter((c) => c.name === name)
+    const req = entries[0]?.request,
+      q = req?.multiValueQueryString
+    if (
+      entries.length !== 1 ||
+      !input.capture_documents[name] ||
+      req?.url !== url ||
+      req.method !== 'GET' ||
+      !q ||
+      Object.keys(q).length !== Object.keys(query).length ||
+      Object.entries(query).some(([k, v]) => JSON.stringify(v) !== JSON.stringify(q[k]))
+    )
+      throw Error('Unexpected Washoe request')
+    expected++
+    const key = 'source_http_request_' + name
+    await writeJson(key, req)
+    await link('source_http_request_has_source_document', key, input.capture_documents[name])
+  }
+  async function emit(type, entity, key = type, refs = ['parcel']) {
+    await writeJson(key, entity)
+    for (const ref of refs)
+      await link(type + '_has_source_http_request', key, 'source_http_request_' + ref)
+    return key
+  }
+
+  const a = parcel(JSON.parse(await readCapture('parcel')))
+  const query = parcelQuery(String(a.APN))
+  await evidence('parcel', query)
+  const raw = clean(a.FullAddress)
+  const number = clean(a.STREETNUM),
+    dir = clean(a.STREETDIR),
+    street = clean(a.STREET)
+  const streets = [number, dir, street].filter(Boolean).join(' ')
+  if (!number || !street || raw !== streets) throw Error('Conflicting street components')
+  const site = address(raw, clean(a.CITY), clean(a.SITUSZIP))
+  const meaningful = (v) => (clean(v) && !missing.test(clean(v)) ? String(v).trim() : null)
+  const property = {
+    parcel_identifier: a.STRAP,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
+  }
+  if (a.LAND_USE === '200') {
+    property.property_usage_type = 'Residential'
+    property.property_type = 'SingleFamily'
+  }
+  const zoning = meaningful(a.Zoning)
+  if (zoning) property.zoning = zoning
+  const sub = meaningful(a.SUBNAME)
+  if (sub) property.subdivision = sub
+  const built = a.YEARBLT
+  if (Number.isInteger(built) && built > 1700 && built <= new Date().getUTCFullYear()) {
+    property.property_structure_built_year = built
+    property.build_status = 'Improved'
+  }
+  if (Number.isSafeInteger(a.UNITS) && a.UNITS > 0) property.number_of_units = a.UNITS
+  await emit('property', property)
+  await emit('normalized_address', site)
+  await link('property_has_address', 'property', 'normalized_address')
+  const loc = {
+    township: meaningful(a.TOWNSHIP),
+    range: meaningful(a.RANGE),
+    section: meaningful(a.SECTION_),
+    lot: null,
+    block: null,
+  }
+  if (Object.values(loc).some(Boolean)) {
+    await emit('location', loc)
+    await link('property_has_location', 'property', 'location')
+  }
+  const original_url =
+    url +
+    '?' +
+    Object.entries(query)
+      .map(([k, [v]]) => k + '=' + encodeURIComponent(v).replaceAll("'", '%27').replaceAll('*', '%2A'))
+      .join('&')
+  await emit('file', { name: 'Washoe County parcel ' + a.PIN, original_url })
+  await link('property_has_file', 'property', 'file')
+
+  if (/^https:\/\/gis\.washoecounty\.us\/wrms\/adocs\/[0-9_\/]+$/.test(a.MAPLINK)) {
+    await emit(
+      'file',
+      { name: 'Washoe County assessor map ' + a.PIN, original_url: a.MAPLINK },
+      'file_map',
+    )
+    await link('property_has_file', 'property', 'file_map')
+  }
+
+  const amount = (x) => (Number.isFinite(x) && x >= 0 ? x : null)
+  const year = (val) => {
+    if (!/^(?:19|20)\d{2}$/.test(String(val)) || Number(val) > new Date().getUTCFullYear() + 1)
+      throw Error('Invalid assessment year')
+    return Number(val)
+  }
+  const base = (y) => ({
+    tax_year: year(y),
+    property_building_amount: null,
+    monthly_tax_amount: null,
+    period_start_date: null,
+    period_end_date: null,
+  })
+  // Individually rounded assessed components may differ from the published total by one dollar.
+  const tax = base(a.TAXYEAR)
+  if (
+    [a.LANDAPR, a.BUILDAPR, a.TOTALAPR, a.LANDASS, a.BUILDASS, a.TOTALASS].some(
+      (x) => amount(x) == null,
+    ) ||
+    a.LANDAPR + a.BUILDAPR !== a.TOTALAPR ||
+    Math.abs(a.LANDASS + a.BUILDASS - a.TOTALASS) > 1
+  )
+    throw Error('Incomplete or conflicting assessment')
+  Object.assign(tax, {
+    property_building_amount: a.BUILDAPR,
+    property_land_amount: a.LANDAPR,
+    property_taxable_value_amount: a.TOTALAPR,
+    property_assessed_value_amount: a.TOTALASS,
+  })
+  const rolls = [tax]
+  for (const roll of rolls) {
+    const key = await emit('tax', roll, 'tax_' + roll.tax_year)
+    await link('property_has_tax', 'property', key)
+    await link('tax_has_file', key, 'file')
+  }
+
+  if (captures.length !== expected) throw Error('Unexpected evidence')
+}
