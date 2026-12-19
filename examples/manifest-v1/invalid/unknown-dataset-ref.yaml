@@ -5,6 +5,8 @@ sources:
 datasets:
   parcels: {sources: [assessor]}
 transforms:
-  property: {dataset: missing_dataset}
+  property: {dataset: parcels}
+  taxes: {dataset: missing_dataset}
 publications:
   County: [property]
+  Tax: [taxes]

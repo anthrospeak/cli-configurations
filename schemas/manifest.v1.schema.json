@@ -25,12 +25,9 @@
       "propertyNames": {
         "$ref": "#/$defs/logicalId"
       },
-      "patternProperties": {
-        "^[a-z][a-z0-9_-]{0,63}$": {
-          "$ref": "#/$defs/source"
-        }
-      },
-      "additionalProperties": false
+      "additionalProperties": {
+        "$ref": "#/$defs/source"
+      }
     },
     "datasets": {
       "description": "Map of logical dataset IDs to dataset composition definitions.",
@@ -39,12 +36,9 @@
       "propertyNames": {
         "$ref": "#/$defs/logicalId"
       },
-      "patternProperties": {
-        "^[a-z][a-z0-9_-]{0,63}$": {
-          "$ref": "#/$defs/dataset"
-        }
-      },
-      "additionalProperties": false
+      "additionalProperties": {
+        "$ref": "#/$defs/dataset"
+      }
     },
     "transforms": {
       "description": "Map of logical transform IDs to transform definitions. Each entry resolves deterministically to transforms/<transform_id>/handler.js.",
@@ -53,12 +47,9 @@
       "propertyNames": {
         "$ref": "#/$defs/logicalId"
       },
-      "patternProperties": {
-        "^[a-z][a-z0-9_-]{0,63}$": {
-          "$ref": "#/$defs/transform"
-        }
-      },
-      "additionalProperties": false
+      "additionalProperties": {
+        "$ref": "#/$defs/transform"
+      }
     },
     "publications": {
       "description": "Map of canonical CLI data group names (honoring spaces, e.g. 'Sales History', 'Property Improvement') to non-empty arrays of unique transform IDs.",
@@ -67,28 +58,33 @@
       "propertyNames": {
         "$ref": "#/$defs/publicationGroup"
       },
-      "patternProperties": {
-        "^[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*$": {
-          "$ref": "#/$defs/publicationTransforms"
-        }
-      },
-      "additionalProperties": false
+      "additionalProperties": {
+        "$ref": "#/$defs/publicationTransforms"
+      }
     }
   },
   "$defs": {
     "logicalId": {
-      "description": "Stable lowercase ASCII logical identifier starting with a letter, followed by letters, digits, underscores, or hyphens (1..64 characters). Structurally prevents path traversal.",
+      "description": "Stable lowercase ASCII logical identifier starting with a letter, followed by letters, digits, underscores, or hyphens (1..64 characters). Structurally prevents path traversal and line breaks.",
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "not": {
+        "type": "string",
+        "pattern": "[\\r\\n]"
+      }
     },
     "hostname": {
-      "description": "Lowercase ASCII fully-qualified DNS hostname (at least two labels; no scheme, port, path, or underscores). Must be a hostname, not a logical ID.",
+      "description": "Lowercase ASCII fully-qualified DNS hostname (at least two labels; no scheme, port, path, underscores, or line breaks). Must be a hostname, not a logical ID.",
       "type": "string",
       "minLength": 4,
       "maxLength": 253,
-      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$"
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$",
+      "not": {
+        "type": "string",
+        "pattern": "[\\r\\n]"
+      }
     },
     "source": {
       "description": "A single upstream acquisition source. No fallback or alternate sources are permitted.",
@@ -167,11 +163,22 @@
       }
     },
     "publicationGroup": {
-      "description": "Canonical CLI / Lexicon data group name using single spaces between words (e.g. 'County', 'Tax', 'Sales History', 'Property Improvement', 'Mortgage'). Legacy underscore folder spellings are not permitted as manifest publication keys.",
+      "description": "Canonical CLI / Lexicon data group name using single spaces between words (e.g. 'County', 'Tax', 'Sales History', 'Property Improvement', 'Mortgage'). Legacy underscore folder spellings, line breaks, and reserved 'Seed' are not permitted.",
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "pattern": "^[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*$"
+      "pattern": "^[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*$",
+      "not": {
+        "type": "string",
+        "anyOf": [
+          {
+            "pattern": "[\\r\\n]"
+          },
+          {
+            "pattern": "^[Ss][Ee][Ee][Dd]$"
+          }
+        ]
+      }
     },
     "publicationTransforms": {
       "description": "Non-empty list of unique logical transform IDs feeding this canonical county and data group publication.",
