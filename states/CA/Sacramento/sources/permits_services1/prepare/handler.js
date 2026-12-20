@@ -67,7 +67,7 @@ export async function fetch({ input, params, tools }) {
   const { response, rows, more } = await query(tools, 'OBJECTID=' + id, 'OBJECTID,Application,Parcel_Number,Address,Application_Type,Application_Status,ActivityCode,APPLIED_DATE,ISSUED_DATE,FINALED_DATE')
   const row = rows[0]
   if (more || rows.length !== 1 || String(row.OBJECTID) !== id || row.Application !== number ||
-      !issueDate(row.ISSUED_DATE) || typeof row.Parcel_Number !== 'string' || !/^\d{14}$/.test(row.Parcel_Number))
+      !issueDate(row.ISSUED_DATE))
     throw Error('No matching issued permit')
   await tools.capture.save('permit', response)
 }
