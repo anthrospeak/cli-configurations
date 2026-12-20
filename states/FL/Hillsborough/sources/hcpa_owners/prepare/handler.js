@@ -12,8 +12,10 @@ const MAX_PAGE_SIZE = 2000;
 const DEFAULT_MAX_PAGES = 2000;
 const MAX_ALLOWED_PAGES = 5000;
 const MAX_ALLOWED_DRIFT = 100;
+const MAX_VERIFICATION_IDS = 25;
+const VERIFICATION_ID_RE = /^[0-9]{10}$/;
 const RUN_RE = /^bulk-[0-9a-f]{40}$/;
-const ALLOWED_PARAMS = new Set(['page_size', 'max_pages', 'max_count_drift']);
+const ALLOWED_PARAMS = new Set(['page_size', 'max_pages', 'max_count_drift', 'verification_ids']);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -36,9 +38,30 @@ function validateInput(input) {
   }
 }
 
+function validateVerificationIds(raw) {
+  if (raw === undefined) {
+    return null;
+  }
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_VERIFICATION_IDS) {
+    throw new Error(`params.verification_ids must be an array of 1..${MAX_VERIFICATION_IDS} unique 10-digit string FOLIOs for ${SOURCE_ID}`);
+  }
+  const seen = new Set();
+  for (let i = 0; i < raw.length; i++) {
+    const id = raw[i];
+    if (typeof id !== 'string' || !VERIFICATION_ID_RE.test(id)) {
+      throw new Error(`params.verification_ids[${i}] must be an exact 10-digit string FOLIO (no trimming or number coercion) for ${SOURCE_ID}`);
+    }
+    if (seen.has(id)) {
+      throw new Error(`params.verification_ids contains duplicate FOLIO entries for ${SOURCE_ID}`);
+    }
+    seen.add(id);
+  }
+  return [...seen].sort();
+}
+
 function validateParams(params) {
   if (params === undefined || params === null) {
-    return { pageSize: DEFAULT_PAGE_SIZE, maxPages: DEFAULT_MAX_PAGES, maxCountDrift: 0 };
+    return { pageSize: DEFAULT_PAGE_SIZE, maxPages: DEFAULT_MAX_PAGES, maxCountDrift: 0, verificationIds: null };
   }
   if (!isPlainObject(params)) {
     throw new Error(`params must be a JSON object for ${SOURCE_ID}`);
@@ -69,7 +92,8 @@ function validateParams(params) {
     }
     maxCountDrift = params.max_count_drift;
   }
-  return { pageSize, maxPages, maxCountDrift };
+  const verificationIds = validateVerificationIds(params.verification_ids);
+  return { pageSize, maxPages, maxCountDrift, verificationIds };
 }
 
 function parseArcgisJson(response, label) {
@@ -93,17 +117,22 @@ function parseArcgisJson(response, label) {
 
 export async function fetch({ input, params, tools }) {
   validateInput(input);
-  const { pageSize, maxPages, maxCountDrift } = validateParams(params);
+  const { pageSize, maxPages, maxCountDrift, verificationIds } = validateParams(params);
   if (typeof tools?.http?.request !== 'function' || typeof tools?.capture?.save !== 'function') {
     throw new Error(`Bulk source ${SOURCE_ID} requires tools.http.request and tools.capture.save`);
   }
+
+  const verificationSet = verificationIds ? new Set(verificationIds) : null;
+  const baseWhere = verificationIds
+    ? `FOLIO IN (${verificationIds.map((id) => `'${id}'`).join(',')})`
+    : '1=1';
 
   const countResp = await tools.http.request({
     url: QUERY_URL,
     multiValueQueryString: {
       f: ['json'],
       returnCountOnly: ['true'],
-      where: ['1=1'],
+      where: [baseWhere],
     },
   });
   const countBody = parseArcgisJson(countResp, 'count');
@@ -122,7 +151,9 @@ export async function fetch({ input, params, tools }) {
     if (pageNum > maxPages) {
       throw new Error(`${SOURCE_ID}: exceeded max_pages bound (${maxPages}) after fetching ${totalRows} of ${expectedCount} rows`);
     }
-    const where = lastOid === null ? '1=1' : `OBJECTID > ${lastOid}`;
+    const where = lastOid === null
+      ? baseWhere
+      : (verificationIds ? `${baseWhere} AND OBJECTID > ${lastOid}` : `OBJECTID > ${lastOid}`);
     const response = await tools.http.request({
       url: QUERY_URL,
       multiValueQueryString: {
@@ -139,6 +170,12 @@ export async function fetch({ input, params, tools }) {
       throw new Error(`${SOURCE_ID} page ${pageNum}: missing features array`);
     }
     const features = body.features;
+    if (verificationSet !== null && body.exceededTransferLimit !== undefined && typeof body.exceededTransferLimit !== 'boolean') {
+      throw new Error(`${SOURCE_ID} page ${pageNum}: invalid exceededTransferLimit (${JSON.stringify(body.exceededTransferLimit)}) in verification subset mode`);
+    }
+    if (verificationSet !== null && body.objectIdFieldName !== undefined && body.objectIdFieldName !== 'OBJECTID') {
+      throw new Error(`${SOURCE_ID} page ${pageNum}: expected objectIdFieldName "OBJECTID" in verification subset mode, got ${JSON.stringify(body.objectIdFieldName)}`);
+    }
     const more = body.exceededTransferLimit === true;
     if (features.length > pageSize) {
       throw new Error(`${SOURCE_ID} page ${pageNum}: received ${features.length} features exceeding requested page_size ${pageSize}`);
@@ -150,6 +187,9 @@ export async function fetch({ input, params, tools }) {
       if (savedPages === 0) {
         throw new Error(`${SOURCE_ID}: layer returned 0 features (expected ${expectedCount})`);
       }
+      if (verificationSet !== null) {
+        throw new Error(`${SOURCE_ID} page ${pageNum}: empty page after advertised exceededTransferLimit=true continuation in verification subset mode`);
+      }
       break;
     }
 
@@ -160,13 +200,22 @@ export async function fetch({ input, params, tools }) {
         throw new Error(`${SOURCE_ID} page ${pageNum} feature[${i}]: missing attributes object`);
       }
       const oid = attrs[oidField];
-      if (!Number.isSafeInteger(oid)) {
+      if (!Number.isSafeInteger(oid) || (verificationSet !== null && oid < 0)) {
         throw new Error(`${SOURCE_ID} page ${pageNum} feature[${i}]: invalid ${oidField} (${JSON.stringify(oid)})`);
       }
       if (lastOid !== null && oid <= lastOid) {
         throw new Error(`${SOURCE_ID} page ${pageNum} feature[${i}]: out-of-order or duplicate ${oidField} ${oid} after ${lastOid}`);
       }
       lastOid = oid;
+      if (verificationSet !== null) {
+        const folio = attrs.FOLIO;
+        if (typeof folio !== 'string') {
+          throw new Error(`${SOURCE_ID} page ${pageNum} feature[${i}]: expected string FOLIO in verification subset mode`);
+        }
+        if (!verificationSet.has(folio)) {
+          throw new Error(`${SOURCE_ID} page ${pageNum} feature[${i}]: received unrequested FOLIO outside verification subset`);
+        }
+      }
     }
 
     totalRows += features.length;

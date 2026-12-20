@@ -9,13 +9,29 @@
 // First-acquisition scope only: no historical Seed reconstruction or registered parcel geometry.
 // Emits record-specific JSON evidence per originating page/file (never duplicates full pages or
 // the sales DBF into per-parcel archives) with exact request and row/byte provenance.
+//
+// Optional verification subset mode (params.verification_ids: 1..25 unique 10-digit string FOLIOs):
+//   Verifies that hcpa_parcels, hcpa_owners, and hcpa_exemptions carry matching exact FOLIO IN (...)
+//   SQL provenance and in-scope rows (rejecting mixed scopes, truncated keyset pagination, or
+//   unrequested FOLIOs), while streaming bulk hcpa_sales unmodified and joining only requested anchors.
+//   Scope limitations when params.verification_ids is active:
+//     1. homes_at_street_address reflects only parcels inside the verification subset, not county-wide
+//        multi-home street multiplicity (unrequested sibling parcels on the same street are unobserved).
+//     2. owner_name_style is inferred only from layer 5 owner rows inside the verification subset, not
+//        county-wide owner rows.
 
 const SOURCE_PARCELS = 'hcpa_parcels';
 const SOURCE_OWNERS = 'hcpa_owners';
 const SOURCE_EXEMPTIONS = 'hcpa_exemptions';
 const SOURCE_SALES = 'hcpa_sales';
 
-const ALLOWED_PARAMS = new Set(['tax_year', 'buckets', 'chunk_bytes', 'sales_file_date']);
+const ALLOWED_PARAMS = new Set(['tax_year', 'buckets', 'chunk_bytes', 'sales_file_date', 'verification_ids']);
+const MAX_VERIFICATION_IDS = 25;
+const VERIFICATION_ID_RE = /^[0-9]{10}$/;
+const FULL_PAGE_WHERE_RE = /^OBJECTID > (0|[1-9][0-9]*)$/;
+const SUBSET_WHERE_RE = /^FOLIO IN \(([0-9',]+)\)(?: AND OBJECTID > (0|[1-9][0-9]*))?$/;
+const QUOTED_FOLIO_RE = /^'([0-9]{10})'$/;
+const ALLOWED_ARCGIS_QUERY_KEYS = new Set(['f', 'orderbyfields', 'outfields', 'resultrecordcount', 'returngeometry', 'where']);
 const DEFAULT_BUCKETS = 64;
 const DEFAULT_CHUNK_BYTES = 262144;
 const VALID_DBF_VERSIONS = new Set([0x02, 0x03, 0x04, 0x05, 0x30, 0x31, 0x32, 0x83, 0x8b, 0xcb, 0xf5]);
@@ -511,7 +527,196 @@ function* streamDbfRecords(chunkReader, label, stats) {
   }
 }
 
-function collectArcgisCaptures(sources, sourceId) {
+function validateVerificationIds(raw) {
+  if (raw === undefined) {
+    return null;
+  }
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_VERIFICATION_IDS) {
+    throw new Error(`Invalid params.verification_ids: expected array of 1..${MAX_VERIFICATION_IDS} unique 10-digit string FOLIOs`);
+  }
+  const seen = new Set();
+  for (let i = 0; i < raw.length; i++) {
+    const id = raw[i];
+    if (typeof id !== 'string' || !VERIFICATION_ID_RE.test(id)) {
+      throw new Error(`Invalid params.verification_ids[${i}]: expected exact 10-digit string FOLIO (no trimming or number coercion)`);
+    }
+    if (seen.has(id)) {
+      throw new Error('Invalid params.verification_ids: duplicate FOLIO entries are not allowed');
+    }
+    seen.add(id);
+  }
+  return seen;
+}
+
+function setsEqual(a, b) {
+  if (a.size !== b.size) return false;
+  for (const item of a) {
+    if (!b.has(item)) return false;
+  }
+  return true;
+}
+
+function extractArcgisRequestMeta(request, sourceId, captureName, verificationSet) {
+  if (request.method !== undefined && request.method !== 'GET') {
+    throw new Error(`Source "${sourceId}" capture "${captureName}" must use GET request provenance (found "${request.method}")`);
+  }
+  if (request.body !== undefined || request.json !== undefined) {
+    throw new Error(`Source "${sourceId}" capture "${captureName}" must not carry a request body in ArcGIS GET provenance`);
+  }
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(request.url);
+  } catch {
+    throw new Error(`Source "${sourceId}" capture "${captureName}" has invalid originating request.url`);
+  }
+  const wheres = [];
+  const orderBys = [];
+  const recordCounts = [];
+  const collectParam = (lk, v) => {
+    if (lk === 'where') wheres.push(v);
+    else if (lk === 'orderbyfields') orderBys.push(v);
+    else if (lk === 'resultrecordcount') recordCounts.push(v);
+  };
+  for (const [k, v] of parsedUrl.searchParams.entries()) {
+    const lk = k.toLowerCase();
+    if (!ALLOWED_ARCGIS_QUERY_KEYS.has(lk)) {
+      throw new Error(`Source "${sourceId}" capture "${captureName}" has unsupported query parameter "${k}" in ArcGIS request provenance`);
+    }
+    collectParam(lk, v);
+  }
+  if (request.multiValueQueryString !== undefined) {
+    if (!isPlainObject(request.multiValueQueryString)) {
+      throw new Error(`Source "${sourceId}" capture "${captureName}" has invalid request.multiValueQueryString`);
+    }
+    for (const [k, vals] of Object.entries(request.multiValueQueryString)) {
+      const lk = k.toLowerCase();
+      if (!ALLOWED_ARCGIS_QUERY_KEYS.has(lk)) {
+        throw new Error(`Source "${sourceId}" capture "${captureName}" has unsupported query parameter "${k}" in ArcGIS request provenance`);
+      }
+      if (lk !== 'where' && (verificationSet === null || (lk !== 'orderbyfields' && lk !== 'resultrecordcount'))) {
+        continue;
+      }
+      if (!Array.isArray(vals)) {
+        throw new Error(`Source "${sourceId}" capture "${captureName}" has non-array ${k} query parameter`);
+      }
+      for (const v of vals) {
+        if (typeof v !== 'string') {
+          throw new Error(`Source "${sourceId}" capture "${captureName}" has non-string ${k} query parameter`);
+        }
+        collectParam(lk, v);
+      }
+    }
+  }
+  if (wheres.length !== 1) {
+    throw new Error(`Source "${sourceId}" capture "${captureName}" must declare exactly one SQL where clause in request provenance (found ${wheres.length})`);
+  }
+  let resultRecordCount = null;
+  if (verificationSet !== null) {
+    if (orderBys.length > 1) {
+      throw new Error(`Source "${sourceId}" capture "${captureName}" declares multiple orderByFields parameters in verification subset provenance`);
+    }
+    if (orderBys.length === 1 && !/^OBJECTID\s+ASC$/i.test(orderBys[0].trim())) {
+      throw new Error(`Source "${sourceId}" capture "${captureName}" must order by "OBJECTID ASC" in verification subset provenance (found "${orderBys[0]}")`);
+    }
+    if (recordCounts.length > 1) {
+      throw new Error(`Source "${sourceId}" capture "${captureName}" declares multiple resultRecordCount parameters in verification subset provenance`);
+    }
+    if (recordCounts.length === 1) {
+      if (!/^[1-9][0-9]*$/.test(recordCounts[0])) {
+        throw new Error(`Source "${sourceId}" capture "${captureName}" has invalid resultRecordCount "${recordCounts[0]}" in verification subset provenance`);
+      }
+      resultRecordCount = Number(recordCounts[0]);
+      if (!Number.isSafeInteger(resultRecordCount)) {
+        throw new Error(`Source "${sourceId}" capture "${captureName}" has out-of-range resultRecordCount in verification subset provenance`);
+      }
+    }
+  }
+  return { where: wheres[0], resultRecordCount };
+}
+
+function parseArcgisWhereScope(where, sourceId, captureName) {
+  if (where === '1=1') {
+    return { mode: 'full', afterOid: null, ids: null };
+  }
+  const fullPageMatch = FULL_PAGE_WHERE_RE.exec(where);
+  if (fullPageMatch) {
+    const afterOid = Number(fullPageMatch[1]);
+    if (!Number.isSafeInteger(afterOid)) {
+      throw new Error(`Source "${sourceId}" capture "${captureName}" has invalid OBJECTID cursor in SQL where provenance`);
+    }
+    return { mode: 'full', afterOid, ids: null };
+  }
+  const subsetMatch = SUBSET_WHERE_RE.exec(where);
+  if (subsetMatch) {
+    const tokens = subsetMatch[1].split(',');
+    if (tokens.length < 1 || tokens.length > MAX_VERIFICATION_IDS) {
+      throw new Error(`Source "${sourceId}" capture "${captureName}" has out-of-range FOLIO IN (...) SQL provenance`);
+    }
+    const ids = new Set();
+    for (const tok of tokens) {
+      const qm = QUOTED_FOLIO_RE.exec(tok);
+      if (!qm || ids.has(qm[1])) {
+        throw new Error(`Source "${sourceId}" capture "${captureName}" has malformed or duplicate FOLIO in SQL where provenance`);
+      }
+      ids.add(qm[1]);
+    }
+    let afterOid = null;
+    if (subsetMatch[2] !== undefined) {
+      afterOid = Number(subsetMatch[2]);
+      if (!Number.isSafeInteger(afterOid)) {
+        throw new Error(`Source "${sourceId}" capture "${captureName}" has invalid OBJECTID cursor in subset SQL where provenance`);
+      }
+    }
+    return { mode: 'subset', afterOid, ids };
+  }
+  throw new Error(`Source "${sourceId}" capture "${captureName}" has unsupported SQL where clause in request provenance`);
+}
+
+function compareByKeysetCursor(a, b) {
+  if (a.scope.afterOid === null && b.scope.afterOid === null) return 0;
+  if (a.scope.afterOid === null) return -1;
+  if (b.scope.afterOid === null) return 1;
+  return a.scope.afterOid - b.scope.afterOid;
+}
+
+function verifyKeysetChain(caps, sourceId, verificationSet) {
+  const ordered = caps.slice().sort(compareByKeysetCursor);
+  if (ordered.length === 0 || ordered[0].scope.afterOid !== null) {
+    throw new Error(`Source "${sourceId}" is missing initial keyset page (truncated pagination)`);
+  }
+  for (let i = 1; i < ordered.length; i++) {
+    const prev = ordered[i - 1];
+    const cur = ordered[i];
+    if (cur.scope.afterOid === null) {
+      throw new Error(`Source "${sourceId}" contains duplicate initial keyset pages`);
+    }
+    if (cur.scope.afterOid === prev.scope.afterOid) {
+      throw new Error(`Source "${sourceId}" contains duplicate keyset cursor OBJECTID > ${cur.scope.afterOid} at capture "${cur.capture.name}"`);
+    }
+    if (prev.maxOid === null || cur.scope.afterOid !== prev.maxOid) {
+      throw new Error(`Source "${sourceId}" has non-contiguous keyset pagination at capture "${cur.capture.name}" (truncated or mismatched selection)`);
+    }
+    if (verificationSet !== null) {
+      if (prev.exceededTransferLimit !== true) {
+        throw new Error(`Source "${sourceId}" has inconsistent continuation marker: non-final page "${prev.capture.name}" did not set exceededTransferLimit=true before "${cur.capture.name}"`);
+      }
+      if (cur.minOid === null || cur.minOid <= cur.scope.afterOid) {
+        throw new Error(`Source "${sourceId}" capture "${cur.capture.name}" has out-of-bounds OBJECTID cursor range after OBJECTID > ${cur.scope.afterOid}`);
+      }
+    }
+  }
+  if (verificationSet !== null) {
+    const last = ordered[ordered.length - 1];
+    if (last.rowCount === 0 || last.minOid === null || last.maxOid === null) {
+      throw new Error(`Source "${sourceId}" final keyset page "${last.capture.name}" contains 0 features`);
+    }
+    if (last.exceededTransferLimit === true) {
+      throw new Error(`Source "${sourceId}" is truncated: final keyset page "${last.capture.name}" reports exceededTransferLimit=true (missing subsequent page)`);
+    }
+  }
+}
+
+function collectArcgisCaptures(sources, sourceId, verificationSet) {
   const inputs = sources[sourceId];
   if (!Array.isArray(inputs) || inputs.length === 0) {
     throw new Error(`Source "${sourceId}" requires at least one prepared archive`);
@@ -534,6 +739,21 @@ function collectArcgisCaptures(sources, sourceId) {
       }
       seenRequests.add(reqSig);
 
+      const { where, resultRecordCount } = extractArcgisRequestMeta(cap.request, sourceId, cap.name, verificationSet);
+      const scope = parseArcgisWhereScope(where, sourceId, cap.name);
+      if (verificationSet === null) {
+        if (scope.mode !== 'full') {
+          throw new Error(`Source "${sourceId}" capture "${cap.name}" carries a verification-subset SQL filter, but params.verification_ids was not provided (refusing mixed scope or treating subset as county-wide)`);
+        }
+      } else {
+        if (scope.mode !== 'subset') {
+          throw new Error(`Source "${sourceId}" capture "${cap.name}" carries a full-county SQL filter, but params.verification_ids requires an exact verification subset (refusing mixed scope)`);
+        }
+        if (!setsEqual(scope.ids, verificationSet)) {
+          throw new Error(`Source "${sourceId}" capture "${cap.name}" SQL FOLIO filter does not match requested params.verification_ids (refusing mismatched or mixed scope)`);
+        }
+      }
+
       const baseSlug = slugCapturePart(cap.name);
       let slug = baseSlug;
       if (usedSlugs.has(slug)) {
@@ -544,13 +764,27 @@ function collectArcgisCaptures(sources, sourceId) {
         }
       }
       usedSlugs.add(slug);
-      caps.push({ input: inp, capture: cap, slug });
+      caps.push({
+        input: inp,
+        capture: cap,
+        slug,
+        scope,
+        resultRecordCount,
+        minOid: null,
+        maxOid: null,
+        rowCount: 0,
+        exceededTransferLimit: undefined,
+      });
     }
+  }
+  if (verificationSet !== null) {
+    caps.sort(compareByKeysetCursor);
   }
   return caps;
 }
 
-function parseArcgisPage(cap, sourceId, tools) {
+function parseArcgisPage(capInfo, sourceId, tools, verificationSet) {
+  const cap = capInfo.capture;
   const isGzip = (typeof cap.path === 'string' && /\.gz$/i.test(cap.path))
     || cap.content_type === 'application/gzip'
     || cap.content_type === 'application/x-gzip';
@@ -575,8 +809,50 @@ function parseArcgisPage(cap, sourceId, tools) {
   if (!Array.isArray(parsed.features)) {
     throw new Error(`${sourceId}/${cap.name}: missing features array`);
   }
+  const hasTransferFlag = Object.prototype.hasOwnProperty.call(parsed, 'exceededTransferLimit')
+    && parsed.exceededTransferLimit !== undefined;
+  if (verificationSet !== null) {
+    if (hasTransferFlag && typeof parsed.exceededTransferLimit !== 'boolean') {
+      throw new Error(`${sourceId}/${cap.name}: invalid exceededTransferLimit (${JSON.stringify(parsed.exceededTransferLimit)}) in verification subset mode`);
+    }
+    if (parsed.objectIdFieldName !== undefined && parsed.objectIdFieldName !== 'OBJECTID') {
+      throw new Error(`${sourceId}/${cap.name}: expected objectIdFieldName "OBJECTID" in verification subset mode (found ${JSON.stringify(parsed.objectIdFieldName)})`);
+    }
+    if (parsed.features.length === 0) {
+      throw new Error(`${sourceId}/${cap.name}: empty page (0 features) is not allowed in verification subset mode`);
+    }
+    if (capInfo.resultRecordCount !== null && parsed.features.length > capInfo.resultRecordCount) {
+      throw new Error(`${sourceId}/${cap.name}: received ${parsed.features.length} features exceeding requested resultRecordCount ${capInfo.resultRecordCount}`);
+    }
+  }
   const oidField = typeof parsed.objectIdFieldName === 'string' && parsed.objectIdFieldName ? parsed.objectIdFieldName : 'OBJECTID';
+  capInfo.exceededTransferLimit = hasTransferFlag ? parsed.exceededTransferLimit : undefined;
+  capInfo.rowCount = parsed.features.length;
   return { features: parsed.features, oidField };
+}
+
+function validateAndTrackRowOid(capInfo, oid, oidField, ri, sourceId, seenOids, duplicateLabel, prevPageOid, verificationSet) {
+  const { capture } = capInfo;
+  if (!Number.isSafeInteger(oid) || (verificationSet !== null && oid < 0)) {
+    throw new Error(`${sourceId}/${capture.name} feature[${ri}]: invalid ${oidField}`);
+  }
+  if (seenOids.has(oid)) {
+    throw new Error(`${sourceId}: duplicate ${oidField} ${oid} across ${duplicateLabel} pages`);
+  }
+  seenOids.add(oid);
+  if (capInfo.scope.afterOid !== null && oid <= capInfo.scope.afterOid) {
+    throw new Error(`${sourceId}/${capture.name} feature[${ri}]: ${oidField} ${oid} does not satisfy keyset predicate OBJECTID > ${capInfo.scope.afterOid}`);
+  }
+  if (verificationSet !== null && prevPageOid !== null && oid <= prevPageOid) {
+    throw new Error(`${sourceId}/${capture.name} feature[${ri}]: out-of-order ${oidField} ${oid} after ${prevPageOid} in verification subset mode`);
+  }
+  if (capInfo.minOid === null || oid < capInfo.minOid) {
+    capInfo.minOid = oid;
+  }
+  if (capInfo.maxOid === null || oid > capInfo.maxOid) {
+    capInfo.maxOid = oid;
+  }
+  return oid;
 }
 
 function getSalesCaptureAndMember(sources, tools) {
@@ -631,10 +907,11 @@ export async function assemble({ sources, params, emit, tools }) {
     }
     chunkBytes = safeParams.chunk_bytes;
   }
+  const verificationSet = validateVerificationIds(safeParams.verification_ids);
 
-  const parcelCaps = collectArcgisCaptures(sources, SOURCE_PARCELS);
-  const ownerCaps = collectArcgisCaptures(sources, SOURCE_OWNERS);
-  const exemptionCaps = collectArcgisCaptures(sources, SOURCE_EXEMPTIONS);
+  const parcelCaps = collectArcgisCaptures(sources, SOURCE_PARCELS, verificationSet);
+  const ownerCaps = collectArcgisCaptures(sources, SOURCE_OWNERS, verificationSet);
+  const exemptionCaps = collectArcgisCaptures(sources, SOURCE_EXEMPTIONS, verificationSet);
   const salesSrc = getSalesCaptureAndMember(sources, tools);
 
   // Reject identical archive SHA-256 accidentally supplied for two different sources.
@@ -682,30 +959,30 @@ export async function assemble({ sources, params, emit, tools }) {
   try {
     // Pass 1: stream hcpa_parcels (layer 0 anchor) page-by-page.
     // Build FOLIO -> STRAP bridge, STRAP -> FOLIO lookup, confidentiality sets, and
-    // county-wide home counts per normalized street address; spill public parcel rows to disk.
+    // home counts per normalized street address; spill public parcel rows to disk.
+    // Note: in verification_ids subset mode, homesByStreet observes only parcels within the
+    // requested subset (not county-wide siblings sharing the same street address).
     const folioToStrap = new Map();
     const strapToFolio = new Map();
     const confidentialFolios = new Set();
     const confidentialStraps = new Set();
     const homesByStreet = new Map();
     const seenParcelOids = new Set();
+    const seenRequestedParcelFolios = verificationSet ? new Set() : null;
 
     for (let ci = 0; ci < parcelCaps.length; ci++) {
-      const { capture } = parcelCaps[ci];
-      const { features, oidField } = parseArcgisPage(capture, SOURCE_PARCELS, tools);
+      const capInfo = parcelCaps[ci];
+      const { capture } = capInfo;
+      const { features, oidField } = parseArcgisPage(capInfo, SOURCE_PARCELS, tools, verificationSet);
+      let prevPageOid = null;
       for (let ri = 0; ri < features.length; ri++) {
         const attrs = features[ri]?.attributes;
         if (!isPlainObject(attrs)) {
           throw new Error(`${SOURCE_PARCELS}/${capture.name} feature[${ri}]: missing attributes object`);
         }
-        const oid = attrs[oidField];
-        if (!Number.isSafeInteger(oid)) {
-          throw new Error(`${SOURCE_PARCELS}/${capture.name} feature[${ri}]: invalid ${oidField}`);
-        }
-        if (seenParcelOids.has(oid)) {
-          throw new Error(`${SOURCE_PARCELS}: duplicate ${oidField} ${oid} across parcel pages`);
-        }
-        seenParcelOids.add(oid);
+        prevPageOid = validateAndTrackRowOid(
+          capInfo, attrs[oidField], oidField, ri, SOURCE_PARCELS, seenParcelOids, 'parcel', prevPageOid, verificationSet,
+        );
         stats.layer0_rows += 1;
 
         const ctx = `${SOURCE_PARCELS}/${capture.name} feature[${ri}]`;
@@ -714,6 +991,12 @@ export async function assemble({ sources, params, emit, tools }) {
         }
         const strap = strictStringField(attrs, 'STRAP', ctx);
         const folio = strictStringField(attrs, 'FOLIO', ctx);
+        if (verificationSet !== null) {
+          if (attrs.FOLIO !== folio || !verificationSet.has(attrs.FOLIO)) {
+            throw new Error(`${ctx}: FOLIO is outside requested params.verification_ids`);
+          }
+          seenRequestedParcelFolios.add(attrs.FOLIO);
+        }
 
         if (!strap) {
           if (folio && folioToStrap.has(folio)) {
@@ -764,6 +1047,10 @@ export async function assemble({ sources, params, emit, tools }) {
     if (stats.layer0_rows === 0) {
       throw new Error(`${SOURCE_PARCELS}: required bulk feed contains 0 features`);
     }
+    verifyKeysetChain(parcelCaps, SOURCE_PARCELS, verificationSet);
+    if (verificationSet !== null && seenRequestedParcelFolios.size !== verificationSet.size) {
+      throw new Error(`${SOURCE_PARCELS}: incomplete verification subset — observed ${seenRequestedParcelFolios.size} of ${verificationSet.size} requested FOLIO anchors`);
+    }
     if (stats.layer0_public_parcels === 0) {
       throw new Error(`${SOURCE_PARCELS}: required bulk feed contains 0 public non-confidential parcels`);
     }
@@ -776,26 +1063,25 @@ export async function assemble({ sources, params, emit, tools }) {
     homesByStreet.clear();
     stats.multi_home_street_addresses = multiHomeStreets.size;
 
-    // Pass 2a: stream hcpa_owners (layer 5) page-by-page; measure county-wide owner-name style
+    // Pass 2a: stream hcpa_owners (layer 5) page-by-page; measure owner-name style
     // and bridge FOLIO -> STRAP into the spill store.
+    // Note: in verification_ids subset mode, owner_name_style is inferred only from layer 5 owner
+    // rows within the requested subset rather than county-wide owner rows.
     const styleEv = { comma: 0, plain: 0, given_first: 0, given_second: 0 };
     const seenOwnerOids = new Set();
     for (let ci = 0; ci < ownerCaps.length; ci++) {
-      const { capture } = ownerCaps[ci];
-      const { features, oidField } = parseArcgisPage(capture, SOURCE_OWNERS, tools);
+      const capInfo = ownerCaps[ci];
+      const { capture } = capInfo;
+      const { features, oidField } = parseArcgisPage(capInfo, SOURCE_OWNERS, tools, verificationSet);
+      let prevPageOid = null;
       for (let ri = 0; ri < features.length; ri++) {
         const attrs = features[ri]?.attributes;
         if (!isPlainObject(attrs)) {
           throw new Error(`${SOURCE_OWNERS}/${capture.name} feature[${ri}]: missing attributes object`);
         }
-        const oid = attrs[oidField];
-        if (!Number.isSafeInteger(oid)) {
-          throw new Error(`${SOURCE_OWNERS}/${capture.name} feature[${ri}]: invalid ${oidField}`);
-        }
-        if (seenOwnerOids.has(oid)) {
-          throw new Error(`${SOURCE_OWNERS}: duplicate ${oidField} ${oid} across owner pages`);
-        }
-        seenOwnerOids.add(oid);
+        prevPageOid = validateAndTrackRowOid(
+          capInfo, attrs[oidField], oidField, ri, SOURCE_OWNERS, seenOwnerOids, 'owner', prevPageOid, verificationSet,
+        );
         stats.owners_rows += 1;
 
         const ctx = `${SOURCE_OWNERS}/${capture.name} feature[${ri}]`;
@@ -805,6 +1091,9 @@ export async function assemble({ sources, params, emit, tools }) {
         const folio = strictStringField(attrs, 'FOLIO', ctx);
         if (!folio) {
           throw new Error(`${ctx}: missing FOLIO`);
+        }
+        if (verificationSet !== null && (attrs.FOLIO !== folio || !verificationSet.has(attrs.FOLIO))) {
+          throw new Error(`${ctx}: FOLIO is outside requested params.verification_ids`);
         }
         if (confidentialFolios.has(folio)) {
           stats.owners_confidential_omitted += 1;
@@ -823,6 +1112,7 @@ export async function assemble({ sources, params, emit, tools }) {
     if (stats.owners_rows === 0) {
       throw new Error(`${SOURCE_OWNERS}: required bulk feed contains 0 features`);
     }
+    verifyKeysetChain(ownerCaps, SOURCE_OWNERS, verificationSet);
     const ownerStyle = computeNameStyle(styleEv);
 
     // Pass 2b: stream hcpa_exemptions (layer 3) page-by-page; keyed by STRAP, cross-checked
@@ -830,21 +1120,18 @@ export async function assemble({ sources, params, emit, tools }) {
     const exemptionYears = new Set();
     const seenExemptionOids = new Set();
     for (let ci = 0; ci < exemptionCaps.length; ci++) {
-      const { capture } = exemptionCaps[ci];
-      const { features, oidField } = parseArcgisPage(capture, SOURCE_EXEMPTIONS, tools);
+      const capInfo = exemptionCaps[ci];
+      const { capture } = capInfo;
+      const { features, oidField } = parseArcgisPage(capInfo, SOURCE_EXEMPTIONS, tools, verificationSet);
+      let prevPageOid = null;
       for (let ri = 0; ri < features.length; ri++) {
         const attrs = features[ri]?.attributes;
         if (!isPlainObject(attrs)) {
           throw new Error(`${SOURCE_EXEMPTIONS}/${capture.name} feature[${ri}]: missing attributes object`);
         }
-        const oid = attrs[oidField];
-        if (!Number.isSafeInteger(oid)) {
-          throw new Error(`${SOURCE_EXEMPTIONS}/${capture.name} feature[${ri}]: invalid ${oidField}`);
-        }
-        if (seenExemptionOids.has(oid)) {
-          throw new Error(`${SOURCE_EXEMPTIONS}: duplicate ${oidField} ${oid} across exemption pages`);
-        }
-        seenExemptionOids.add(oid);
+        prevPageOid = validateAndTrackRowOid(
+          capInfo, attrs[oidField], oidField, ri, SOURCE_EXEMPTIONS, seenExemptionOids, 'exemption', prevPageOid, verificationSet,
+        );
         stats.exemptions_rows += 1;
 
         const ctx = `${SOURCE_EXEMPTIONS}/${capture.name} feature[${ri}]`;
@@ -853,6 +1140,9 @@ export async function assemble({ sources, params, emit, tools }) {
         }
         const strap = strictStringField(attrs, 'STRAP', ctx);
         const folio = strictStringField(attrs, 'FOLIO', ctx);
+        if (verificationSet !== null && (attrs.FOLIO !== folio || !verificationSet.has(attrs.FOLIO))) {
+          throw new Error(`${ctx}: FOLIO is outside requested params.verification_ids`);
+        }
         const rawYear = attrs.EX_YEAR;
         if (rawYear !== undefined && rawYear !== null && String(rawYear).trim() !== '') {
           const y = Number(rawYear);
@@ -891,6 +1181,7 @@ export async function assemble({ sources, params, emit, tools }) {
     if (stats.exemptions_rows === 0) {
       throw new Error(`${SOURCE_EXEMPTIONS}: required bulk feed contains 0 features`);
     }
+    verifyKeysetChain(exemptionCaps, SOURCE_EXEMPTIONS, verificationSet);
 
     let taxYear = explicitTaxYear;
     if (taxYear === null) {
@@ -968,6 +1259,9 @@ export async function assemble({ sources, params, emit, tools }) {
         const pItem = parcelItems[0];
         const parcelAttrs = pItem.a;
         const parcelFolio = strictStringField(parcelAttrs, 'FOLIO', `parcel ${strap}`);
+        if (verificationSet !== null && (parcelAttrs.FOLIO !== parcelFolio || !verificationSet.has(parcelFolio))) {
+          throw new Error(`Refusing to emit parcel outside requested params.verification_ids`);
+        }
 
         const ownerItems = items.filter((x) => x.k === 'o');
         // Exclude parcel safely if any layer 5 owner name is confidential/masked.
@@ -1137,5 +1431,20 @@ export async function assemble({ sources, params, emit, tools }) {
     store.close();
   }
 
-  console.log(JSON.stringify({ county: 'FL/Hillsborough', assembler: 'by_parcel', stats }));
+  const diagnostics = {
+    county: 'FL/Hillsborough',
+    assembler: 'by_parcel',
+    ...(verificationSet !== null ? {
+      scope: 'verification_subset',
+      verification_subset: {
+        requested_count: verificationSet.size,
+        limitations: [
+          'homes_at_street_address reflects only parcels within the verification subset, not county-wide street multiplicity',
+          'owner_name_style is inferred only from layer 5 owner rows within the verification subset, not county-wide owners',
+        ],
+      },
+    } : {}),
+    stats,
+  };
+  console.log(JSON.stringify(diagnostics));
 }
