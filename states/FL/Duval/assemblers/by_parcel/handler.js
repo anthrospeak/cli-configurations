@@ -18,12 +18,18 @@
 //   = Y) is handled conservatively by omitting the entire parcel archive (counted in
 //   stats.confidential_prior_only_omitted) so restricted prior-roll or related sales data
 //   cannot be embedded in an assembled archive or downstream CAR.
+// - Optional verification subset mode (params.verification_ids: 1..25 unique exact string
+//   Duval RE identifiers matching /^[0-9]{10}R$/) preserves full 3-stream validation, full
+//   current-roll street counts in pass 1, sorted pass 2 merge, and confidential omissions,
+//   failing closed if any requested identifier is absent from appraiser_roll_current.
 
 const SOURCE_CURRENT = 'appraiser_roll_current';
 const SOURCE_PRIOR = 'appraiser_roll_prior';
 const SOURCE_SALES = 'appraiser_sales';
 
-const ALLOWED_PARAMS = new Set(['current_tax_year', 'prior_tax_year', 'sales_file_date']);
+const ALLOWED_PARAMS = new Set(['current_tax_year', 'prior_tax_year', 'sales_file_date', 'verification_ids']);
+const MAX_VERIFICATION_IDS = 25;
+const VERIFICATION_ID_RE = /^[0-9]{10}R$/;
 
 const R1 = { confidential: 6, use: 12 };
 const R4 = { number: 2, dir: 3, name: 4, type: 5, unit: 6, city: 7, zip: 8 };
@@ -564,6 +570,27 @@ class MergeCursor {
   }
 }
 
+function validateVerificationIds(raw) {
+  if (raw === undefined) {
+    return null;
+  }
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_VERIFICATION_IDS) {
+    throw new Error(`Invalid params.verification_ids: expected array of 1..${MAX_VERIFICATION_IDS} unique Duval RE identifiers (10 digits followed by R)`);
+  }
+  const seen = new Set();
+  for (let i = 0; i < raw.length; i++) {
+    const id = raw[i];
+    if (typeof id !== 'string' || !VERIFICATION_ID_RE.test(id)) {
+      throw new Error(`Invalid params.verification_ids[${i}]: expected exact Duval RE string (10 digits followed by R; no whitespace, trimming, or number coercion)`);
+    }
+    if (seen.has(id)) {
+      throw new Error('Invalid params.verification_ids: duplicate Duval RE identifiers are not allowed');
+    }
+    seen.add(id);
+  }
+  return seen;
+}
+
 export async function assemble({ sources, params, emit, tools }) {
   if (params && typeof params === 'object' && !Array.isArray(params)) {
     for (const key of Object.keys(params)) {
@@ -575,6 +602,7 @@ export async function assemble({ sources, params, emit, tools }) {
     throw new Error('params must be a JSON object');
   }
   const safeParams = params || {};
+  const verificationSet = validateVerificationIds(safeParams.verification_ids);
 
   const current = singleSourceCapture(sources, SOURCE_CURRENT, tools);
   const prior = singleSourceCapture(sources, SOURCE_PRIOR, tools);
@@ -614,18 +642,29 @@ export async function assemble({ sources, params, emit, tools }) {
   // Pass 1 (current roll only): count non-confidential homes per normalized street address.
   // A single-parcel transform cannot observe whether 2+ homes share one street address.
   const homesByStreet = new Map();
+  const matchedInCurrent = verificationSet !== null ? new Set() : null;
   const pass1Reader = tools.openLines(
     { capture: current.capture, member: current.member },
     { encoding: 'latin1' },
   );
   try {
     for (const group of groupPipeRoll(pass1Reader, `${SOURCE_CURRENT}/${current.member}`)) {
+      if (matchedInCurrent !== null && verificationSet.has(group.key)) {
+        matchedInCurrent.add(group.key);
+      }
       if (group.confidential) continue;
       const hk = homeKey(group.lines, group.header);
       if (hk) homesByStreet.set(hk, (homesByStreet.get(hk) ?? 0) + 1);
     }
   } finally {
     pass1Reader.close();
+  }
+
+  if (matchedInCurrent !== null && matchedInCurrent.size !== verificationSet.size) {
+    const missingCount = verificationSet.size - matchedInCurrent.size;
+    throw new Error(
+      `Verification subset failed: ${missingCount} of ${verificationSet.size} requested Duval RE identifier(s) were not found in ${SOURCE_CURRENT}`,
+    );
   }
 
   // Pass 2: single-pass ordered 3-way merge of current roll, prior roll, and fixed-width sales.
@@ -660,6 +699,12 @@ export async function assemble({ sources, params, emit, tools }) {
     if (count > 1) stats.multi_home_street_addresses++;
   }
 
+  let selectedMatchedCurrent = 0;
+  let selectedConfidentialOmitted = 0;
+  let selectedConfidentialCurrentOmitted = 0;
+  let selectedConfidentialPriorOnlyOmitted = 0;
+  let unselectedSkipped = 0;
+
   try {
     const cCurr = new MergeCursor(groupPipeRoll(currentReader, `${SOURCE_CURRENT}/${current.member}`));
     const cPrior = new MergeCursor(groupPipeRoll(priorReader, `${SOURCE_PRIOR}/${prior.member}`));
@@ -685,6 +730,11 @@ export async function assemble({ sources, params, emit, tools }) {
         continue;
       }
 
+      const isSelected = verificationSet === null || verificationSet.has(re);
+      if (verificationSet !== null && isSelected) {
+        selectedMatchedCurrent++;
+      }
+
       // Do not emit parcel archives for confidential parcels. Prior-only confidential
       // evidence (current=N, prior=Y) is also conservatively omitted to avoid embedding
       // restricted prior-roll or related sales grantor records.
@@ -694,6 +744,16 @@ export async function assemble({ sources, params, emit, tools }) {
         stats.confidential_parcels_omitted++;
         if (currConfidential) stats.confidential_current_omitted++;
         else stats.confidential_prior_only_omitted++;
+        if (verificationSet !== null && isSelected) {
+          selectedConfidentialOmitted++;
+          if (currConfidential) selectedConfidentialCurrentOmitted++;
+          else selectedConfidentialPriorOnlyOmitted++;
+        }
+        continue;
+      }
+
+      if (!isSelected) {
+        unselectedSkipped++;
         continue;
       }
 
@@ -778,5 +838,29 @@ export async function assemble({ sources, params, emit, tools }) {
     salesReader.close();
   }
 
-  console.log(JSON.stringify({ county: 'FL/Duval', assembler: 'by_parcel', stats }));
+  if (verificationSet !== null && selectedMatchedCurrent !== verificationSet.size) {
+    const missingCount = verificationSet.size - selectedMatchedCurrent;
+    throw new Error(
+      `Verification subset failed: ${missingCount} of ${verificationSet.size} requested Duval RE identifier(s) were not found in ${SOURCE_CURRENT}`,
+    );
+  }
+
+  const diagnostics = {
+    county: 'FL/Duval',
+    assembler: 'by_parcel',
+    ...(verificationSet !== null ? {
+      scope: 'verification_subset',
+      verification_subset: {
+        requested_count: verificationSet.size,
+        matched_current_count: selectedMatchedCurrent,
+        emitted_count: stats.emitted,
+        confidential_omitted_count: selectedConfidentialOmitted,
+        confidential_current_omitted_count: selectedConfidentialCurrentOmitted,
+        confidential_prior_only_omitted_count: selectedConfidentialPriorOnlyOmitted,
+        unselected_skipped_count: unselectedSkipped,
+      },
+    } : {}),
+    stats,
+  };
+  console.log(JSON.stringify(diagnostics));
 }
