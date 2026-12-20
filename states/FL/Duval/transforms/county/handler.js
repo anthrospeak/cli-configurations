@@ -6,7 +6,8 @@
 // First-acquisition scope: no previously published Seed anchor or registered geometry.
 // Independently enforces strict single-00001 header, non-truncation, and confidentiality
 // checks on roll-current and (when present) roll-prior so independently supplied archives
-// cannot leak duplicate/conflicting or prior-only confidential records.
+// cannot leak duplicate/conflicting or prior-only confidential records. Emits explicit
+// host reject(...) outcomes for deterministic record/evidence rejections before any writes.
 export const config = { timeoutMs: 60000 };
 
 // === Shared deterministic US site-address repair (Duval Decision D3) ===
@@ -240,6 +241,21 @@ const strip0 = (v) => {
   return s ? s.replace(/^0+/, '') || null : null;
 };
 const up = (v) => (v == null ? '' : String(v).toUpperCase().replace(/[.']/g, '').replace(/\s+/g, ' ').trim());
+
+const SITE_ADDRESS_REASONS = new Set([
+  'NO_ADDRESS_TEXT',
+  'NO_HOUSE_NUMBER',
+  'UNPARSEABLE',
+  'UNIT_REQUIRED_NOT_FOUND',
+  'DISAGREES_WITH_SOURCE_PARTS',
+  'SCHEMA_PATTERN_FAIL',
+]);
+
+function isValidIsoDate(iso) {
+  if (typeof iso !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return false;
+  const d = new Date(`${iso}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === iso;
+}
 
 function usDate(v, max) {
   const m = str(v)?.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
@@ -1388,43 +1404,46 @@ const MIN_SALES_LINE_LEN = 17;
 const MIN_SALES_00001_LEN = 30;
 const MIN_SALES_00003_LEN = 145;
 
-function validateAndExtractRollHeader(lines, expectedRe, label) {
+function validateAndExtractRollHeader(lines, expectedRe, isPrior = false) {
   let header = null;
   let headerCount = 0;
   for (let idx = 0; idx < lines.length; idx++) {
     const line = lines[idx];
     if (typeof line !== 'string' || !/^\d{5}\|/.test(line)) {
-      throw new Error(`${label}: malformed pipe roll record at line ${idx}`);
+      return { ok: false, reason: 'MALFORMED_ROLL_RECORD' };
     }
     const fields = line.split('|');
     const recType = fields[0];
     const re = fields.length >= 3 ? fields[1].trim() : '';
-    if (!re || re !== expectedRe) {
-      throw new Error(`${label}: line parcel "${re}" does not match "${expectedRe}"`);
+    if (!re) {
+      return { ok: false, reason: 'MALFORMED_ROLL_RECORD' };
+    }
+    if (re !== expectedRe) {
+      return { ok: false, reason: isPrior ? 'PRIOR_PARCEL_MISMATCH' : 'ROLL_PARCEL_MISMATCH' };
     }
     const minFields = MIN_ROLL_FIELDS[recType];
     if (minFields !== undefined && fields.length < minFields) {
-      throw new Error(`${label}: truncated ${recType} roll record for "${expectedRe}" (expected at least ${minFields} pipe fields, got ${fields.length})`);
+      return { ok: false, reason: 'TRUNCATED_ROLL_RECORD' };
     }
     if (recType === '00001') {
       const conf = str(fields[R1.confidential])?.toUpperCase() ?? null;
       if (conf !== 'Y' && conf !== 'N') {
-        throw new Error(`${label}: malformed 00001 parcel header for "${expectedRe}" (expected confidential flag Y or N at field 6)`);
+        return { ok: false, reason: 'INVALID_CONFIDENTIAL_FLAG' };
       }
       headerCount++;
       if (headerCount > 1) {
-        throw new Error(`${label}: duplicate/conflicting 00001 parcel headers for "${expectedRe}"`);
+        return { ok: false, reason: 'DUPLICATE_PARCEL_HEADER' };
       }
       header = { f: fields, line: idx, confidential: conf === 'Y' };
     }
   }
   if (!header) {
-    throw new Error(`${expectedRe}: no 00001 parcel record in ${label}`);
+    return { ok: false, reason: 'MISSING_PARCEL_HEADER' };
   }
   if (header.confidential) {
-    throw new Error(`Confidential Duval parcel ${expectedRe} (${label} 00001 field 6 = Y): owner and site address withheld`);
+    return { ok: false, reason: isPrior ? 'CONFIDENTIAL_PRIOR_PARCEL' : 'CONFIDENTIAL_PARCEL' };
   }
-  return header;
+  return { ok: true, f: header.f, line: header.line };
 }
 
 function verifySalesLinesParcel(lines, expectedRe) {
@@ -1432,39 +1451,44 @@ function verifySalesLinesParcel(lines, expectedRe) {
   let prevLogical = '';
   const checkPrev = () => {
     if (prevType === '00003' && prevLogical.length < MIN_SALES_00003_LEN) {
-      throw new Error(`sales: truncated 00003 record for "${expectedRe}" (length ${prevLogical.length} < ${MIN_SALES_00003_LEN})`);
+      return { ok: false, reason: 'TRUNCATED_SALES_RECORD' };
     }
     if (prevType === '00001' && prevLogical.length < MIN_SALES_00001_LEN) {
-      throw new Error(`sales: truncated 00001 header for "${expectedRe}" (length ${prevLogical.length} < ${MIN_SALES_00001_LEN})`);
+      return { ok: false, reason: 'TRUNCATED_SALES_RECORD' };
     }
+    return null;
   };
   for (const line of lines) {
     if (typeof line !== 'string' || !line.trim()) {
-      throw new Error(`sales: malformed empty or non-string line for "${expectedRe}"`);
+      return { ok: false, reason: 'MALFORMED_SALES_RECORD' };
     }
     if (/^\d{5}\|/.test(line)) {
-      throw new Error(`sales: expected fixed-width record, received pipe-delimited line for "${expectedRe}"`);
+      return { ok: false, reason: 'MALFORMED_SALES_RECORD' };
     }
     if (!/^\d{5}/.test(line)) {
       if (prevType === null) {
-        throw new Error(`sales: continuation line before any record for "${expectedRe}"`);
+        return { ok: false, reason: 'MALFORMED_SALES_RECORD' };
       }
       prevLogical += line;
       continue;
     }
-    checkPrev();
+    const prevErr = checkPrev();
+    if (prevErr) return prevErr;
     if (line.length < MIN_SALES_LINE_LEN) {
-      throw new Error(`sales: truncated fixed-width record for "${expectedRe}" (length ${line.length} < ${MIN_SALES_LINE_LEN})`);
+      return { ok: false, reason: 'TRUNCATED_SALES_RECORD' };
     }
     const re = line.slice(5, 17).trim();
-    if (re !== expectedRe) throw new Error(`sales: line parcel "${re}" does not match "${expectedRe}"`);
+    if (!re) return { ok: false, reason: 'MALFORMED_SALES_RECORD' };
+    if (re !== expectedRe) return { ok: false, reason: 'SALES_PARCEL_MISMATCH' };
     prevType = line.slice(0, 5);
     prevLogical = line;
   }
-  checkPrev();
+  const lastErr = checkPrev();
+  if (lastErr) return lastErr;
+  return { ok: true };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, map }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, reject }) {
   const listed = input.captures?.captures || [];
   const capByName = new Map(listed.map((c) => [c.name, c]));
   const currEntry = capByName.get(CAP_CURRENT);
@@ -1477,26 +1501,37 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   }
 
   const currData = JSON.parse(await readCapture(CAP_CURRENT));
-  const re = currData?.parcel_identifier;
+  if (!currData || typeof currData !== 'object' || Array.isArray(currData)) {
+    throw new Error('roll-current capture must be a JSON object');
+  }
+  const re = currData.parcel_identifier;
   if (typeof re !== 'string' || !re) {
     throw new Error('roll-current capture is missing string parcel_identifier');
   }
-  if (input.parcel?.parcel_identifier && input.parcel.parcel_identifier !== re) {
-    throw new Error(`Input parcel "${input.parcel.parcel_identifier}" does not match roll-current "${re}"`);
+  if (input.parcel?.parcel_identifier != null && typeof input.parcel.parcel_identifier !== 'string') {
+    throw new Error('input.parcel.parcel_identifier must be a string');
   }
   const currLines = currData.lines;
-  if (!Array.isArray(currLines) || !currLines.length) {
-    throw new Error(`${re}: roll-current capture has no lines`);
+  if (!Array.isArray(currLines)) {
+    throw new Error(`${re}: roll-current capture is missing lines array`);
   }
-
   const currTaxYear = currData.tax_year;
   if (!Number.isInteger(currTaxYear) || currTaxYear < 1900 || currTaxYear > 2100) {
     throw new Error(`${re}: roll-current capture is missing valid integer tax_year`);
   }
+
+  if (input.parcel?.parcel_identifier && input.parcel.parcel_identifier !== re) {
+    return reject('PARCEL_IDENTIFIER_MISMATCH');
+  }
+  if (!currLines.length) {
+    return reject('EMPTY_ROLL_CAPTURE');
+  }
   const homesAtStreet = Number.isInteger(currData.homes_at_street_address) && currData.homes_at_street_address >= 1
     ? currData.homes_at_street_address : 1;
 
-  const { f: p1, line: p1Line } = validateAndExtractRollHeader(currLines, re, CAP_CURRENT);
+  const currHeader = validateAndExtractRollHeader(currLines, re, false);
+  if (!currHeader.ok) return reject(currHeader.reason);
+  const { f: p1, line: p1Line } = currHeader;
 
   // Optional prior roll
   const priorEntry = capByName.get(CAP_PRIOR) || null;
@@ -1507,16 +1542,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     priorDoc = input.capture_documents?.[CAP_PRIOR];
     if (!priorDoc) throw new Error('Expected embedded source_document for roll-prior (--embed-captures)');
     priorData = JSON.parse(await readCapture(CAP_PRIOR));
-    if (priorData?.parcel_identifier !== re) {
-      throw new Error(`roll-prior parcel "${priorData?.parcel_identifier}" does not match "${re}"`);
+    if (!priorData || typeof priorData !== 'object' || Array.isArray(priorData)) {
+      throw new Error('roll-prior capture must be a JSON object');
     }
-    if (!Number.isInteger(priorData.tax_year) || priorData.tax_year < 1900 || priorData.tax_year > 2100 || priorData.tax_year >= currTaxYear) {
-      throw new Error(`${re}: roll-prior capture is missing valid prior integer tax_year`);
+    if (typeof priorData.parcel_identifier !== 'string' || !priorData.parcel_identifier) {
+      throw new Error('roll-prior capture is missing string parcel_identifier');
     }
-    if (!Array.isArray(priorData.lines) || !priorData.lines.length) {
-      throw new Error(`${re}: roll-prior capture has no lines`);
+    if (!Array.isArray(priorData.lines)) {
+      throw new Error(`${re}: roll-prior capture is missing lines array`);
     }
-    validateAndExtractRollHeader(priorData.lines, re, CAP_PRIOR);
+    if (!Number.isInteger(priorData.tax_year) || priorData.tax_year < 1900 || priorData.tax_year > 2100) {
+      throw new Error(`${re}: roll-prior capture is missing valid integer tax_year`);
+    }
+    if (priorData.parcel_identifier !== re) {
+      return reject('PRIOR_PARCEL_MISMATCH');
+    }
+    if (priorData.tax_year >= currTaxYear) {
+      return reject('CONFLICTING_TAX_YEAR');
+    }
+    if (!priorData.lines.length) {
+      return reject('EMPTY_PRIOR_ROLL_CAPTURE');
+    }
+    const priorHeader = validateAndExtractRollHeader(priorData.lines, re, true);
+    if (!priorHeader.ok) return reject(priorHeader.reason);
   }
 
   // Optional sales capture
@@ -1528,13 +1576,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     salesDoc = input.capture_documents?.[CAP_SALES];
     if (!salesDoc) throw new Error('Expected embedded source_document for sales (--embed-captures)');
     salesData = JSON.parse(await readCapture(CAP_SALES));
-    if (salesData?.parcel_identifier !== re) {
-      throw new Error(`sales parcel "${salesData?.parcel_identifier}" does not match "${re}"`);
+    if (!salesData || typeof salesData !== 'object' || Array.isArray(salesData)) {
+      throw new Error('sales capture must be a JSON object');
     }
-    if (!Array.isArray(salesData.lines) || !salesData.lines.length) {
-      throw new Error(`${re}: sales capture has no lines`);
+    if (typeof salesData.parcel_identifier !== 'string' || !salesData.parcel_identifier) {
+      throw new Error('sales capture is missing string parcel_identifier');
     }
-    verifySalesLinesParcel(salesData.lines, re);
+    if (!Array.isArray(salesData.lines)) {
+      throw new Error(`${re}: sales capture is missing lines array`);
+    }
+    if (salesData.parcel_identifier !== re) {
+      return reject('SALES_PARCEL_MISMATCH');
+    }
+    if (salesData.file_date != null && !isValidIsoDate(salesData.file_date)) {
+      return reject('INVALID_SALES_FILE_DATE');
+    }
+    if (!salesData.lines.length) {
+      return reject('EMPTY_SALES_CAPTURE');
+    }
+    const salesCheck = verifySalesLinesParcel(salesData.lines, re);
+    if (!salesCheck.ok) return reject(salesCheck.reason);
   }
 
   // Build property
@@ -1576,7 +1637,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const r4At = recsAtRoll(currLines, '00004');
   const siteRes = buildNormalizedSiteAddress(siteParts(currLines), property, homesAtStreet);
   if (!siteRes.ok) {
-    throw new Error(`Missing or unparseable Duval site address for ${re} (${siteRes.reason})`);
+    if (!SITE_ADDRESS_REASONS.has(siteRes.reason)) {
+      throw new Error(`Unexpected Duval site address reason: ${siteRes.reason}`);
+    }
+    return reject(siteRes.reason);
   }
   const normalizedAddress = siteRes.address;
 
@@ -1594,7 +1658,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     lot: null,
   };
   if (!location.section && !location.township && !location.range) {
-    throw new Error(`Missing parcel section/township/range in 00001 for ${re}`);
+    return reject('MISSING_PARCEL_LOCATION');
   }
 
   // Output writers & provenance links
