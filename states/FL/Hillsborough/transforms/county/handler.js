@@ -8,6 +8,7 @@
 // First-acquisition scope only: no historical Seed reconstruction or registered geometry.
 // Independently enforces strict single-parcel, identifier-consistency, and confidentiality checks
 // so independently supplied archives cannot leak blank-STRAP, masked, or conflicting records.
+// Emits explicit host reject(...) outcomes for deterministic record/evidence rejections before any writes.
 export const config = { timeoutMs: 60000 };
 
 // === Shared deterministic US site-address repair (Decision D3) ===
@@ -227,6 +228,16 @@ const SOURCE_OWNERS = 'hcpa_owners';
 const SOURCE_EXEMPTIONS = 'hcpa_exemptions';
 const SOURCE_SALES = 'hcpa_sales';
 const ALLOWED_SOURCES = new Set([SOURCE_PARCELS, SOURCE_OWNERS, SOURCE_EXEMPTIONS, SOURCE_SALES]);
+
+const SITE_ADDRESS_REASONS = new Set([
+  'NO_ADDRESS_TEXT',
+  'NO_HOUSE_NUMBER',
+  'UNPARSEABLE',
+  'UNIT_REQUIRED_NOT_FOUND',
+  'DISAGREES_WITH_SOURCE',
+  'SCHEMA_PATTERN_FAIL',
+  'INCOMPLETE_SITE_ADDRESS',
+]);
 
 const TYPE = {
   '00': 'VacantLand', '01': 'SingleFamily', '02': 'ManufacturedHousing', '03': 'MultiFamilyMoreThan10',
@@ -526,16 +537,14 @@ function requestKey(v) {
   return `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${requestKey(v[k])}`).join(',')}}`;
 }
 
-function strictStringField(obj, field, context) {
+function readStrictStringField(obj, field) {
   const v = obj[field];
-  if (v === undefined || v === null) return '';
-  if (typeof v !== 'string') {
-    throw new Error(`${context}: expected string ${field}, received ${typeof v}`);
-  }
-  return v.trim();
+  if (v === undefined || v === null) return { ok: true, value: '' };
+  if (typeof v !== 'string') return { ok: false };
+  return { ok: true, value: v.trim() };
 }
 
-export async function handler({ input, readCapture, writeJson, writeRelationship, map, logger }) {
+export async function handler({ input, readCapture, writeJson, writeRelationship, map, logger, reject }) {
   const listed = input.captures?.captures;
   if (!Array.isArray(listed) || !listed.length) {
     throw new Error('Expected non-empty captures list in assembled Hillsborough archive');
@@ -547,11 +556,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     [SOURCE_EXEMPTIONS]: [],
     [SOURCE_SALES]: [],
   };
-  let pid = input.parcel?.parcel_identifier ?? null;
-  if (pid !== null && (typeof pid !== 'string' || !pid.trim())) {
+  let inputPid = input.parcel?.parcel_identifier ?? null;
+  if (inputPid !== null && (typeof inputPid !== 'string' || !inputPid.trim())) {
     throw new Error('Invalid input.parcel.parcel_identifier');
   }
-  if (pid !== null) pid = pid.trim();
+  if (inputPid !== null) inputPid = inputPid.trim();
 
   const requestByKey = new Map();
   const reqNameFor = (req) => {
@@ -564,12 +573,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return rec;
   };
 
+  // Validate CLI/archive envelope contract across all captures before any record-level rejection.
   for (const entry of listed) {
-    if (!entry?.request) {
+    if (!isPlainObject(entry?.request)) {
       throw new Error(`Capture "${entry?.name ?? 'unknown'}" is missing originating request`);
     }
-    const docStem = input.capture_documents?.[entry.name];
-    if (!docStem) {
+    const docStem = typeof entry.name === 'string' && entry.name ? input.capture_documents?.[entry.name] : null;
+    if (typeof docStem !== 'string' || !docStem) {
       throw new Error(`Expected embedded source_document for capture "${entry.name}" (--embed-captures)`);
     }
     let cap;
@@ -588,16 +598,48 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       throw new Error(`Capture "${entry.name}" is missing string parcel_identifier`);
     }
     const capPid = cap.parcel_identifier.trim();
-    if (pid === null) pid = capPid;
-    else if (capPid !== pid) {
-      throw new Error(`Capture "${entry.name}" parcel_identifier "${capPid}" does not match "${pid}"`);
+    if (!Array.isArray(cap.rows) || !cap.rows.every(isPlainObject)) {
+      throw new Error(`Capture "${entry.name}" must contain a rows array of objects`);
     }
-    if (!Array.isArray(cap.rows) || !cap.rows.length || !cap.rows.every(isPlainObject)) {
-      throw new Error(`Capture "${entry.name}" must contain a non-empty rows array of objects`);
+    if (cap.source === SOURCE_PARCELS && (!Number.isInteger(cap.tax_year) || cap.tax_year < 1900 || cap.tax_year > 2100)) {
+      throw new Error(`${capPid}: ${SOURCE_PARCELS} capture is missing valid integer tax_year`);
     }
     const reqRec = reqNameFor(entry.request);
     if (!reqRec.docs.includes(docStem)) reqRec.docs.push(docStem);
-    bySource[cap.source].push({ name: entry.name, cap, reqName: reqRec.name });
+    bySource[cap.source].push({ name: entry.name, cap, capPid, reqName: reqRec.name });
+  }
+
+  if (!bySource[SOURCE_PARCELS].length) {
+    throw new Error(`Expected at least one ${SOURCE_PARCELS} capture in assembled Hillsborough archive`);
+  }
+
+  // Deterministic cross-capture and input parcel_identifier consistency checks.
+  let pid = inputPid;
+  for (const c of bySource[SOURCE_PARCELS]) {
+    if (pid === null) pid = c.capPid;
+    else if (c.capPid !== pid) return reject('PARCEL_IDENTIFIER_MISMATCH');
+  }
+  for (const c of bySource[SOURCE_OWNERS]) {
+    if (c.capPid !== pid) return reject('OWNER_PARCEL_MISMATCH');
+  }
+  for (const c of bySource[SOURCE_EXEMPTIONS]) {
+    if (c.capPid !== pid) return reject('EXEMPTION_PARCEL_MISMATCH');
+  }
+  for (const c of bySource[SOURCE_SALES]) {
+    if (c.capPid !== pid) return reject('SALES_PARCEL_MISMATCH');
+  }
+
+  if (bySource[SOURCE_PARCELS].some((c) => !c.cap.rows.length)) {
+    return reject('EMPTY_PARCEL_CAPTURE');
+  }
+  if (bySource[SOURCE_OWNERS].some((c) => !c.cap.rows.length)) {
+    return reject('EMPTY_OWNER_CAPTURE');
+  }
+  if (bySource[SOURCE_EXEMPTIONS].some((c) => !c.cap.rows.length)) {
+    return reject('EMPTY_EXEMPTION_CAPTURE');
+  }
+  if (bySource[SOURCE_SALES].some((c) => !c.cap.rows.length)) {
+    return reject('EMPTY_SALES_CAPTURE');
   }
 
   // Validate strictly one hcpa_parcels row.
@@ -605,31 +647,36 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     row, cap: c.cap, capName: c.name, reqName: c.reqName, i,
   })));
   if (parcelRows.length !== 1) {
-    throw new Error(`Expected strictly 1 ${SOURCE_PARCELS} row for parcel "${pid}", found ${parcelRows.length}`);
+    return reject('DUPLICATE_PARCEL_ROWS');
   }
   const { row: a, cap: parcelCap, capName: parcelCapName, reqName: parcelReqName, i: parcelRowIdx } = parcelRows[0];
 
   const taxYear = parcelCap.tax_year;
-  if (!Number.isInteger(taxYear) || taxYear < 1900 || taxYear > 2100) {
-    throw new Error(`${pid}: ${SOURCE_PARCELS} capture is missing valid integer tax_year`);
-  }
   const homesAtStreet = Number.isInteger(parcelCap.homes_at_street_address) && parcelCap.homes_at_street_address >= 1
     ? parcelCap.homes_at_street_address : 1;
   const style = isPlainObject(parcelCap.owner_name_style)
     ? { comma: Boolean(parcelCap.owner_name_style.comma), order: parcelCap.owner_name_style.order === 'FIRST LAST' ? 'FIRST LAST' : 'LAST FIRST' }
     : { comma: false, order: 'LAST FIRST' };
 
-  const rowStrap = strictStringField(a, 'STRAP', `${parcelCapName}.rows[0]`);
+  const rowStrapRes = readStrictStringField(a, 'STRAP');
+  if (!rowStrapRes.ok) {
+    return reject('NON_STRING_STRAP');
+  }
+  const rowStrap = rowStrapRes.value;
   if (!rowStrap) {
-    throw new Error(`Confidential or blank STRAP parcel row in ${parcelCapName}`);
+    return reject('BLANK_STRAP');
   }
   if (rowStrap !== pid) {
-    throw new Error(`${parcelCapName}: row STRAP "${rowStrap}" does not match parcel_identifier "${pid}"`);
+    return reject('STRAP_MISMATCH');
   }
   if ([a.OWNER, a.SITE_ADDR, a.ADDR_1, a.ADDR_2, a.CITY].some(isMask)) {
-    throw new Error(`Confidential Hillsborough parcel "${pid}": masked owner or address cannot be emitted`);
+    return reject('CONFIDENTIAL_PARCEL');
   }
-  const parcelFolio = strictStringField(a, 'FOLIO', `${parcelCapName}.rows[0]`);
+  const parcelFolioRes = readStrictStringField(a, 'FOLIO');
+  if (!parcelFolioRes.ok) {
+    return reject('NON_STRING_FOLIO');
+  }
+  const parcelFolio = parcelFolioRes.value;
 
   // Validate owner rows independently (confidentiality, FOLIO consistency, non-conflicting OWNER_NUM).
   const ownerRows = bySource[SOURCE_OWNERS].flatMap((c) => c.cap.rows.map((row, i) => ({
@@ -637,12 +684,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })));
   const ownerByNum = new Map();
   for (const o of ownerRows) {
-    const oFolio = strictStringField(o.row, 'FOLIO', `${o.capName}.rows[${o.i}]`);
+    const oFolioRes = readStrictStringField(o.row, 'FOLIO');
+    if (!oFolioRes.ok) {
+      return reject('NON_STRING_FOLIO');
+    }
+    const oFolio = oFolioRes.value;
     if (parcelFolio && oFolio && oFolio !== parcelFolio) {
-      throw new Error(`${o.capName}: owner FOLIO "${oFolio}" does not match parcel FOLIO "${parcelFolio}"`);
+      return reject('OWNER_FOLIO_MISMATCH');
     }
     if (isMask(o.row.OWNER_NAME)) {
-      throw new Error(`Confidential Hillsborough owner record for parcel "${pid}" in ${o.capName}`);
+      return reject('CONFIDENTIAL_OWNER');
     }
     const numVal = o.row.OWNER_NUM;
     if (numVal !== undefined && numVal !== null && String(numVal).trim() !== '') {
@@ -650,7 +701,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       const oName = str(o.row.OWNER_NAME) ?? '';
       const prev = ownerByNum.get(numKey);
       if (prev !== undefined && prev !== oName) {
-        throw new Error(`Contradictory duplicate OWNER_NUM "${numKey}" for parcel "${pid}": "${prev}" vs "${oName}"`);
+        return reject('CONTRADICTORY_OWNER_NUM');
       }
       ownerByNum.set(numKey, oName);
     }
@@ -661,13 +712,21 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     row, capName: c.name, reqName: c.reqName, i,
   })));
   for (const x of exemptionRows) {
-    const xStrap = strictStringField(x.row, 'STRAP', `${x.capName}.rows[${x.i}]`);
-    const xFolio = strictStringField(x.row, 'FOLIO', `${x.capName}.rows[${x.i}]`);
+    const xStrapRes = readStrictStringField(x.row, 'STRAP');
+    if (!xStrapRes.ok) {
+      return reject('NON_STRING_STRAP');
+    }
+    const xFolioRes = readStrictStringField(x.row, 'FOLIO');
+    if (!xFolioRes.ok) {
+      return reject('NON_STRING_FOLIO');
+    }
+    const xStrap = xStrapRes.value;
+    const xFolio = xFolioRes.value;
     if (xStrap !== pid) {
-      throw new Error(`${x.capName}: exemption STRAP "${xStrap}" does not match parcel "${pid}"`);
+      return reject('EXEMPTION_STRAP_MISMATCH');
     }
     if (parcelFolio && xFolio && xFolio !== parcelFolio) {
-      throw new Error(`${x.capName}: exemption FOLIO "${xFolio}" contradicts parcel FOLIO "${parcelFolio}"`);
+      return reject('EXEMPTION_FOLIO_MISMATCH');
     }
   }
 
@@ -676,9 +735,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     row, capName: c.name, reqName: c.reqName, i,
   })));
   for (const s of salesRows) {
-    const sFolio = strictStringField(s.row, 'FOLIO', `${s.capName}.rows[${s.i}]`);
+    const sFolioRes = readStrictStringField(s.row, 'FOLIO');
+    if (!sFolioRes.ok) {
+      return reject('NON_STRING_FOLIO');
+    }
+    const sFolio = sFolioRes.value;
     if (parcelFolio && sFolio && sFolio !== parcelFolio) {
-      throw new Error(`${s.capName}: sales FOLIO "${sFolio}" does not match parcel FOLIO "${parcelFolio}"`);
+      return reject('SALES_FOLIO_MISMATCH');
     }
   }
 
@@ -738,13 +801,16 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   // ---------- normalized site address (required by County schema; never substitute mailing/placeholder) ----------
   const siteRes = buildNormalizedSiteAddress(a, property, homesAtStreet);
   if (!siteRes.ok) {
-    throw new Error(`Missing or unparseable Hillsborough site address for ${pid} (${siteRes.reason})`);
+    if (!SITE_ADDRESS_REASONS.has(siteRes.reason)) {
+      throw new Error(`Unexpected Hillsborough site address reason: ${siteRes.reason}`);
+    }
+    return reject(siteRes.reason);
   }
 
   // ---------- location (TRS from STRAP; required by County schema) ----------
   const location = trsFromStrap(pid);
   if (!location.section && !location.township && !location.range) {
-    throw new Error(`Missing section/township/range in STRAP "${pid}"`);
+    return reject('MISSING_PARCEL_LOCATION');
   }
 
   ent('property', property, parcelReqName);
