@@ -149,7 +149,21 @@ function extractDateFromName(text) {
   return null;
 }
 
-function resolveSalesFileDate(paramVal, requestUrl) {
+function extractDateFromCaptureName(captureName) {
+  if (typeof captureName !== 'string' || !captureName) return null;
+  const portalMatch = /^sales-(\d{2})-(\d{2})-(\d{4})$/.exec(captureName);
+  if (portalMatch) {
+    const year = Number(portalMatch[3]);
+    const iso = `${portalMatch[3]}-${portalMatch[1]}-${portalMatch[2]}`;
+    if (year < 1900 || year > 2099 || !isValidIsoDate(iso)) {
+      throw new Error(`Invalid date in sales capture name "${captureName}"`);
+    }
+    return iso;
+  }
+  return extractDateFromName(captureName);
+}
+
+function resolveSalesFileDate(paramVal, requestUrl, captureName) {
   let explicit = null;
   if (paramVal !== undefined && paramVal !== null) {
     if (!isValidIsoDate(paramVal)) {
@@ -165,10 +179,16 @@ function resolveSalesFileDate(paramVal, requestUrl) {
       urlDate = extractDateFromName(requestUrl);
     }
   }
-  if (explicit && urlDate && explicit !== urlDate) {
-    throw new Error(`Conflicting sales_file_date: params specify ${explicit} but sales URL indicates ${urlDate}`);
+  const captureDate = extractDateFromCaptureName(captureName);
+  if (urlDate && captureDate && urlDate !== captureDate) {
+    throw new Error(`Conflicting sales_file_date: sales URL indicates ${urlDate} but sales capture name indicates ${captureDate}`);
   }
-  return explicit ?? urlDate ?? null;
+  const inferred = urlDate ?? captureDate ?? null;
+  if (explicit && inferred && explicit !== inferred) {
+    const sourceLabel = urlDate ? 'sales URL' : 'sales capture name';
+    throw new Error(`Conflicting sales_file_date: params specify ${explicit} but ${sourceLabel} indicates ${inferred}`);
+  }
+  return explicit ?? inferred ?? null;
 }
 
 function cleanAddr(s) {
@@ -629,7 +649,11 @@ export async function assemble({ sources, params, emit, tools }) {
     }
   }
 
-  const salesFileDate = resolveSalesFileDate(safeParams.sales_file_date, salesSrc.capture.request.url);
+  const salesFileDate = resolveSalesFileDate(
+    safeParams.sales_file_date,
+    salesSrc.capture.request.url,
+    salesSrc.capture.name,
+  );
 
   const stats = {
     tax_year: null,
