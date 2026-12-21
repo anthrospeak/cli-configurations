@@ -2136,8 +2136,12 @@ async function writeLoans(helpers, fips, loans) {
     applyRiders(fields, pages)
     if (!addresses.length) throw Error('No recorded collateral address')
     const results = addresses.map(({ line }) => normalizeAddress(line, loan.state, loan.county))
-    const address = results[0].address
-    if (!address || results.some((r) => !sameValue(address, r.address)))
+    // A reading that the address rules reject is ignored when another reading gives a valid
+    // address ("2 SAMPLE WAY, TESTVILLE [CLTY], NC 28202" beside "2 SAMPLE WAY, TESTVILLE, NC
+    // 28202"). No valid reading, or valid readings that differ, is refused.
+    const valid = results.findIndex((r) => r.address)
+    const address = results[valid]?.address
+    if (!address || results.some((r) => r.address && !sameValue(address, r.address)))
       throw Error('Missing or ambiguous Mecklenburg collateral street, unit or locality')
     const condo =
       fields.condominium_rider === true ||
@@ -2164,7 +2168,7 @@ async function writeLoans(helpers, fips, loans) {
       )
     )
       throw Error('No readable loan principal or conflicting credit limit')
-    const rec = { ...loan, ...fields, property_address: addresses[0].written }
+    const rec = { ...loan, ...fields, property_address: addresses[valid].written }
     const entity = toLoan(rec, fips)
     const errors = validateLoan(entity)
     if (errors.length) throw Error('Invalid Mecklenburg loan: ' + errors.join(', '))
