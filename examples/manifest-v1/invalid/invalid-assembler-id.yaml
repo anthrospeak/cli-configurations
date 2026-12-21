@@ -1,0 +1,12 @@
+# expected-error: SCHEMA_LOGICAL_ID
+version: 1
+sources:
+  assessor: {mode: bulk, host: assessor.example.org}
+datasets:
+  parcels:
+    sources: [assessor]
+    assemble: "../by_parcel"
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

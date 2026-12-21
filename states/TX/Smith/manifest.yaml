@@ -1,0 +1,54 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+  smithcad_search:
+    mode: direct
+    host: smithcad-search.gsacorp.io
+  services5_property_improvement:
+    mode: list
+    host: services5.arcgis.com
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services5:
+    sources:
+    - services5
+  smithcad_search:
+    sources:
+    - smithcad_search
+  services5_property_improvement:
+    sources:
+    - services5_property_improvement
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  county_services5:
+    dataset: services5
+  county_smithcad_search:
+    dataset: smithcad_search
+  sales_history_smithcad_search:
+    dataset: smithcad_search
+  tax_smithcad_search:
+    dataset: smithcad_search
+  property_improvement_services5_property_improvement:
+    dataset: services5_property_improvement
+publications:
+  County:
+  - county_realestatedataset
+  - county_services5
+  - county_smithcad_search
+  Sales History:
+  - sales_history_realestatedataset
+  - sales_history_smithcad_search
+  Tax:
+  - tax_smithcad_search
+  Property Improvement:
+  - property_improvement_services5_property_improvement
