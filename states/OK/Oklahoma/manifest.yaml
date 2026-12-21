@@ -1,0 +1,43 @@
+version: 1
+sources:
+  docs:
+    mode: direct
+    host: docs.oklahomacounty.org
+  getrecords:
+    mode: list
+    host: getrecords.oklahomacounty.org
+  edmondok:
+    mode: list
+    host: www.edmondok.gov
+datasets:
+  docs:
+    sources:
+    - docs
+  getrecords:
+    sources:
+    - getrecords
+  edmondok:
+    sources:
+    - edmondok
+transforms:
+  county_docs:
+    dataset: docs
+  sales_history_docs:
+    dataset: docs
+  tax_docs_tax:
+    dataset: docs
+  mortgage_getrecords:
+    dataset: getrecords
+  property_improvement_edmondok:
+    dataset: edmondok
+publications:
+  County:
+  - county_docs
+  Sales History:
+  - sales_history_docs
+  Tax:
+  - tax_docs_tax
+  Mortgage:
+  - mortgage_getrecords
+  Property Improvement:
+  - property_improvement_edmondok
