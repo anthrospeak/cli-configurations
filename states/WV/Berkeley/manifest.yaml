@@ -1,0 +1,14 @@
+version: 1
+sources:
+  mapwv: {mode: direct, host: mapwv.gov}
+datasets:
+  parcel: {sources: [mapwv]}
+  events: {sources: [mapwv], assemble: by_sale}
+transforms:
+  property: {dataset: parcel}
+  tax: {dataset: parcel}
+  sales: {dataset: events}
+publications:
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
