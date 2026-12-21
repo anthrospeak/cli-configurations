@@ -1,0 +1,47 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  services2_property_improvement:
+    mode: list
+    host: services2.arcgis.com
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services:
+    sources:
+    - services
+  services2:
+    sources:
+    - services2
+  services2_property_improvement:
+    sources:
+    - services2_property_improvement
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  county_services:
+    dataset: services
+  county_services2:
+    dataset: services2
+  property_improvement_services2_property_improvement:
+    dataset: services2_property_improvement
+publications:
+  County:
+  - county_realestatedataset
+  - county_services
+  - county_services2
+  Sales History:
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_services2_property_improvement
