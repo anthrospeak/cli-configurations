@@ -1,0 +1,39 @@
+version: 1
+sources:
+  lrcpwa:
+    mode: direct
+    host: lrcpwa.ncptscloud.com
+  forsythdeeds:
+    mode: list
+    host: forsythdeeds.com
+  bcpwa:
+    mode: direct
+    host: bcpwa.ncptscloud.com
+datasets:
+  lrcpwa:
+    sources:
+    - lrcpwa
+  forsythdeeds:
+    sources:
+    - forsythdeeds
+  bcpwa:
+    sources:
+    - bcpwa
+transforms:
+  county_lrcpwa:
+    dataset: lrcpwa
+  sales_history_lrcpwa:
+    dataset: lrcpwa
+  mortgage_forsythdeeds:
+    dataset: forsythdeeds
+  tax_bcpwa:
+    dataset: bcpwa
+publications:
+  County:
+  - county_lrcpwa
+  Sales History:
+  - sales_history_lrcpwa
+  Mortgage:
+  - mortgage_forsythdeeds
+  Tax:
+  - tax_bcpwa
