@@ -1,0 +1,9 @@
+version: 1
+sources:
+  dallas: {mode: list, host: dallas.tx.publicsearch.us}
+datasets:
+  dallas: {sources: [dallas]}
+transforms:
+  mortgage_dallas: {dataset: dallas}
+publications:
+  Mortgage: [mortgage_dallas]
