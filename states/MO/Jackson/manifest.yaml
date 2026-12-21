@@ -1,0 +1,39 @@
+version: 1
+sources:
+  services3:
+    mode: direct
+    host: services3.arcgis.com
+  services3_sales_history:
+    mode: direct
+    host: services3.arcgis.com
+  data:
+    mode: list
+    host: data.kcmo.org
+datasets:
+  services3:
+    sources:
+    - services3
+  services3_sales_history:
+    sources:
+    - services3_sales_history
+  data:
+    sources:
+    - data
+transforms:
+  county_services3:
+    dataset: services3
+  tax_services3:
+    dataset: services3
+  sales_history_services3_sales_history:
+    dataset: services3_sales_history
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_services3
+  Tax:
+  - tax_services3
+  Sales History:
+  - sales_history_services3_sales_history
+  Property Improvement:
+  - property_improvement_data
