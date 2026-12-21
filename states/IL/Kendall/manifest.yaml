@@ -1,0 +1,19 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: maps.co.kendall.il.us}
+  transfers: {mode: direct, host: maps.co.kendall.il.us}
+  yorkville: {mode: list, host: maps.co.kendall.il.us}
+datasets:
+  parcels: {sources: [parcels]}
+  history: {sources: [parcels, transfers], assemble: by_pin}
+  permits: {sources: [yorkville]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales: {dataset: history}
+  improvements: {dataset: permits}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [improvements]
