@@ -1,0 +1,45 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.co.marion.or.us
+  mcasr:
+    mode: direct
+    host: mcasr.co.marion.or.us
+  gis_property_improvement:
+    mode: list
+    host: gis.co.marion.or.us
+datasets:
+  gis:
+    sources:
+    - gis
+  mcasr:
+    sources:
+    - mcasr
+  gis_property_improvement:
+    sources:
+    - gis_property_improvement
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_mcasr:
+    dataset: mcasr
+  sales_history_mcasr:
+    dataset: mcasr
+  tax_mcasr:
+    dataset: mcasr
+  property_improvement_gis_property_improvement:
+    dataset: gis_property_improvement
+publications:
+  County:
+  - county_gis
+  - county_mcasr
+  Sales History:
+  - sales_history_gis
+  - sales_history_mcasr
+  Tax:
+  - tax_mcasr
+  Property Improvement:
+  - property_improvement_gis_property_improvement

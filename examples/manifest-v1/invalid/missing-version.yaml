@@ -1,0 +1,9 @@
+# expected-error: SCHEMA_VERSION
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
