@@ -1,0 +1,11 @@
+version: 1
+sources:
+  lots: {mode: direct, host: portal.newbergoregon.gov}
+datasets:
+  taxlots: {sources: [lots]}
+transforms:
+  county: {dataset: taxlots}
+  sales: {dataset: taxlots}
+publications:
+  County: [county]
+  Sales History: [sales]
