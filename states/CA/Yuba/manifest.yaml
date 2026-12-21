@@ -1,0 +1,35 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.yuba.org
+  yubacountyca_energovweb:
+    mode: list
+    host: yubacountyca-energovweb.tylerhost.net
+  apps:
+    mode: direct
+    host: apps.mptsweb.com
+datasets:
+  gis:
+    sources:
+    - gis
+  yubacountyca_energovweb:
+    sources:
+    - yubacountyca_energovweb
+  apps:
+    sources:
+    - apps
+transforms:
+  county_gis:
+    dataset: gis
+  property_improvement_yubacountyca_energovweb:
+    dataset: yubacountyca_energovweb
+  tax_apps:
+    dataset: apps
+publications:
+  County:
+  - county_gis
+  Property Improvement:
+  - property_improvement_yubacountyca_energovweb
+  Tax:
+  - tax_apps
