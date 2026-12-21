@@ -1,0 +1,54 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  wcgisweb:
+    mode: direct
+    host: wcgisweb.washoecounty.us
+  wcgisweb_sales_history:
+    mode: direct
+    host: wcgisweb.washoecounty.us
+  wcgisweb_property_improvement:
+    mode: list
+    host: wcgisweb.washoecounty.us
+datasets:
+  services:
+    sources:
+    - services
+  wcgisweb:
+    sources:
+    - wcgisweb
+  wcgisweb_sales_history:
+    sources:
+    - wcgisweb_sales_history
+  wcgisweb_property_improvement:
+    sources:
+    - wcgisweb_property_improvement
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  tax_services:
+    dataset: services
+  county_wcgisweb:
+    dataset: wcgisweb
+  tax_wcgisweb:
+    dataset: wcgisweb
+  sales_history_wcgisweb_sales_history:
+    dataset: wcgisweb_sales_history
+  property_improvement_wcgisweb_property_improvement:
+    dataset: wcgisweb_property_improvement
+publications:
+  County:
+  - county_services
+  - county_wcgisweb
+  Sales History:
+  - sales_history_services
+  - sales_history_wcgisweb_sales_history
+  Tax:
+  - tax_services
+  - tax_wcgisweb
+  Property Improvement:
+  - property_improvement_wcgisweb_property_improvement
