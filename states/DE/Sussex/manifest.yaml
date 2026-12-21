@@ -1,0 +1,38 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  den:
+    mode: list
+    host: den.dnrec.delaware.gov
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  services2:
+    sources:
+    - services2
+  den:
+    sources:
+    - den
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_services2:
+    dataset: services2
+  property_improvement_den:
+    dataset: den
+publications:
+  County:
+  - county_datasets_server
+  - county_services2
+  Sales History:
+  - sales_history_datasets_server
+  Property Improvement:
+  - property_improvement_den
