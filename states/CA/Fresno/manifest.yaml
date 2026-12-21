@@ -1,0 +1,35 @@
+version: 1
+sources:
+  gisprod10:
+    mode: direct
+    host: gisprod10.co.fresno.ca.us
+  data:
+    mode: list
+    host: data.ca.gov
+  sonant:
+    mode: direct
+    host: sonant.fresnocountyca.gov
+datasets:
+  gisprod10:
+    sources:
+    - gisprod10
+  data:
+    sources:
+    - data
+  sonant:
+    sources:
+    - sonant
+transforms:
+  county_gisprod10:
+    dataset: gisprod10
+  property_improvement_data:
+    dataset: data
+  tax_sonant:
+    dataset: sonant
+publications:
+  County:
+  - county_gisprod10
+  Property Improvement:
+  - property_improvement_data
+  Tax:
+  - tax_sonant
