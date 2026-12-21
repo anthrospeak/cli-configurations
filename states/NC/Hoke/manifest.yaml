@@ -1,0 +1,13 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: maps.hokecounty.org}
+datasets:
+  parcel: {sources: [parcels]}
+transforms:
+  county: {dataset: parcel}
+  tax: {dataset: parcel}
+  sales: {dataset: parcel}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
