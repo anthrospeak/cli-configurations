@@ -1,0 +1,238 @@
+const url = 'https://datasets-server.huggingface.co/filter';
+// RealEstateDataset.com, CC BY-NC 4.0. See https://realestatedataset.com/license
+// The public mirror indexes part of the national snapshot. A hit gives one
+// lagged last sale. A miss is not evidence that no sale occurred.
+const dataset = 'realestatedataset/us-property-records';
+const valid = (id) => typeof id === 'string' && /^[A-Z][A-Z0-9]{7,10}$/.test(id);
+const query = (id) => ({
+  dataset: [dataset],
+  config: ['default'],
+  split: ['train'],
+  where: ['"county_fips"=\'13297\' AND "parcel_apn"=\'' + id + "'"],
+  length: ['2'],
+});
+function select(data, id) {
+  const result = data.rows?.[0],
+    a = result?.row;
+  if (
+    !valid(id) ||
+    data.error ||
+    (data.dataset != null && data.dataset !== dataset) ||
+    (data.config != null && data.config !== 'default') ||
+    (data.split != null && data.split !== 'train') ||
+    data.num_rows_total !== 1 ||
+    data.rows?.length !== 1 ||
+    result.truncated_cells?.length !== 0 ||
+    !a?.id ||
+    a.parcel_apn !== id ||
+    a.county_fips !== '13297' ||
+    a.state !== 'GA' ||
+    typeof a.street !== 'string' ||
+    !a.street.trim() ||
+    typeof a.city !== 'string' ||
+    !a.city.trim() ||
+    !/^3\d{4}$/.test(a.zip)
+  )
+    throw Error('Missing, truncated, ambiguous or conflicting Walton sales record');
+  const date = a.last_sold_date,
+    price = a.last_sold_price;
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    new Date(date).toISOString().slice(0, 10) !== date ||
+    (price !== null && (!Number.isSafeInteger(price) || price <= 0))
+  )
+    throw invalidSourceRecord;
+  return a;
+}
+
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ');
+const invalid =
+  /\b(?:UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|NO ADDRESS|TBD|TBA|NONE|N A|NA|NULL|MULTIPLE|VARIOUS|PENDING|NONAME|X+)\b/;
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
+const types =
+  'Ave Blf Blvd Bnd Cir Crst Ct Cv Dr Fls Gln Grv Holw Hwy Knl Ln Lndg Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Spur Sq St Ter Trce Trl Vis Vw Walk Way Xing'.split(
+    ' ',
+  );
+const suffix = (s) =>
+  ({
+    COVE: 'Cv',
+    ROAD: 'Rd',
+    DRIVE: 'Dr',
+    LANE: 'Ln',
+    STREET: 'St',
+    TRAIL: 'Trl',
+    COURT: 'Ct',
+    CIRCLE: 'Cir',
+    PARKWAY: 'Pkwy',
+    AVENUE: 'Ave',
+    HIGHWAY: 'Hwy',
+    PLACE: 'Pl',
+    BOULEVARD: 'Blvd',
+  })[s] || types.find((t) => t.toUpperCase() === s);
+function address(number, pre, name, type, post, unit, city, zip, state = 'GA') {
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    invalid.test([name, unit, city].join(' ')) ||
+    /\b(?:P O BOX|PO BOX|LOT|APT|UNIT|SUITE|STE|BLDG|TRLR|N|E|S|W|NE|NW|SE|SW)\b/.test(name) ||
+    (type && !suffix(type)) ||
+    (!type && !/^(?:GA |US )?(?:HWY|HIGHWAY|ROUTE) \d+[A-Z]?$/.test(name)) ||
+    (pre && !direction.test(pre)) ||
+    (post && !direction.test(post)) ||
+    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
+    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    (zip && !/^\d{5}(-\d{4})?$/.test(zip))
+  )
+    throw invalidSourceRecord;
+  return {
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null,
+    street_suffix_type: suffix(type) || null,
+    unit_identifier: unit || null,
+    city_name: city || null,
+    state_code: state,
+    country_code: 'US',
+    postal_code: zip?.slice(0, 5) || null,
+    plus_four_postal_code: zip?.slice(6) || null,
+    route_number: null,
+  };
+}
+
+function writer({ writeRelationship, writeJson, input }, capture) {
+  const req = 'source_http_request';
+  const link = (type, from, to) =>
+    writeRelationship({ name: [type, from, to].join('_'), type, from, to });
+  async function entity(type, data, index = '') {
+    const name = type + index;
+    await writeJson(name, data);
+    await link(type + '_has_source_http_request', name, req);
+    return name;
+  }
+  async function property(fields, site, location, name, original_url) {
+    await writeJson(req, capture.request);
+    const doc = input.capture_documents?.[capture.name];
+    if (doc) await link('source_http_request_has_source_document', req, doc);
+    await entity('property', fields);
+    await link('property_has_address', 'property', await entity('normalized_address', site));
+    if (location) await link('property_has_location', 'property', await entity('location', location));
+    await link(
+      'property_has_file',
+      'property',
+      await entity('file', { name, original_url, file_format: null }),
+    );
+  }
+  return { property, link, entity };
+}
+
+async function mapPreparedRecord(ctx) {
+  const [c, ...more] = ctx.input.captures.captures;
+  const q = c?.request?.multiValueQueryString;
+  const id = /"parcel_apn"='([A-Z0-9]+)'$/.exec(q?.where?.[0])?.[1];
+  const expected = query(id);
+  if (
+    !id ||
+    more.length ||
+    c.name !== 'sale' ||
+    c.request.method !== 'GET' ||
+    c.request.url !== url ||
+    Object.keys(q).length !== Object.keys(expected).length ||
+    Object.keys(expected).some(
+      (k) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== expected[k][0],
+    )
+  )
+    throw invalidSourceRecord;
+  const a = select(JSON.parse(ctx.readCaptureBytes(c.name).toString()), id);
+  const href =
+    url +
+    '?' +
+    Object.entries(q)
+      .map(([k, v]) => k + '=' + encodeURIComponent(v[0]).replace(/'/g, '%27'))
+      .join('&');
+  const words = clean(a.street).split(' '),
+    number = words.shift();
+  const pre = direction.test(words[0]) && words.length > 2 ? words.shift() : '';
+  const post = direction.test(words.at(-1)) && words.length > 2 ? words.pop() : '';
+  const type = suffix(words.at(-1)) ? words.pop() : '';
+  const site = {
+    ...address(number, pre, words.join(' '), type, post, clean(a.unit), clean(a.city), a.zip, a.state),
+    county_name: 'Walton',
+  };
+  const latitude = Number(a.lat),
+    longitude = Number(a.lng);
+  if (!(latitude > 33.5 && latitude < 34 && longitude > -84.1 && longitude < -83.4))
+    throw invalidSourceRecord;
+  const types = {
+    single_family: 'SingleFamily',
+    townhouse: 'Townhouse',
+    multi_family: 'MultipleFamily',
+    manufactured: 'ManufacturedHome',
+    apartment: 'Apartment',
+    condo: 'Condominium',
+    coop: 'Cooperative',
+    land: 'LandParcel',
+    other: 'LandParcel',
+  };
+  const fields = {
+    parcel_identifier: a.parcel_apn,
+    property_type: types[a.property_type],
+    property_legal_description_text: null,
+  };
+  if (!fields.property_type) throw Error('Unsupported property type');
+  if (!['land', 'other'].includes(a.property_type)) fields.property_usage_type = 'Residential';
+  if (a.year_built !== null) {
+    if (!/^[12]\d{3}$/.test(a.year_built)) throw Error('Invalid construction year');
+    fields.property_structure_built_year = Number(a.year_built);
+  }
+  if (a.sqft !== null) {
+    if (!/^[1-9]\d+$/.test(a.sqft)) throw Error('Invalid living area');
+    fields.livable_floor_area = String(a.sqft);
+  }
+  const { property, entity, link } = writer(ctx, c);
+  await property(
+    fields,
+    site,
+    { latitude, longitude, lot: null, block: null, section: null, range: null, township: null },
+    'RealEstateDataset.com Walton County GA (CC BY-NC 4.0)',
+    href,
+  );
+  const sale = { ownership_transfer_date: a.last_sold_date };
+  if (a.last_sold_price) sale.purchase_price_amount = Number(a.last_sold_price);
+  await link('property_has_sales_history', 'property', await entity('sales_history', sale));
+  await link('sales_history_has_file', 'sales_history', 'file');
+}
+
+const invalidSourceRecord = Symbol("invalidSourceRecord")
+
+
+export async function handler(context) {
+  const archive = context.input?.captures
+  if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT')
+  if (!archive.captures.length) return context.reject('MISSING_CAPTURE')
+  if (archive.captures.some(c => !c?.name || !c.request) ||
+      new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
+    return context.reject('INVALID_CAPTURE_METADATA')
+  }
+  const input = context.input
+
+  // Validate the complete record before any host writes. Host failures propagate.
+  const pending = []
+  try {
+    await mapPreparedRecord({
+      ...context, input,
+      writeJson: (...args) => { pending.push(['writeJson', args]) },
+      writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
+    })
+  } catch (error) {
+    if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
+    throw error
+  }
+  for (const [method, args] of pending) await context[method](...args)
+}

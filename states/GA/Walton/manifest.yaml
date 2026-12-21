@@ -1,0 +1,35 @@
+version: 1
+sources:
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  services8:
+    mode: direct
+    host: services8.arcgis.com
+datasets:
+  services9:
+    sources:
+    - services9
+  datasets_server:
+    sources:
+    - datasets_server
+  services8:
+    sources:
+    - services8
+transforms:
+  county_services9:
+    dataset: services9
+  sales_history_datasets_server:
+    dataset: datasets_server
+  tax_services8:
+    dataset: services8
+publications:
+  County:
+  - county_services9
+  Sales History:
+  - sales_history_datasets_server
+  Tax:
+  - tax_services8
