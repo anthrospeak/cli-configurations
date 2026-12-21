@@ -1,0 +1,15 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: services2.arcgis.com}
+  transfers: {mode: direct, host: services2.arcgis.com}
+datasets:
+  parcels: {sources: [parcels]}
+  history: {sources: [parcels, transfers], assemble: by_pin}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales: {dataset: history}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
