@@ -1,0 +1,39 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.hennepin.us
+  services:
+    mode: list
+    host: services.arcgis.com
+  www16:
+    mode: direct
+    host: www16.co.hennepin.mn.us
+datasets:
+  gis:
+    sources:
+    - gis
+  services:
+    sources:
+    - services
+  www16:
+    sources:
+    - www16
+transforms:
+  county_gis:
+    dataset: gis
+  property_improvement_services:
+    dataset: services
+  sales_history_www16:
+    dataset: www16
+  tax_www16:
+    dataset: www16
+publications:
+  County:
+  - county_gis
+  Property Improvement:
+  - property_improvement_services
+  Sales History:
+  - sales_history_www16
+  Tax:
+  - tax_www16
