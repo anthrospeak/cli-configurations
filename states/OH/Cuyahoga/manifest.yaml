@@ -1,0 +1,33 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.cuyahogacounty.gov
+  services3:
+    mode: list
+    host: services3.arcgis.com
+datasets:
+  gis:
+    sources:
+    - gis
+  services3:
+    sources:
+    - services3
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  property_improvement_services3:
+    dataset: services3
+publications:
+  County:
+  - county_gis
+  Sales History:
+  - sales_history_gis
+  Tax:
+  - tax_gis
+  Property Improvement:
+  - property_improvement_services3
