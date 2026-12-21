@@ -1,0 +1,33 @@
+version: 1
+sources:
+  opendata:
+    mode: direct
+    host: opendata.maryland.gov
+  data:
+    mode: list
+    host: data.princegeorgescountymd.gov
+datasets:
+  opendata:
+    sources:
+    - opendata
+  data:
+    sources:
+    - data
+transforms:
+  county_opendata:
+    dataset: opendata
+  sales_history_opendata:
+    dataset: opendata
+  tax_opendata:
+    dataset: opendata
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_opendata
+  Sales History:
+  - sales_history_opendata
+  Tax:
+  - tax_opendata
+  Property Improvement:
+  - property_improvement_data
