@@ -2226,17 +2226,23 @@ export function collateralAddresses(text) {
 
 export function propertyEvidence(pages, item) {
   const results = new Map()
+  let invalid
   for (const text of Object.values(textsOf(pages))) {
     for (const { written, line } of collateralAddresses(text)) {
       const { address } = normalizeAddress(line, 'FL', 'hillsborough')
       if (!address || /\s[A-Z]{1,2}$/.test(address.city_name)) continue
+      // A reading with an unreadable unit ("2 SAMPLE WAY, TAMPA APT, FL 33602") is ignored when
+      // another reading is valid; with no single valid reading it refuses as before.
       if (/\b(?:APT|UNIT|STE|SUITE|BLDG|LOT)\b/.test(address.city_name) ||
-          /^(?:TBD|UNKNOWN|NONE|NULL|NA|UNASSIGNED)$/.test(address.unit_identifier ?? ''))
-        throw new Error('Invalid property unit')
+          /^(?:TBD|UNKNOWN|NONE|NULL|NA|UNASSIGNED)$/.test(address.unit_identifier ?? '')) {
+        invalid ??= new Error('Invalid property unit')
+        continue
+      }
       results.set(JSON.stringify(address), { address, written })
     }
   }
-  if (results.size !== 1) throw new Error('Missing or conflicting mortgage property addresses')
+  if (results.size !== 1)
+    throw invalid ?? new Error('Missing or conflicting mortgage property addresses')
   const result = [...results.values()][0]
   // A subdivision's phase or "UNIT 2" after the subdivision name isn't a
   // condominium unit. The clerk also indexes units at the start of a legal.

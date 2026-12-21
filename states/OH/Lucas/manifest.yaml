@@ -1,0 +1,32 @@
+version: 1
+sources:
+  icare:
+    mode: direct
+    host: icare.co.lucas.oh.us
+  lcaudgis:
+    mode: direct
+    host: lcaudgis.co.lucas.oh.us
+datasets:
+  icare:
+    sources:
+    - icare
+  lcaudgis:
+    sources:
+    - lcaudgis
+transforms:
+  county_icare:
+    dataset: icare
+  sales_history_icare:
+    dataset: icare
+  tax_icare:
+    dataset: icare
+  county_lcaudgis:
+    dataset: lcaudgis
+publications:
+  County:
+  - county_icare
+  - county_lcaudgis
+  Sales History:
+  - sales_history_icare
+  Tax:
+  - tax_icare
