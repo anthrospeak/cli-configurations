@@ -1,0 +1,33 @@
+version: 1
+sources:
+  search:
+    mode: direct
+    host: search.ncpafl.com
+  aca_prod:
+    mode: list
+    host: aca-prod.accela.com
+datasets:
+  search:
+    sources:
+    - search
+  aca_prod:
+    sources:
+    - aca_prod
+transforms:
+  county_search:
+    dataset: search
+  sales_history_search:
+    dataset: search
+  tax_search:
+    dataset: search
+  property_improvement_aca_prod:
+    dataset: aca_prod
+publications:
+  County:
+  - county_search
+  Sales History:
+  - sales_history_search
+  Tax:
+  - tax_search
+  Property Improvement:
+  - property_improvement_aca_prod
