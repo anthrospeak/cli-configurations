@@ -1,0 +1,17 @@
+version: 1
+sources:
+  onemap: {mode: direct, host: services.nconemap.gov}
+  permits: {mode: list, host: co-henderson-nc.smartgovcommunity.com}
+datasets:
+  parcels: {sources: [onemap]}
+  permits: {sources: [permits]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales: {dataset: parcels}
+  improvements: {dataset: permits}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [improvements]
