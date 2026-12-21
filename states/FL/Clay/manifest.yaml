@@ -1,0 +1,43 @@
+version: 1
+sources:
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+  landmark:
+    mode: list
+    host: landmark.clayclerk.com
+  claycountyfl_energovpub:
+    mode: list
+    host: claycountyfl-energovpub.tylerhost.net
+datasets:
+  services9:
+    sources:
+    - services9
+  landmark:
+    sources:
+    - landmark
+  claycountyfl_energovpub:
+    sources:
+    - claycountyfl_energovpub
+transforms:
+  county_services9:
+    dataset: services9
+  sales_history_services9:
+    dataset: services9
+  tax_services9:
+    dataset: services9
+  mortgage_landmark:
+    dataset: landmark
+  property_improvement_claycountyfl_energovpub:
+    dataset: claycountyfl_energovpub
+publications:
+  County:
+  - county_services9
+  Sales History:
+  - sales_history_services9
+  Tax:
+  - tax_services9
+  Mortgage:
+  - mortgage_landmark
+  Property Improvement:
+  - property_improvement_claycountyfl_energovpub
