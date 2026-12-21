@@ -1,0 +1,21 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: gis.cravencountync.gov}
+  roll: {mode: direct, host: gis.cravencountync.gov}
+  transfers: {mode: direct, host: gis.cravencountync.gov}
+  as400: {mode: list, host: gis.cravencountync.gov}
+datasets:
+  sites: {sources: [parcels]}
+  assessments: {sources: [parcels, roll], assemble: by_pid}
+  history: {sources: [parcels, transfers], assemble: by_pid}
+  permits: {sources: [as400]}
+transforms:
+  county: {dataset: sites}
+  tax: {dataset: assessments}
+  sales: {dataset: history}
+  improvements: {dataset: permits}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [improvements]
