@@ -1,0 +1,29 @@
+version: 1
+sources:
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  services2_tax:
+    mode: direct
+    host: services2.arcgis.com
+datasets:
+  services2:
+    sources:
+    - services2
+  services2_tax:
+    sources:
+    - services2_tax
+transforms:
+  county_services2:
+    dataset: services2
+  sales_history_services2:
+    dataset: services2
+  tax_services2_tax:
+    dataset: services2_tax
+publications:
+  County:
+  - county_services2
+  Sales History:
+  - sales_history_services2
+  Tax:
+  - tax_services2_tax
