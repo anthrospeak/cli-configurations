@@ -1,0 +1,28 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  services5:
+    sources:
+    - services5
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_services5:
+    dataset: services5
+publications:
+  County:
+  - county_datasets_server
+  - county_services5
+  Sales History:
+  - sales_history_datasets_server
