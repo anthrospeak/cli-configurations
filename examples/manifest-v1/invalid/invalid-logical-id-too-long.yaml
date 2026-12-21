@@ -1,0 +1,11 @@
+# expected-error: SCHEMA_LOGICAL_ID
+# 65-character logical ID exceeds the 64-character limit.
+version: 1
+sources:
+  a1234567890123456789012345678901234567890123456789012345678901234: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [a1234567890123456789012345678901234567890123456789012345678901234]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
