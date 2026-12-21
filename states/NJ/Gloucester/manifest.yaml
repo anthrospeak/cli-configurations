@@ -1,0 +1,13 @@
+version: 1
+sources:
+  njogis: {mode: direct, host: services2.arcgis.com}
+datasets:
+  modiv: {sources: [njogis]}
+transforms:
+  property: {dataset: modiv}
+  taxes: {dataset: modiv}
+  sales: {dataset: modiv}
+publications:
+  County: [property]
+  Tax: [taxes]
+  Sales History: [sales]
