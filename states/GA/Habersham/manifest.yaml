@@ -1,0 +1,15 @@
+version: 1
+sources:
+  gis: {mode: direct, host: wfs.schneidercorp.com}
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+datasets:
+  gis_parcel: {sources: [gis]}
+  snapshot_parcel: {sources: [snapshot]}
+transforms:
+  gis_county: {dataset: gis_parcel}
+  gis_sales: {dataset: gis_parcel}
+  snapshot_county: {dataset: snapshot_parcel}
+  snapshot_sales: {dataset: snapshot_parcel}
+publications:
+  County: [gis_county, snapshot_county]
+  Sales History: [gis_sales, snapshot_sales]
