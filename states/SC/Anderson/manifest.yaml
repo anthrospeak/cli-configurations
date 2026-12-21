@@ -1,0 +1,29 @@
+version: 1
+sources:
+  propertyviewer:
+    mode: direct
+    host: propertyviewer.andersoncountysc.org
+  andersoncountysc:
+    mode: list
+    host: www.andersoncountysc.org
+datasets:
+  propertyviewer:
+    sources:
+    - propertyviewer
+  andersoncountysc:
+    sources:
+    - andersoncountysc
+transforms:
+  county_propertyviewer:
+    dataset: propertyviewer
+  sales_history_propertyviewer_sales_history:
+    dataset: propertyviewer
+  property_improvement_andersoncountysc:
+    dataset: andersoncountysc
+publications:
+  County:
+  - county_propertyviewer
+  Sales History:
+  - sales_history_propertyviewer_sales_history
+  Property Improvement:
+  - property_improvement_andersoncountysc
