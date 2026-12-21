@@ -1,0 +1,33 @@
+version: 1
+sources:
+  johnsoncad:
+    mode: direct
+    host: johnsoncad.com
+  gis:
+    mode: list
+    host: gis.burlesontx.com
+datasets:
+  johnsoncad:
+    sources:
+    - johnsoncad
+  gis:
+    sources:
+    - gis
+transforms:
+  county_johnsoncad:
+    dataset: johnsoncad
+  sales_history_johnsoncad:
+    dataset: johnsoncad
+  tax_johnsoncad:
+    dataset: johnsoncad
+  property_improvement_gis:
+    dataset: gis
+publications:
+  County:
+  - county_johnsoncad
+  Sales History:
+  - sales_history_johnsoncad
+  Tax:
+  - tax_johnsoncad
+  Property Improvement:
+  - property_improvement_gis
