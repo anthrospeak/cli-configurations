@@ -1,0 +1,51 @@
+version: 1
+sources:
+  data:
+    mode: direct
+    host: data.brla.gov
+  data_county:
+    mode: direct
+    host: data.brla.gov
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  data_property_improvement:
+    mode: list
+    host: data.brla.gov
+datasets:
+  data:
+    sources:
+    - data
+  data_county:
+    sources:
+    - data_county
+  datasets_server:
+    sources:
+    - datasets_server
+  data_property_improvement:
+    sources:
+    - data_property_improvement
+transforms:
+  sales_history_data:
+    dataset: data
+  tax_data:
+    dataset: data
+  county_data_county:
+    dataset: data_county
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  property_improvement_data_property_improvement:
+    dataset: data_property_improvement
+publications:
+  Sales History:
+  - sales_history_data
+  - sales_history_datasets_server
+  Tax:
+  - tax_data
+  County:
+  - county_data_county
+  - county_datasets_server
+  Property Improvement:
+  - property_improvement_data_property_improvement
