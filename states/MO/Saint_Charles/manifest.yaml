@@ -1,0 +1,53 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  ci_wentzville_mo:
+    mode: list
+    host: ci-wentzville-mo.smartgovcommunity.com
+datasets:
+  services:
+    sources:
+    - services
+  services1:
+    sources:
+    - services1
+  services2:
+    sources:
+    - services2
+  ci_wentzville_mo:
+    sources:
+    - ci_wentzville_mo
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  county_services1:
+    dataset: services1
+  sales_history_services1:
+    dataset: services1
+  county_services2:
+    dataset: services2
+  sales_history_services2:
+    dataset: services2
+  property_improvement_ci_wentzville_mo:
+    dataset: ci_wentzville_mo
+publications:
+  County:
+  - county_services
+  - county_services1
+  - county_services2
+  Sales History:
+  - sales_history_services
+  - sales_history_services1
+  - sales_history_services2
+  Property Improvement:
+  - property_improvement_ci_wentzville_mo
