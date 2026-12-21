@@ -1,0 +1,39 @@
+version: 1
+sources:
+  community:
+    mode: direct
+    host: community.spatialest.com
+  cherokeecountyga:
+    mode: list
+    host: cherokeecountyga.gov
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+datasets:
+  community:
+    sources:
+    - community
+  cherokeecountyga:
+    sources:
+    - cherokeecountyga
+  services6:
+    sources:
+    - services6
+transforms:
+  county_community:
+    dataset: community
+  sales_history_community:
+    dataset: community
+  property_improvement_cherokeecountyga:
+    dataset: cherokeecountyga
+  tax_services6:
+    dataset: services6
+publications:
+  County:
+  - county_community
+  Sales History:
+  - sales_history_community
+  Property Improvement:
+  - property_improvement_cherokeecountyga
+  Tax:
+  - tax_services6
