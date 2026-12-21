@@ -1,0 +1,25 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  stancounty:
+    mode: list
+    host: www.stancounty.com
+datasets:
+  services:
+    sources:
+    - services
+  stancounty:
+    sources:
+    - stancounty
+transforms:
+  county_services:
+    dataset: services
+  property_improvement_stancounty:
+    dataset: stancounty
+publications:
+  County:
+  - county_services
+  Property Improvement:
+  - property_improvement_stancounty
