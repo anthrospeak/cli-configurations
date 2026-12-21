@@ -1,0 +1,33 @@
+version: 1
+sources:
+  greenvillecounty:
+    mode: direct
+    host: www.greenvillecounty.org
+  services:
+    mode: list
+    host: services.arcgis.com
+datasets:
+  greenvillecounty:
+    sources:
+    - greenvillecounty
+  services:
+    sources:
+    - services
+transforms:
+  county_greenvillecounty:
+    dataset: greenvillecounty
+  sales_history_greenvillecounty:
+    dataset: greenvillecounty
+  tax_greenvillecounty:
+    dataset: greenvillecounty
+  property_improvement_services:
+    dataset: services
+publications:
+  County:
+  - county_greenvillecounty
+  Sales History:
+  - sales_history_greenvillecounty
+  Tax:
+  - tax_greenvillecounty
+  Property Improvement:
+  - property_improvement_services
