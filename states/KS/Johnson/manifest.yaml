@@ -1,0 +1,42 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  ims:
+    mode: direct
+    host: ims.jocogov.org
+  maps:
+    mode: list
+    host: maps.opkansas.org
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  ims:
+    sources:
+    - ims
+  maps:
+    sources:
+    - maps
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_ims:
+    dataset: ims
+  tax_ims:
+    dataset: ims
+  property_improvement_maps:
+    dataset: maps
+publications:
+  County:
+  - county_datasets_server
+  - county_ims
+  Sales History:
+  - sales_history_datasets_server
+  Tax:
+  - tax_ims
+  Property Improvement:
+  - property_improvement_maps
