@@ -1,0 +1,41 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.macombgov.org
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+  services8:
+    mode: direct
+    host: services8.arcgis.com
+datasets:
+  gis:
+    sources:
+    - gis
+  services6:
+    sources:
+    - services6
+  services8:
+    sources:
+    - services8
+transforms:
+  county_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  sales_history_gis_sales_history:
+    dataset: gis
+  county_services6:
+    dataset: services6
+  sales_history_services8:
+    dataset: services8
+publications:
+  County:
+  - county_gis
+  - county_services6
+  Tax:
+  - tax_gis
+  Sales History:
+  - sales_history_gis_sales_history
+  - sales_history_services8
