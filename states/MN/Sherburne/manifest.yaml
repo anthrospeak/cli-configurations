@@ -1,0 +1,11 @@
+version: 1
+sources:
+  mngeo: {mode: direct, host: enterprise.gisdata.mn.gov}
+datasets:
+  parcel: {sources: [mngeo]}
+transforms:
+  county: {dataset: parcel}
+  tax: {dataset: parcel}
+publications:
+  County: [county]
+  Tax: [tax]
