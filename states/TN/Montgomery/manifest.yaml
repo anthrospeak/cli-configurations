@@ -1,0 +1,33 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.montgomerytn.gov
+  clarksvilletn_energovweb:
+    mode: list
+    host: clarksvilletn-energovweb.tylerhost.net
+datasets:
+  gis:
+    sources:
+    - gis
+  clarksvilletn_energovweb:
+    sources:
+    - clarksvilletn_energovweb
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  property_improvement_clarksvilletn_energovweb:
+    dataset: clarksvilletn_energovweb
+publications:
+  County:
+  - county_gis
+  Sales History:
+  - sales_history_gis
+  Tax:
+  - tax_gis
+  Property Improvement:
+  - property_improvement_clarksvilletn_energovweb
