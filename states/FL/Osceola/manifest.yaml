@@ -1,0 +1,35 @@
+version: 1
+sources:
+  appraiser:
+    mode: direct
+    host: search.property-appraiser.org
+  clerk:
+    mode: list
+    host: officialrecords.osceolaclerk.org
+  permits:
+    mode: list
+    host: services6.arcgis.com
+datasets:
+  parcels:
+    sources: [appraiser]
+  instruments:
+    sources: [clerk]
+  permits:
+    sources: [permits]
+transforms:
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+  sales_history:
+    dataset: parcels
+  mortgage:
+    dataset: instruments
+  permits:
+    dataset: permits
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
+  Mortgage: [mortgage]
+  Property Improvement: [permits]

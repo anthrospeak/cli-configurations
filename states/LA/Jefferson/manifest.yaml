@@ -1,0 +1,53 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  eweb:
+    mode: direct
+    host: eweb.jeffparish.net
+  jpassessor:
+    mode: direct
+    host: www.jpassessor.net
+  eservices:
+    mode: direct
+    host: eservices.jpso.com
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  eweb:
+    sources:
+    - eweb
+  jpassessor:
+    sources:
+    - jpassessor
+  eservices:
+    sources:
+    - eservices
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_eweb:
+    dataset: eweb
+  county_jpassessor:
+    dataset: jpassessor
+  sales_history_jpassessor:
+    dataset: jpassessor
+  tax_jpassessor:
+    dataset: jpassessor
+  tax_eservices:
+    dataset: eservices
+publications:
+  County:
+  - county_datasets_server
+  - county_eweb
+  - county_jpassessor
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_jpassessor
+  Tax:
+  - tax_jpassessor
+  - tax_eservices
