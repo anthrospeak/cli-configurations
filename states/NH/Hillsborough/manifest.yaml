@@ -1,0 +1,19 @@
+version: 1
+sources:
+  mosaic: {mode: direct, host: nhgeodata.unh.edu}
+  nashua_assessing: {mode: direct, host: services1.arcgis.com}
+  nashua_permits: {mode: list, host: services1.arcgis.com}
+datasets:
+  parcels: {sources: [mosaic]}
+  revaluation: {sources: [nashua_assessing]}
+  permits: {sources: [nashua_permits]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: revaluation}
+  sales: {dataset: revaluation}
+  permits: {dataset: permits}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [permits]
