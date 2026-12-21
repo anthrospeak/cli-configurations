@@ -1,0 +1,35 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.colorado.gov
+  services:
+    mode: direct
+    host: services.elbertcounty-co.gov
+datasets:
+  gis:
+    sources:
+    - gis
+  services:
+    sources:
+    - services
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  tax_services:
+    dataset: services
+publications:
+  County:
+  - county_gis
+  - county_services
+  Sales History:
+  - sales_history_gis
+  - sales_history_services
+  Tax:
+  - tax_services
