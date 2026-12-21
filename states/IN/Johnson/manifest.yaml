@@ -1,0 +1,54 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gisdata:
+    mode: direct
+    host: gisdata.in.gov
+  lowtaxinfo:
+    mode: direct
+    host: lowtaxinfo.com
+  greenwoodgis:
+    mode: list
+    host: greenwoodgis.greenwood.in.gov
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gisdata:
+    sources:
+    - gisdata
+  lowtaxinfo:
+    sources:
+    - lowtaxinfo
+  greenwoodgis:
+    sources:
+    - greenwoodgis
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gisdata:
+    dataset: gisdata
+  county_lowtaxinfo:
+    dataset: lowtaxinfo
+  sales_history_lowtaxinfo:
+    dataset: lowtaxinfo
+  tax_lowtaxinfo:
+    dataset: lowtaxinfo
+  property_improvement_greenwoodgis:
+    dataset: greenwoodgis
+publications:
+  County:
+  - county_datasets_server
+  - county_gisdata
+  - county_lowtaxinfo
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_lowtaxinfo
+  Tax:
+  - tax_lowtaxinfo
+  Property Improvement:
+  - property_improvement_greenwoodgis
