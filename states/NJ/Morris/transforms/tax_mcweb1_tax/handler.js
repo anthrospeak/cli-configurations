@@ -1,0 +1,451 @@
+import { load } from 'cheerio'
+function ensure(condition, message) {
+  if (!condition) throw Error(message)
+}
+const clean = (v) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+function parts(id) {
+  ensure(
+    typeof id === 'string' &&
+      /^14(?:0[1-9]|[1-3][0-9])_[A-Z0-9][A-Z0-9.-]{0,9}_[A-Z0-9][A-Z0-9.-]{0,9}(?:_[A-Z0-9-]{1,11})?$/.test(
+        id,
+      ),
+    'Expected a Morris PAMS PIN',
+  )
+  const [district, block, lot, qual = ''] = id.split('_')
+  return { district, block, lot, qual }
+}
+function site(line, municipality) {
+  let text = clean(line).toUpperCase().replace(/\./g, '')
+  const unit = text.match(
+    /,?\s+(?:#\s*|(?:APT|UNIT|SUITE|STE)\s+#?)([A-Z0-9-]+)$/,
+  )
+  if (unit) text = text.slice(0, unit.index)
+  const match = text.match(/^([1-9]\d*[A-Z]?(?:-[1-9]\d*[A-Z]?)?)\s+(.+)$/)
+  ensure(
+    match &&
+      !/\b(?:UNKNOWN|UNK|TBD|NOT KNOWN|UNLISTED|NO DATA|NOT ON FILE|NO LOCATION|UNSPECIFIED|WITHHELD|NOT AVAILABLE|NOT PROVIDED|WITHHELD|NO SITUS|NOT APPLICABLE|NO STREET|NO NAME|UNDEVELOPED|TBA|NONE|NULL|UNASSIGNED|UNAVAILABLE|UNDETERMINED|NO ADDRESS|NOT ASSIGNED|VACANT|UNNAMED|UNNUMBERED|UNDEFINED|MISSING|BLOCK|LOT|APT|UNIT|STE|SUITE|PO BOX|P O BOX|REDACTED|UNCONFIRMED|TO BE DETERMINED|PRIVATE ADDRESS)\b|[#&,/]/.test(
+        text,
+      ),
+    'Missing or ambiguous property location',
+  )
+  const tokens = match[2].split(' ')
+  const dirs = {
+    NORTH: 'N',
+    SOUTH: 'S',
+    WEST: 'W',
+    EAST: 'E',
+    N: 'N',
+    S: 'S',
+    E: 'E',
+    W: 'W',
+    NW: 'NW',
+    NE: 'NE',
+    SE: 'SE',
+    SW: 'SW',
+  }
+  const suffix = {
+    ST: 'St',
+    STREET: 'St',
+    RD: 'Rd',
+    ROAD: 'Rd',
+    AVE: 'Ave',
+    AV: 'Ave',
+    AVENUE: 'Ave',
+    LA: 'Ln',
+    LN: 'Ln',
+    LANE: 'Ln',
+    DR: 'Dr',
+    DRIVE: 'Dr',
+    BLVD: 'Blvd',
+    BOULEVARD: 'Blvd',
+    CIR: 'Cir',
+    CIRCLE: 'Cir',
+    PL: 'Pl',
+    PLACE: 'Pl',
+    MEWS: 'Mews',
+    TER: 'Ter',
+    TERRACE: 'Ter',
+    CT: 'Ct',
+    COURT: 'Ct',
+    WAY: 'Way',
+    HIGHWAY: 'Hwy',
+    HWY: 'Hwy',
+    PKWY: 'Pkwy',
+    PLAZA: 'Plz',
+    PLZ: 'Plz',
+    TRL: 'Trl',
+    OVAL: 'Oval',
+  }
+  const post =
+    tokens.length > 2 && dirs[tokens.at(-1)] ? dirs[tokens.pop()] : null
+  const end =
+    tokens.length > 1 && suffix[tokens.at(-1)] ? suffix[tokens.pop()] : null
+  const pre = tokens.length > 1 && dirs[tokens[0]] ? dirs[tokens.shift()] : null
+  const name = tokens.join(' ')
+  ensure(
+    /^[A-Z0-9' -]+$/.test(name) &&
+      /[A-Z]/.test(name) &&
+      !/^(NA|N A|NOT AVAILABLE|NOT APPLICABLE|TBA|TEST|NO NAME)$/.test(name) &&
+      !/^(?:UNKNOWN|NULL|TBD|NA|NONE|NULL|UNK|VACANT|MISSING|WITHHELD|REDACTED|0+)$/.test(
+        unit?.[1] || '',
+      ),
+    'Invalid property address',
+  )
+  ensure(
+    /^[A-Z][A-Z .'-]+$/.test(municipality) &&
+      !/^(UNKNOWN|NONE|NULL|TBD|NA)$/.test(municipality),
+    'Invalid district',
+  )
+  return {
+    country_code: 'US',
+    state_code: 'NJ',
+    county_name: 'Morris',
+    municipality_name: municipality,
+    city_name: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+    street_number: match[1],
+    street_name: name,
+    street_suffix_type: end,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    unit_identifier: unit?.[1] || null,
+    route_number: null,
+  }
+}
+
+const url = 'https://mcweb1.co.morris.nj.us/MCTaxBoard/SearchTaxRecords.aspx'
+
+const p = 'ctl00$TaxBoardContent$ctl07$'
+function form($) {
+  const fields = {}
+  $('input[type=hidden],input[type=text]').each((_, el) => {
+    const name = $(el).attr('name')
+    if (name) fields[name] = $(el).val() || ''
+  })
+  $('select').each((_, el) => {
+    fields[$(el).attr('name')] = $(el).find('option').first().val()
+  })
+  ensure(
+    fields.__VIEWSTATE && fields.__EVENTVALIDATION,
+    'No state for public record form',
+  )
+  return fields
+}
+function encode(fields) {
+  return Object.entries(fields)
+    .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
+    .join('&')
+}
+const strip = (v) =>
+  v
+    .trim()
+    .replace(/\.\s+(?=\d)/, '.')
+    .replace(/^0+(?=\d)/, '')
+    .replace(/\.$/, '')
+function matchRow($, id) {
+  const list = $('tr').filter(
+    (_, tr) => $(tr).find('input[alt="Display Tax Records Detail"]').length,
+  )
+  ensure(
+    list.length === 1 && /Detail\$0/.test(list.html()),
+    'Expected one result',
+  )
+  const cells = list
+    .first()
+    .find('td')
+    .map((_, e) => $(e).text().trim())
+    .get()
+  ensure(
+    ['14' + cells[0], strip(cells[1]), strip(cells[2]), cells[3]]
+      .filter(Boolean)
+      .join('_') === id,
+    'Grid parcel mismatch',
+  )
+  return cells[4]
+}
+
+function field($, label) {
+  const nodes = $('span[id$="FormView_' + label + '"]')
+  ensure(nodes.length === 1, 'Missing or repeated field ' + label)
+  return clean(nodes.text())
+}
+function validateDetail($, id, street, year) {
+  const get = (k) => field($, k)
+  const { district, block, lot, qual } = parts(id)
+  const municipality = get('DisrictNameLabel2').toUpperCase()
+  const districts = {
+    1401: 'BOONTON TOWN',
+    1402: 'BOONTON TOWNSHIP',
+    1403: 'BUTLER BOROUGH',
+    1404: 'CHATHAM BOROUGH',
+    1405: 'CHATHAM TOWNSHIP',
+    1406: 'CHESTER BOROUGH',
+    1407: 'CHESTER TOWNSHIP',
+    1408: 'DENVILLE TOWNSHIP',
+    1409: 'DOVER TOWN',
+    1410: 'EAST HANOVER TOWNSHIP',
+    1411: 'FLORHAM PARK BOROUGH',
+    1412: 'HANOVER TOWNSHIP',
+    1413: 'HARDING TOWNSHIP',
+    1414: 'JEFFERSON TOWNSHIP',
+    1415: 'KINNELON BOROUGH',
+    1416: 'LINCOLN PARK BOROUGH',
+    1417: 'MADISON BOROUGH',
+    1418: 'MENDHAM BOROUGH',
+    1419: 'MENDHAM TOWNSHIP',
+    1420: 'MINE HILL TOWNSHIP',
+    1421: 'MONTVILLE TOWNSHIP',
+    1422: 'MORRIS TOWNSHIP',
+    1423: 'MORRIS PLAINS BOROUGH',
+    1424: 'MORRISTOWN',
+    1425: 'MOUNTAIN LAKES BOROUGH',
+    1426: 'MOUNT ARLINGTON BOROUGH',
+    1427: 'MOUNT OLIVE TOWNSHIP',
+    1428: 'NETCONG BOROUGH',
+    1429: 'PARSIPPANY TROY-HILLS TOWNSHIP',
+    1430: 'LONG HILL TOWNSHIP',
+    1431: 'PEQUANNOCK TOWNSHIP',
+    1432: 'RANDOLPH TOWNSHIP',
+    1433: 'RIVERDALE BOROUGH',
+    1434: 'ROCKAWAY BOROUGH',
+    1435: 'ROCKAWAY TOWNSHIP',
+    1436: 'ROXBURY TOWNSHIP',
+    1437: 'VICTORY GARDENS BOROUGH',
+    1438: 'WASHINGTON TOWNSHIP',
+    1439: 'WHARTON BOROUGH',
+  }
+
+  ensure(
+    districts[district] === municipality &&
+      '14' + get('DistrictCode') === district &&
+      strip(get('Block')) === block &&
+      strip(get('Lot')) === lot &&
+      get('QualificationCode') === qual &&
+      get('TaxYear') === year &&
+      /^20\d\d$/.test(year),
+    'Conflicting district, parcel or year',
+  )
+  ensure(street === get('PropertyLocation'), 'Conflicting property address')
+  const address = site(street, municipality)
+  ensure(!/^C\d/.test(qual) || address.unit_identifier, 'Unverified unit')
+  return address
+}
+async function mapPreparedRecord({
+  input,
+  readCapture,
+  writeJson,
+  writeRelationship,
+}) {
+  const caps = input.captures.captures
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
+  async function emit(type, value, sources, key = type) {
+    await writeJson(key, value)
+    for (const source of sources)
+      await link(
+        type + '_has_source_http_request',
+        key,
+        'source_http_request_' + source,
+      )
+    if (!['property', 'deed'].includes(type))
+      await link(
+        'property_has_' + (type === 'normalized_address' ? 'address' : type),
+        'property',
+        key,
+      )
+  }
+
+  const names = ['grid', 'detail']
+  function request(name) {
+    const req = caps.find((c) => c.name === name)?.request
+
+    ensure(
+      req?.method === 'POST' && req.url === url && !req.multiValueQueryString,
+      'Unexpected source ' + name,
+    )
+    return req
+  }
+  function decode(body) {
+    const fields = {}
+    for (const pair of body.split('&')) {
+      const [k, v] = pair.split('=').map(decodeURIComponent)
+      ensure(
+        !Object.hasOwn(fields, k) && v != null,
+        'Duplicate or missing field',
+      )
+      fields[k] = v
+    }
+    return fields
+  }
+  const args = decode(request('grid').body)
+  const id = [
+    '14' + args[p + 'BlockDistrictDropDownList'],
+    args[p + 'BlockTextBox'],
+    args[p + 'LotTextBox'],
+    args[p + 'QualCodeTextBox'],
+  ]
+    .filter(Boolean)
+    .join('_')
+  parts(id)
+  const year = args[p + 'BlockTaxYearDropDownList'].slice(0, 4)
+  ensure(
+    args[p + 'SearchBlockButton'] === 'Search By Block and Lot' &&
+      input.captures.sourceUrl === url,
+    'Invalid parcel search',
+  )
+  const grid = load(await readCapture('grid'))
+  const street = matchRow(grid, id)
+  ensure(
+    request('detail').body ===
+      encode({
+        ...form(grid),
+        __EVENTTARGET: 'ctl00$TaxBoardContent$SearchGridView',
+        __EVENTARGUMENT: 'Detail$0',
+      }),
+    'Wrong detail request',
+  )
+  const data = load(await readCapture('detail'))
+  const address = validateDetail(data, id, street, year)
+  ensure(
+    clean(grid('#TaxBoardContent_SearchCriteriaTaxYear').text()) === year &&
+      clean(
+        grid('#TaxBoardContent_SearchCriteriaDistrict').text(),
+      ).toUpperCase() === address.municipality_name,
+    'Conflicting search header',
+  )
+  const get = (k) => field(data, k)
+  const origin = ['grid', 'detail'],
+    cls = get('PropertyClassCode'),
+    built = Number(get('YearConstructed'))
+  ensure(Number.isInteger(built) && built <= +year, 'Invalid construction year')
+  function dollars(text) {
+    ensure(
+      /^\$(?:\d{1,3}(?:,\d{3})*|\d+)\.\d{2}$/.test(text),
+      'Invalid monetary value',
+    )
+    const value = Number(text.replace(/[$,]/g, ''))
+    ensure(Number.isSafeInteger(Math.round(value * 100)), 'Invalid amount')
+    return value
+  }
+
+  const land = dollars(get('LandValue')),
+    building = dollars(get('ImprovementValue')),
+    net = dollars(get('NetTaxableValue'))
+  ensure(net <= land + building, 'Assessment conflict')
+  const empty = {
+    monthly_tax_amount: null,
+    period_start_date: null,
+    period_end_date: null,
+  }
+  const assessment = {
+    ...empty,
+    tax_year: +year,
+    property_land_amount: land,
+    property_building_amount: building,
+    property_assessed_value_amount: land + building,
+    property_taxable_value_amount: net,
+    property_exemption_amount: land + building - net,
+  }
+  if (/^15/.test(cls)) {
+    delete assessment.property_taxable_value_amount
+    delete assessment.property_exemption_amount
+  }
+  const current = dollars(get('CurrentYearTaxes'))
+  if (current > 0) assessment.yearly_tax_amount = current
+  const taxes = [assessment]
+  const prior = dollars(get('LastYearTaxes'))
+  if (prior > 0)
+    taxes.push({
+      ...empty,
+      tax_year: +year - 1,
+      property_building_amount: null,
+      yearly_tax_amount: prior,
+    })
+  ensure(
+    [input.captures.request_identifier, input.parcel?.parcel_identifier].every(
+      (x) => x == null || x === id,
+    ),
+    'Conflicting parcel input',
+  )
+  ensure(
+    caps.length === names.length &&
+      names.every((n) => caps.some((c) => c.name === n)),
+    'Missing or duplicate evidence',
+  )
+  for (const c of caps) {
+    const key = 'source_http_request_' + c.name
+    await writeJson(key, c.request)
+    await link(
+      'source_http_request_has_source_document',
+      key,
+      input.capture_documents[c.name],
+    )
+  }
+  const property = {
+    parcel_identifier: id,
+    property_type:
+      address.unit_identifier && /^C/.test(parts(id).qual)
+        ? 'Unit'
+        : 'LandParcel',
+    property_legal_description_text: null,
+  }
+  if (cls === '2') property.property_usage_type = 'Residential'
+  if (cls === '1') property.build_status = 'VacantLand'
+  if (cls === '4A') property.property_usage_type = 'Commercial'
+  if (cls === '4B') property.property_usage_type = 'Industrial'
+  if (built) {
+    ensure(
+      Number.isInteger(built) && built >= 1600 && built <= 2099,
+      'Invalid construction year',
+    )
+    property.property_structure_built_year = built
+    if (cls === '2') property.build_status = 'Improved'
+  }
+  const location = {
+    township: null,
+    range: null,
+    section: null,
+    block: parts(id).block,
+    lot: parts(id).lot,
+    latitude: null,
+    longitude: null,
+  }
+
+  if (get('Zoning')) property.zoning = get('Zoning')
+  await emit('property', property, origin)
+  await emit('location', location, origin)
+  await emit('normalized_address', address, origin)
+  await emit(
+    'file',
+    {
+      name: 'Morris parcel ' + id,
+      original_url: input.captures.sourceUrl.replace(/\*/g, '%2A'),
+    },
+    origin,
+  )
+
+  for (const t of taxes) {
+    const key = 'tax_' + t.tax_year
+    await emit('tax', t, ['detail'], key)
+    await link('tax_has_file', key, 'file')
+  }
+}
+
+
+
+
+export async function handler(context) {
+  const archive = context.input?.captures
+  if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT')
+  if (!archive.captures.length) return context.reject('MISSING_CAPTURE')
+  if (archive.captures.some(c => !c?.name || !c.request) ||
+      new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
+    return context.reject('INVALID_CAPTURE_METADATA')
+  }
+  const input = context.input
+  return mapPreparedRecord({ ...context, input })
+}

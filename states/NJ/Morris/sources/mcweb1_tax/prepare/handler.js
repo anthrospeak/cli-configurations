@@ -1,0 +1,311 @@
+function ensure(condition, message) {
+  if (!condition) throw Error(message)
+}
+const clean = (v) =>
+  String(v ?? '')
+    .trim()
+    .replace(/\s+/g, ' ')
+function parts(id) {
+  ensure(
+    typeof id === 'string' &&
+      /^14(?:0[1-9]|[1-3][0-9])_[A-Z0-9][A-Z0-9.-]{0,9}_[A-Z0-9][A-Z0-9.-]{0,9}(?:_[A-Z0-9-]{1,11})?$/.test(
+        id,
+      ),
+    'Expected a Morris PAMS PIN',
+  )
+  const [district, block, lot, qual = ''] = id.split('_')
+  return { district, block, lot, qual }
+}
+function site(line, municipality) {
+  let text = clean(line).toUpperCase().replace(/\./g, '')
+  const unit = text.match(
+    /,?\s+(?:#\s*|(?:APT|UNIT|SUITE|STE)\s+#?)([A-Z0-9-]+)$/,
+  )
+  if (unit) text = text.slice(0, unit.index)
+  const match = text.match(/^([1-9]\d*[A-Z]?(?:-[1-9]\d*[A-Z]?)?)\s+(.+)$/)
+  ensure(
+    match &&
+      !/\b(?:UNKNOWN|UNK|TBD|NOT KNOWN|UNLISTED|NO DATA|NOT ON FILE|NO LOCATION|UNSPECIFIED|WITHHELD|NOT AVAILABLE|NOT PROVIDED|WITHHELD|NO SITUS|NOT APPLICABLE|NO STREET|NO NAME|UNDEVELOPED|TBA|NONE|NULL|UNASSIGNED|UNAVAILABLE|UNDETERMINED|NO ADDRESS|NOT ASSIGNED|VACANT|UNNAMED|UNNUMBERED|UNDEFINED|MISSING|BLOCK|LOT|APT|UNIT|STE|SUITE|PO BOX|P O BOX|REDACTED|UNCONFIRMED|TO BE DETERMINED|PRIVATE ADDRESS)\b|[#&,/]/.test(
+        text,
+      ),
+    'Missing or ambiguous property location',
+  )
+  const tokens = match[2].split(' ')
+  const dirs = {
+    NORTH: 'N',
+    SOUTH: 'S',
+    WEST: 'W',
+    EAST: 'E',
+    N: 'N',
+    S: 'S',
+    E: 'E',
+    W: 'W',
+    NW: 'NW',
+    NE: 'NE',
+    SE: 'SE',
+    SW: 'SW',
+  }
+  const suffix = {
+    ST: 'St',
+    STREET: 'St',
+    RD: 'Rd',
+    ROAD: 'Rd',
+    AVE: 'Ave',
+    AV: 'Ave',
+    AVENUE: 'Ave',
+    LA: 'Ln',
+    LN: 'Ln',
+    LANE: 'Ln',
+    DR: 'Dr',
+    DRIVE: 'Dr',
+    BLVD: 'Blvd',
+    BOULEVARD: 'Blvd',
+    CIR: 'Cir',
+    CIRCLE: 'Cir',
+    PL: 'Pl',
+    PLACE: 'Pl',
+    MEWS: 'Mews',
+    TER: 'Ter',
+    TERRACE: 'Ter',
+    CT: 'Ct',
+    COURT: 'Ct',
+    WAY: 'Way',
+    HIGHWAY: 'Hwy',
+    HWY: 'Hwy',
+    PKWY: 'Pkwy',
+    PLAZA: 'Plz',
+    PLZ: 'Plz',
+    TRL: 'Trl',
+    OVAL: 'Oval',
+  }
+  const post =
+    tokens.length > 2 && dirs[tokens.at(-1)] ? dirs[tokens.pop()] : null
+  const end =
+    tokens.length > 1 && suffix[tokens.at(-1)] ? suffix[tokens.pop()] : null
+  const pre = tokens.length > 1 && dirs[tokens[0]] ? dirs[tokens.shift()] : null
+  const name = tokens.join(' ')
+  ensure(
+    /^[A-Z0-9' -]+$/.test(name) &&
+      /[A-Z]/.test(name) &&
+      !/^(NA|N A|NOT AVAILABLE|NOT APPLICABLE|TBA|TEST|NO NAME)$/.test(name) &&
+      !/^(?:UNKNOWN|NULL|TBD|NA|NONE|NULL|UNK|VACANT|MISSING|WITHHELD|REDACTED|0+)$/.test(
+        unit?.[1] || '',
+      ),
+    'Invalid property address',
+  )
+  ensure(
+    /^[A-Z][A-Z .'-]+$/.test(municipality) &&
+      !/^(UNKNOWN|NONE|NULL|TBD|NA)$/.test(municipality),
+    'Invalid district',
+  )
+  return {
+    country_code: 'US',
+    state_code: 'NJ',
+    county_name: 'Morris',
+    municipality_name: municipality,
+    city_name: null,
+    postal_code: null,
+    plus_four_postal_code: null,
+    street_number: match[1],
+    street_name: name,
+    street_suffix_type: end,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    unit_identifier: unit?.[1] || null,
+    route_number: null,
+  }
+}
+
+const url = 'https://mcweb1.co.morris.nj.us/MCTaxBoard/SearchTaxRecords.aspx'
+
+const p = 'ctl00$TaxBoardContent$ctl07$'
+function form($) {
+  const fields = {}
+  $('input[type=hidden],input[type=text]').each((_, el) => {
+    const name = $(el).attr('name')
+    if (name) fields[name] = $(el).val() || ''
+  })
+  $('select').each((_, el) => {
+    fields[$(el).attr('name')] = $(el).find('option').first().val()
+  })
+  ensure(
+    fields.__VIEWSTATE && fields.__EVENTVALIDATION,
+    'No state for public record form',
+  )
+  return fields
+}
+function encode(fields) {
+  return Object.entries(fields)
+    .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v))
+    .join('&')
+}
+async function post(tools, fields) {
+  await new Promise((resolve) => setTimeout(resolve, 2500))
+  return tools.http.request({
+    method: 'POST',
+    url,
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: encode(fields),
+  })
+}
+function safe(r) {
+  ensure(r.status === 200, 'Morris board HTTP ' + r.status)
+  ensure(
+    !/ASP.NET_SessionId|auth_token|captcha|access_token|__RequestVerificationToken|csrf|sessionid=|set-cookie|password|forbidden/i.test(
+      r.text(),
+    ),
+    'Cannot capture protected form',
+  )
+  return r.text()
+}
+const strip = (v) =>
+  v
+    .trim()
+    // The board right-aligns fractional lot digits, as in "00014.  05".
+    .replace(/\.\s+(?=\d)/, '.')
+    .replace(/^0+(?=\d)/, '')
+    .replace(/\.$/, '')
+function matchRow($, id) {
+  const list = $('tr').filter(
+    (_, tr) => $(tr).find('input[alt="Display Tax Records Detail"]').length,
+  )
+  ensure(
+    list.length === 1 && /Detail\$0/.test(list.html()),
+    'Expected one result',
+  )
+  const cells = list
+    .first()
+    .find('td')
+    .map((_, e) => $(e).text().trim())
+    .get()
+  ensure(
+    ['14' + cells[0], strip(cells[1]), strip(cells[2]), cells[3]]
+      .filter(Boolean)
+      .join('_') === id,
+    'Grid parcel mismatch',
+  )
+  return cells[4]
+}
+
+function field($, label) {
+  const nodes = $('span[id$="FormView_' + label + '"]')
+  ensure(nodes.length === 1, 'Missing or repeated field ' + label)
+  return clean(nodes.text())
+}
+function validateDetail($, id, street, year) {
+  const get = (k) => field($, k)
+  const { district, block, lot, qual } = parts(id)
+  const municipality = get('DisrictNameLabel2').toUpperCase()
+  const districts = {
+    1401: 'BOONTON TOWN',
+    1402: 'BOONTON TOWNSHIP',
+    1403: 'BUTLER BOROUGH',
+    1404: 'CHATHAM BOROUGH',
+    1405: 'CHATHAM TOWNSHIP',
+    1406: 'CHESTER BOROUGH',
+    1407: 'CHESTER TOWNSHIP',
+    1408: 'DENVILLE TOWNSHIP',
+    1409: 'DOVER TOWN',
+    1410: 'EAST HANOVER TOWNSHIP',
+    1411: 'FLORHAM PARK BOROUGH',
+    1412: 'HANOVER TOWNSHIP',
+    1413: 'HARDING TOWNSHIP',
+    1414: 'JEFFERSON TOWNSHIP',
+    1415: 'KINNELON BOROUGH',
+    1416: 'LINCOLN PARK BOROUGH',
+    1417: 'MADISON BOROUGH',
+    1418: 'MENDHAM BOROUGH',
+    1419: 'MENDHAM TOWNSHIP',
+    1420: 'MINE HILL TOWNSHIP',
+    1421: 'MONTVILLE TOWNSHIP',
+    1422: 'MORRIS TOWNSHIP',
+    1423: 'MORRIS PLAINS BOROUGH',
+    1424: 'MORRISTOWN TOWN',
+    1425: 'MOUNTAIN LAKES BOROUGH',
+    1426: 'MOUNT ARLINGTON BOROUGH',
+    1427: 'MOUNT OLIVE TOWNSHIP',
+    1428: 'NETCONG BOROUGH',
+    1429: 'PARSIPPANY-TROY HILLS TOWNSHIP',
+    1430: 'LONG HILL TOWNSHIP',
+    1431: 'PEQUANNOCK TOWNSHIP',
+    1432: 'RANDOLPH TOWNSHIP',
+    1433: 'RIVERDALE BOROUGH',
+    1434: 'ROCKAWAY BOROUGH',
+    1435: 'ROCKAWAY TOWNSHIP',
+    1436: 'ROXBURY TOWNSHIP',
+    1437: 'VICTORY GARDENS BOROUGH',
+    1438: 'WASHINGTON TOWNSHIP',
+    1439: 'WHARTON BOROUGH',
+  }
+
+  ensure(
+    districts[district] === municipality &&
+      '14' + get('DistrictCode') === district &&
+      strip(get('Block')) === block &&
+      strip(get('Lot')) === lot &&
+      get('QualificationCode') === qual &&
+      get('TaxYear') === year &&
+      /^20\d\d$/.test(year),
+    'Conflicting district, parcel or year',
+  )
+  ensure(street === get('PropertyLocation'), 'Conflicting property address')
+  const address = site(street, municipality)
+  ensure(!/^C\d/.test(qual) || address.unit_identifier, 'Unverified unit')
+  return address
+}
+async function acquireParcel({ input, params, tools }) {
+  ensure(
+    input &&
+      Object.keys(input).join() === 'parcel_id' &&
+      !Object.keys(params || {}).length,
+    'Only parcel_id',
+  )
+  const id = input.parcel_id
+  ensure(
+    typeof id === 'string' &&
+      /^14(?:0[1-9]|[1-3]\d)_\d+(?:\.\d+)?_\d+(?:\.\d+)?(?:_[A-Z0-9-]+)?$/.test(
+        id,
+      ),
+    'Invalid PAMS PIN',
+  )
+  const [mun, b, l, q = ''] = id.split('_')
+  const load = (t) => tools.cheerio.load(safe(t))
+  const fields = form(load(await tools.http.get(url)))
+  Object.assign(fields, {
+    [p + 'BlockDistrictDropDownList']: mun.slice(2),
+    [p + 'BlockTextBox']: b,
+    [p + 'LotTextBox']: l,
+    [p + 'QualCodeTextBox']: q,
+    [p + 'SearchBlockButton']: 'Search By Block and Lot',
+    ctl00$TaxBoardContent$MyAccordion_AccordionExtender_ClientState: '2',
+  })
+  const grid = await post(tools, fields),
+    $ = load(grid)
+  const street = matchRow($, id)
+  const detail = await post(tools, {
+    ...form($),
+    __EVENTTARGET: 'ctl00$TaxBoardContent$SearchGridView',
+    __EVENTARGUMENT: 'Detail$0',
+  })
+
+  const data = load(detail)
+  const address = validateDetail(
+    data,
+    id,
+    street,
+    fields[p + 'BlockTaxYearDropDownList'].slice(0, 4),
+  )
+  await tools.capture.save('grid', grid)
+  await tools.capture.save('detail', detail)
+}
+
+// Direct CSV selectors remain strings, including padding and leading zeroes.
+export async function fetch(context) {
+  const row = context.input
+  const keys = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row) : []
+  if (keys.length !== 1 || !['request_identifier', 'parcel_id'].includes(keys[0]) ||
+      typeof row[keys[0]] !== 'string' || !row[keys[0]].trim()) {
+    throw Error('INVALID_PARCEL_SELECTOR')
+  }
+  return acquireParcel({ ...context, input: { parcel_id: row[keys[0]] } })
+}
