@@ -1,0 +1,39 @@
+version: 1
+sources:
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+  services5_property_improvement:
+    mode: list
+    host: services5.arcgis.com
+  secured:
+    mode: direct
+    host: secured.rutherfordcountytn.gov
+datasets:
+  services5:
+    sources:
+    - services5
+  services5_property_improvement:
+    sources:
+    - services5_property_improvement
+  secured:
+    sources:
+    - secured
+transforms:
+  county_services5:
+    dataset: services5
+  property_improvement_services5_property_improvement:
+    dataset: services5_property_improvement
+  sales_history_secured:
+    dataset: secured
+  tax_secured:
+    dataset: secured
+publications:
+  County:
+  - county_services5
+  Property Improvement:
+  - property_improvement_services5_property_improvement
+  Sales History:
+  - sales_history_secured
+  Tax:
+  - tax_secured
