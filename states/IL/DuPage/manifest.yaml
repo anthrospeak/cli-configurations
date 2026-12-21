@@ -1,0 +1,45 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  propertylookup:
+    mode: direct
+    host: propertylookup.dupagecounty.gov
+  services1:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  propertylookup:
+    sources:
+    - propertylookup
+  services1:
+    sources:
+    - services1
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_propertylookup:
+    dataset: propertylookup
+  sales_history_propertylookup:
+    dataset: propertylookup
+  tax_propertylookup:
+    dataset: propertylookup
+  property_improvement_services1:
+    dataset: services1
+publications:
+  County:
+  - county_datasets_server
+  - county_propertylookup
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_propertylookup
+  Tax:
+  - tax_propertylookup
+  Property Improvement:
+  - property_improvement_services1
