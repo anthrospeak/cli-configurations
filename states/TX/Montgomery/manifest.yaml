@@ -1,0 +1,33 @@
+version: 1
+sources:
+  prod_container:
+    mode: direct
+    host: prod-container.trueprodigyapi.com
+  cms1files:
+    mode: list
+    host: cms1files.revize.com
+datasets:
+  prod_container:
+    sources:
+    - prod_container
+  cms1files:
+    sources:
+    - cms1files
+transforms:
+  county_prod_container:
+    dataset: prod_container
+  sales_history_prod_container:
+    dataset: prod_container
+  tax_prod_container:
+    dataset: prod_container
+  property_improvement_cms1files:
+    dataset: cms1files
+publications:
+  County:
+  - county_prod_container
+  Sales History:
+  - sales_history_prod_container
+  Tax:
+  - tax_prod_container
+  Property Improvement:
+  - property_improvement_cms1files
