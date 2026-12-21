@@ -1,0 +1,16 @@
+version: 1
+sources:
+  assurance: {mode: direct, host: walkerproperty.assurancegov.com}
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+datasets:
+  register: {sources: [assurance]}
+  property_record: {sources: [snapshot]}
+transforms:
+  parcel: {dataset: register}
+  taxes: {dataset: register}
+  property: {dataset: property_record}
+  sales: {dataset: property_record}
+publications:
+  County: [parcel, property]
+  Tax: [taxes]
+  Sales History: [sales]
