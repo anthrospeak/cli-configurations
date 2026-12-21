@@ -1,0 +1,33 @@
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: property.spatialest.com
+  sales:
+    mode: direct
+    host: api.spatialest.com
+  permits:
+    mode: list
+    host: maps.pprbd.org
+datasets:
+  parcels:
+    sources: [assessor]
+  transfers:
+    sources: [assessor, sales]
+    assemble: by_parcel
+  permits:
+    sources: [permits]
+transforms:
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+  sales_history:
+    dataset: transfers
+  permits:
+    dataset: permits
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
+  Property Improvement: [permits]
