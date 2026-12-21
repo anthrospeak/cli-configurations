@@ -1,0 +1,45 @@
+version: 1
+sources:
+  ascendweb:
+    mode: direct
+    host: ascendweb.clackamas.us
+  services3:
+    mode: direct
+    host: services3.arcgis.com
+  orcity:
+    mode: list
+    host: www.orcity.org
+datasets:
+  ascendweb:
+    sources:
+    - ascendweb
+  services3:
+    sources:
+    - services3
+  orcity:
+    sources:
+    - orcity
+transforms:
+  county_ascendweb:
+    dataset: ascendweb
+  sales_history_ascendweb:
+    dataset: ascendweb
+  tax_ascendweb:
+    dataset: ascendweb
+  county_services3:
+    dataset: services3
+  sales_history_services3:
+    dataset: services3
+  property_improvement_orcity:
+    dataset: orcity
+publications:
+  County:
+  - county_ascendweb
+  - county_services3
+  Sales History:
+  - sales_history_ascendweb
+  - sales_history_services3
+  Tax:
+  - tax_ascendweb
+  Property Improvement:
+  - property_improvement_orcity

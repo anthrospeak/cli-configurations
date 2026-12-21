@@ -1,0 +1,31 @@
+version: 1
+sources:
+  hcpa_parcels:
+    mode: bulk
+    host: services.arcgis.com
+  hcpa_owners:
+    mode: bulk
+    host: services.arcgis.com
+  hcpa_exemptions:
+    mode: bulk
+    host: services.arcgis.com
+  hcpa_sales:
+    mode: bulk
+    host: downloads.hcpafl.org
+  clerk:
+    mode: list
+    host: publicaccess.hillsclerk.com
+datasets:
+  parcels:
+    sources: [hcpa_parcels, hcpa_owners, hcpa_exemptions, hcpa_sales]
+    assemble: by_parcel
+  instruments:
+    sources: [clerk]
+transforms:
+  county:
+    dataset: parcels
+  mortgage:
+    dataset: instruments
+publications:
+  County: [county]
+  Mortgage: [mortgage]
