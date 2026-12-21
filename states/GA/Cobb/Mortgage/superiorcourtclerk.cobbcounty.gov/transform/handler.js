@@ -1389,7 +1389,11 @@ function readRecord($, text, docId, rowNum) {
 
 // Only positively labelled collateral. In particular, a party's street, mailing or return
 // address cannot supply missing collateral. Keep form separators for parsing units and cities.
-function collateral(text) {
+// With `invalid` (the deed's OCR readings), a text whose address cannot be cut out or does not
+// parse is not refused here: its failure is kept and the text gives no address, so that another
+// engine's valid reading can be used ("2 SAMPLE WAY [Cily), MARIETTA" next to "2 SAMPLE WAY
+// [City], MARIETTA"). A unit printed after the address and a county conflict still refuse at once.
+function collateral(text, invalid) {
   const flat = text.replace(/\s+/g, ' ')
   for (const m of flat.matchAll(
     /\b(?:property|premises|land) (?:is )?(?:located|situated|lying) in (?:the )?(?:county of ([a-z]+)(?=\s*[,.;:]|$|\s+(?:state|Georgia|GA|and|as|described|being)\b)|(?!the )([a-z]+) county)\b/gi,
@@ -1403,6 +1407,12 @@ function collateral(text) {
   ))
     if (m[1].toUpperCase() !== 'COBB') throw Error('Conflicting collateral county')
   const result = []
+  let valid = true
+  const skip = (error) => {
+    if (!invalid) throw error
+    invalid.push(error)
+    valid = false
+  }
   const label =
     /\b(?:property described in (?:the |this )?security instrument and located at:?|Property (?:Street )?Address\s*[:#]|(?:the )?(?:real )?property or its address is commonly known as|(?:the )?premises located at:?|(?:the )?(?:subject|real) property (?:is )?(?:commonly known as|located at):?|(?:legal description|situs)\s*[-:]?\s*street address:|(?:(?:which|property) (?:currently )?)?has the (?:property )?address of,?)\s*/gi
   for (const match of flat.matchAll(label)) {
@@ -1429,15 +1439,19 @@ function collateral(text) {
     const end = /^(.{2,180}?\b(?:GA|Georgia)\s*,?\s*\d{5}(?:-?\d{4})?)\b/i.exec(printed)
     const raw = end?.[1] ?? /^(.{2,180}?\b(?:GA|Georgia))\s*$/i.exec(printed)?.[1]
     if (
-      !raw ||
-      /\b(?:property address|mailing address|return to|borrower|lender|trustee|PO BOX)\b/i.test(
-        raw,
-      ) ||
+      raw &&
       /^(?:\s*,?\s*)(?:#|APT\b|UNIT\b|SUITE\b|STE\b|BLDG\b|AND\s+\d)/i.test(
         printed.slice(raw.length),
       )
     )
       throw Error('Incomplete or ambiguous Cobb collateral')
+    if (
+      !raw ||
+      /\b(?:property address|mailing address|return to|borrower|lender|trustee|PO BOX)\b/i.test(raw)
+    ) {
+      skip(Error('Incomplete or ambiguous Cobb collateral'))
+      continue
+    }
     const line = raw
       .replace(/[[({|]\s*(?:Street|City)\s*[\])}|]/gi, ',')
       .replace(/[[(|]\s*State\s*[\])|]/gi, ' ')
@@ -1447,7 +1461,10 @@ function collateral(text) {
     // version elsewhere on the deed before treating the two labels as one.
     const unitLine = line.replace(/((?:#|UNIT\b|APT\b)\s*([A-Z0-9-]+))\s+\2(?=\s*,)/i, '$1')
     const { address, reason } = normalizeAddress(unitLine)
-    if (!address) throw Error('Invalid Cobb collateral: ' + reason)
+    if (!address) {
+      skip(Error('Invalid Cobb collateral: ' + reason))
+      continue
+    }
     result.push({
       repeatedUnit: unitLine !== line,
       address,
@@ -1458,7 +1475,7 @@ function collateral(text) {
         .trim(),
     })
   }
-  return result
+  return valid ? result : []
 }
 
 const idKey = (s) => s.toUpperCase().replace(/[^A-Z0-9]/g, '')
@@ -1644,16 +1661,20 @@ function deedFacts(pages, index) {
         throw Error('Cobb book/page conflict')
     }
   }
-  const locations = texts.flatMap(collateral)
+  // Take the valid OCR reading: an engine's unreadable address refuses only when no engine
+  // read a valid one.
+  const invalid = []
+  const locations = texts.flatMap((text) => collateral(text, invalid))
   if (
     locations.some((l) => l.repeatedUnit) &&
     !locations.some((l) => !l.repeatedUnit && l.address.unit_identifier)
   )
     throw Error('Ambiguous Cobb unit')
-  if (!locations.length) throw Error('Missing or conflicting Cobb property address')
+  if (!locations.length) throw invalid[0] ?? Error('Missing or conflicting Cobb property address')
   const { address, written } = locations[0]
   for (const other of locations.slice(1)) reconcileAddress(address, other.address, true)
-  for (const other of index.legal.flatMap(collateral)) reconcileAddress(address, other.address)
+  for (const other of index.legal.flatMap((text) => collateral(text)))
+    reconcileAddress(address, other.address)
   for (const other of indexSitus(index.legal)) reconcileAddress(address, other)
   // Keep the definition parser out of references to prior loans in later exhibits.
   // Check collateral, parcel numbers and units on the first four recorded pages.
