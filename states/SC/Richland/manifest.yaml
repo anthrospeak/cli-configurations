@@ -1,0 +1,39 @@
+version: 1
+sources:
+  richlandmaps:
+    mode: direct
+    host: richlandmaps.com
+  cityofcolumbiasc_energovweb:
+    mode: list
+    host: cityofcolumbiasc-energovweb.tylerhost.net
+  www7:
+    mode: direct
+    host: www7.richlandcountysc.gov
+datasets:
+  richlandmaps:
+    sources:
+    - richlandmaps
+  cityofcolumbiasc_energovweb:
+    sources:
+    - cityofcolumbiasc_energovweb
+  www7:
+    sources:
+    - www7
+transforms:
+  county_richlandmaps:
+    dataset: richlandmaps
+  sales_history_richlandmaps:
+    dataset: richlandmaps
+  property_improvement_cityofcolumbiasc_energovweb:
+    dataset: cityofcolumbiasc_energovweb
+  tax_www7:
+    dataset: www7
+publications:
+  County:
+  - county_richlandmaps
+  Sales History:
+  - sales_history_richlandmaps
+  Property Improvement:
+  - property_improvement_cityofcolumbiasc_energovweb
+  Tax:
+  - tax_www7
