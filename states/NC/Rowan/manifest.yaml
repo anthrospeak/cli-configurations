@@ -1,0 +1,79 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.rowancountync.gov
+  services:
+    mode: direct
+    host: services.nconemap.gov
+  tax:
+    mode: direct
+    host: tax.rowancountync.gov
+  rod:
+    mode: list
+    host: rod.rowancountync.gov
+  energovweb:
+    mode: list
+    host: energovweb.rowancountync.gov
+  gis_property_improvement:
+    mode: list
+    host: gis.rowancountync.gov
+datasets:
+  gis:
+    sources:
+    - gis
+  services:
+    sources:
+    - services
+  tax:
+    sources:
+    - tax
+  rod:
+    sources:
+    - rod
+  energovweb:
+    sources:
+    - energovweb
+  gis_property_improvement:
+    sources:
+    - gis_property_improvement
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  county_tax:
+    dataset: tax
+  sales_history_tax:
+    dataset: tax
+  tax_tax:
+    dataset: tax
+  mortgage_rod:
+    dataset: rod
+  property_improvement_energovweb:
+    dataset: energovweb
+  property_improvement_gis_property_improvement:
+    dataset: gis_property_improvement
+publications:
+  County:
+  - county_gis
+  - county_services
+  - county_tax
+  Sales History:
+  - sales_history_gis
+  - sales_history_services
+  - sales_history_tax
+  Tax:
+  - tax_gis
+  - tax_tax
+  Mortgage:
+  - mortgage_rod
+  Property Improvement:
+  - property_improvement_energovweb
+  - property_improvement_gis_property_improvement
