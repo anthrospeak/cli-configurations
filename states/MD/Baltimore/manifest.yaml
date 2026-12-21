@@ -1,0 +1,45 @@
+version: 1
+sources:
+  mdgeodata:
+    mode: direct
+    host: mdgeodata.md.gov
+  opendata:
+    mode: direct
+    host: opendata.maryland.gov
+  bcgisdata:
+    mode: list
+    host: bcgisdata.baltimorecountymd.gov
+datasets:
+  mdgeodata:
+    sources:
+    - mdgeodata
+  opendata:
+    sources:
+    - opendata
+  bcgisdata:
+    sources:
+    - bcgisdata
+transforms:
+  county_mdgeodata:
+    dataset: mdgeodata
+  sales_history_mdgeodata:
+    dataset: mdgeodata
+  county_opendata:
+    dataset: opendata
+  sales_history_opendata:
+    dataset: opendata
+  tax_opendata:
+    dataset: opendata
+  property_improvement_bcgisdata:
+    dataset: bcgisdata
+publications:
+  County:
+  - county_mdgeodata
+  - county_opendata
+  Sales History:
+  - sales_history_mdgeodata
+  - sales_history_opendata
+  Tax:
+  - tax_opendata
+  Property Improvement:
+  - property_improvement_bcgisdata
