@@ -1,0 +1,56 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gis:
+    mode: direct
+    host: gis.lojic.org
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  services1_sales_history:
+    mode: direct
+    host: services1.arcgis.com
+  services1_property_improvement:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gis:
+    sources:
+    - gis
+  services1:
+    sources:
+    - services1
+  services1_sales_history:
+    sources:
+    - services1_sales_history
+  services1_property_improvement:
+    sources:
+    - services1_property_improvement
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gis:
+    dataset: gis
+  county_services1:
+    dataset: services1
+  sales_history_services1_sales_history:
+    dataset: services1_sales_history
+  property_improvement_services1_property_improvement:
+    dataset: services1_property_improvement
+publications:
+  County:
+  - county_datasets_server
+  - county_gis
+  - county_services1
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_services1_sales_history
+  Property Improvement:
+  - property_improvement_services1_property_improvement

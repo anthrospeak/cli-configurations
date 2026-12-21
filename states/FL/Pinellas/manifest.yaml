@@ -1,0 +1,27 @@
+version: 1
+sources:
+  appraiser:
+    mode: direct
+    host: www.pcpao.gov
+  legistar:
+    mode: list
+    host: pinellas.legistar.com
+datasets:
+  parcels:
+    sources: [appraiser]
+  instruments:
+    sources: [legistar]
+transforms:
+  property:
+    dataset: parcels
+  taxes:
+    dataset: parcels
+  sales:
+    dataset: parcels
+  mortgage:
+    dataset: instruments
+publications:
+  County: [property]
+  Tax: [taxes]
+  Sales History: [sales]
+  Mortgage: [mortgage]
