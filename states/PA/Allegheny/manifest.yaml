@@ -1,0 +1,39 @@
+version: 1
+sources:
+  data:
+    mode: direct
+    host: data.wprdc.org
+  data_sales_history:
+    mode: direct
+    host: data.wprdc.org
+  data_property_improvement:
+    mode: list
+    host: data.wprdc.org
+datasets:
+  data:
+    sources:
+    - data
+  data_sales_history:
+    sources:
+    - data_sales_history
+  data_property_improvement:
+    sources:
+    - data_property_improvement
+transforms:
+  county_data:
+    dataset: data
+  tax_data:
+    dataset: data
+  sales_history_data_sales_history:
+    dataset: data_sales_history
+  property_improvement_data_property_improvement:
+    dataset: data_property_improvement
+publications:
+  County:
+  - county_data
+  Tax:
+  - tax_data
+  Sales History:
+  - sales_history_data_sales_history
+  Property Improvement:
+  - property_improvement_data_property_improvement
