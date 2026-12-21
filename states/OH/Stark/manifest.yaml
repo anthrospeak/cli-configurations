@@ -1,0 +1,44 @@
+version: 1
+sources:
+  realestate:
+    mode: direct
+    host: realestate.starkcountyohio.gov
+  scgisa:
+    mode: direct
+    host: scgisa.starkcountyohio.gov
+  scgisa_sales_history:
+    mode: direct
+    host: scgisa.starkcountyohio.gov
+datasets:
+  realestate:
+    sources:
+    - realestate
+  scgisa:
+    sources:
+    - scgisa
+  scgisa_sales_history:
+    sources:
+    - scgisa_sales_history
+transforms:
+  county_realestate:
+    dataset: realestate
+  sales_history_realestate:
+    dataset: realestate
+  tax_realestate:
+    dataset: realestate
+  county_scgisa:
+    dataset: scgisa
+  tax_scgisa:
+    dataset: scgisa
+  sales_history_scgisa_sales_history:
+    dataset: scgisa_sales_history
+publications:
+  County:
+  - county_realestate
+  - county_scgisa
+  Sales History:
+  - sales_history_realestate
+  - sales_history_scgisa_sales_history
+  Tax:
+  - tax_realestate
+  - tax_scgisa
