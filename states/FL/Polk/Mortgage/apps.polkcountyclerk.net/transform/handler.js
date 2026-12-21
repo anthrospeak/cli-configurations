@@ -151,17 +151,29 @@ function checkStamp(text, doc, number, recorded) {
       !/POLK COUNTY/i.test(header)) throw Error('Clerk stamp and index must agree')
 }
 
-function collateral(text) {
-  const found = new Map()
+function collateral(text, spare) {
+  const found = new Map(), failed = []
   const label = /(?:\bwhich (?:currently )?has the (?:street )?address of|commonly known and having an address of:|Polk County, Florida\.\s*a\/k\/a:|\bProperty Address\s*[:#]|\baddress is commonly known as)\s*(\d.{4,155}?\b(?:FL|Florida)[, ]+\d{5}(?:-\d{4})?)(?!\d)/gi
   for (const match of text.matchAll(label)) {
     const printed = match[1].replace(/\[(?:Street|City|State|Zip Code)\]|›/gi, ' ').replace(/\s+/g,' ').trim()
     // A comma or an explicit street suffix must delimit the city.
     const parsed = /^(.+?),\s*([A-Za-z .'-]+?,?\s+(?:FL|Florida)[, ]+\d{5}(?:-\d{4})?)$/i.exec(printed) ||
       /^(.+?\s(?:ST|AVE|BLVD|CIR|CT|DR|HWY|LN|PKWY|PL|RD|TER|TRL|WAY|LOOP|STREET|DRIVE|ROAD|LANE|COURT|AVENUE|TRAIL)(?:\s+(?:[NS][EW]?|[EW]))?(?:\s+(?:APT|UNIT|STE|#)\s*[\w-]+)?)\s+(.+)$/i.exec(printed)
-    if (!parsed) throw Error('Ambiguous collateral street')
-    const site = address(parsed[1], parsed[2])
-    found.set(JSON.stringify(site), { site, printed })
+    try {
+      if (!parsed) throw Error('Ambiguous collateral street')
+      const site = address(parsed[1], parsed[2])
+      found.set(JSON.stringify(site), { site, printed })
+    } catch (failure) { failed.push({ failure, printed }) }
+  }
+  // Take the valid OCR reading. When an address read by the first engine is not a valid address,
+  // say `2 SAMPLE WAY, SAMPLETOWN (Stret [Cityl Florida 33801`, use the other engine's reading of
+  // the document if that one is valid on its own. Refuse as before when no reading is valid, or
+  // when another address of the first engine differs from it.
+  if (failed.length) {
+    let other
+    try { other = spare && collateral(spare) } catch {}
+    if (!other || [...found.keys()].some(key => key !== JSON.stringify(other.site))) throw failed[0].failure
+    return other
   }
   if (found.size !== 1) throw Error('Expected one explicit collateral address')
   return [...found.values()][0]
@@ -249,7 +261,8 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   if (stamp && (Number(stamp[1]) !== doc.page || Math.min(4, Number(stamp[2]) - Number(stamp[1]) + 1) !== pages.length))
     throw Error('Incomplete Polk instrument')
   const text = texts.join(' ').replace(/\s+/g, ' ')
-  const { site, printed } = collateral(text)
+  const spare = pages.map(p => p.livetext || p.tesseract || p.vision || '').join(' ').replace(/\s+/g, ' ')
+  const { site, printed } = collateral(text, spare)
   const parcel = parcelNumber(text)
   const fields = terms(text, rows)
   if (fields.note_date > recordDate || (fields.end_date && fields.note_date && fields.end_date <= fields.note_date))

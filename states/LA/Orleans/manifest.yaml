@@ -1,0 +1,66 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  maps:
+    mode: direct
+    host: maps.nola.gov
+  data:
+    mode: list
+    host: data.nola.gov
+  maps_property_improvement:
+    mode: list
+    host: maps.nola.gov
+  data_sales_history:
+    mode: direct
+    host: data.nola.gov
+  taxbills:
+    mode: direct
+    host: taxbills.nola.gov
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  maps:
+    sources:
+    - maps
+  data:
+    sources:
+    - data
+  maps_property_improvement:
+    sources:
+    - maps_property_improvement
+  data_sales_history:
+    sources:
+    - data_sales_history
+  taxbills:
+    sources:
+    - taxbills
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_maps:
+    dataset: maps
+  property_improvement_data:
+    dataset: data
+  property_improvement_maps_property_improvement:
+    dataset: maps_property_improvement
+  sales_history_data_sales_history:
+    dataset: data_sales_history
+  tax_taxbills:
+    dataset: taxbills
+publications:
+  County:
+  - county_datasets_server
+  - county_maps
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_data_sales_history
+  Property Improvement:
+  - property_improvement_data
+  - property_improvement_maps_property_improvement
+  Tax:
+  - tax_taxbills
