@@ -1,0 +1,33 @@
+version: 1
+sources:
+  prodexpress:
+    mode: direct
+    host: prodexpress.capturecama.com
+  mobileal_energovpub:
+    mode: list
+    host: mobileal-energovpub.tylerhost.net
+datasets:
+  prodexpress:
+    sources:
+    - prodexpress
+  mobileal_energovpub:
+    sources:
+    - mobileal_energovpub
+transforms:
+  county_prodexpress:
+    dataset: prodexpress
+  sales_history_prodexpress:
+    dataset: prodexpress
+  tax_prodexpress_tax:
+    dataset: prodexpress
+  property_improvement_mobileal_energovpub:
+    dataset: mobileal_energovpub
+publications:
+  County:
+  - county_prodexpress
+  Sales History:
+  - sales_history_prodexpress
+  Tax:
+  - tax_prodexpress_tax
+  Property Improvement:
+  - property_improvement_mobileal_energovpub
