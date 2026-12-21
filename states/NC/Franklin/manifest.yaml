@@ -1,0 +1,35 @@
+version: 1
+sources:
+  franklincountymaps:
+    mode: direct
+    host: franklincountymaps.net
+  franklincountytax:
+    mode: direct
+    host: www.franklincountytax.us
+datasets:
+  franklincountymaps:
+    sources:
+    - franklincountymaps
+  franklincountytax:
+    sources:
+    - franklincountytax
+transforms:
+  county_franklincountymaps:
+    dataset: franklincountymaps
+  sales_history_franklincountymaps:
+    dataset: franklincountymaps
+  county_franklincountytax:
+    dataset: franklincountytax
+  sales_history_franklincountytax:
+    dataset: franklincountytax
+  tax_franklincountytax:
+    dataset: franklincountytax
+publications:
+  County:
+  - county_franklincountymaps
+  - county_franklincountytax
+  Sales History:
+  - sales_history_franklincountymaps
+  - sales_history_franklincountytax
+  Tax:
+  - tax_franklincountytax
