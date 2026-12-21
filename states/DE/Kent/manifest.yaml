@@ -1,0 +1,54 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gis:
+    mode: direct
+    host: gis.kentcountyde.gov
+  pride:
+    mode: direct
+    host: pride.kentcountyde.gov
+  gis_property_improvement:
+    mode: list
+    host: gis.kentcountyde.gov
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gis:
+    sources:
+    - gis
+  pride:
+    sources:
+    - pride
+  gis_property_improvement:
+    sources:
+    - gis_property_improvement
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gis:
+    dataset: gis
+  county_pride:
+    dataset: pride
+  tax_pride:
+    dataset: pride
+  sales_history_pride_sales_history:
+    dataset: pride
+  property_improvement_gis_property_improvement:
+    dataset: gis_property_improvement
+publications:
+  County:
+  - county_datasets_server
+  - county_gis
+  - county_pride
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_pride_sales_history
+  Tax:
+  - tax_pride
+  Property Improvement:
+  - property_improvement_gis_property_improvement
