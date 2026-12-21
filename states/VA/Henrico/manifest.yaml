@@ -1,0 +1,35 @@
+version: 1
+sources:
+  portal:
+    mode: direct
+    host: portal.henrico.gov
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+datasets:
+  portal:
+    sources:
+    - portal
+  realestatedataset:
+    sources:
+    - realestatedataset
+transforms:
+  sales_history_portal:
+    dataset: portal
+  tax_portal:
+    dataset: portal
+  county_portal:
+    dataset: portal
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+publications:
+  Sales History:
+  - sales_history_portal
+  - sales_history_realestatedataset
+  Tax:
+  - tax_portal
+  County:
+  - county_portal
+  - county_realestatedataset
