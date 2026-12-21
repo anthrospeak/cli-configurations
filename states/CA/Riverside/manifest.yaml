@@ -1,0 +1,27 @@
+version: 1
+sources:
+  rivcoview:
+    mode: direct
+    host: rivcoview.rivcoacr.org
+  corstat:
+    mode: list
+    host: corstat.coronaca.gov
+datasets:
+  assessments:
+    sources: [rivcoview]
+  permits:
+    sources: [corstat]
+transforms:
+  property:
+    dataset: assessments
+  taxes:
+    dataset: assessments
+  sales:
+    dataset: assessments
+  permits:
+    dataset: permits
+publications:
+  County: [property]
+  Tax: [taxes]
+  Sales History: [sales]
+  Property Improvement: [permits]
