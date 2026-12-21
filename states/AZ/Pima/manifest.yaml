@@ -1,0 +1,24 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gisdata.pima.gov
+  treasurer:
+    mode: direct
+    host: www.to.pima.gov
+datasets:
+  parcels:
+    sources: [gis]
+  inquiries:
+    sources: [treasurer]
+transforms:
+  property:
+    dataset: parcels
+  sales:
+    dataset: parcels
+  taxes:
+    dataset: inquiries
+publications:
+  County: [property]
+  Sales History: [sales]
+  Tax: [taxes]

@@ -1,0 +1,44 @@
+version: 1
+sources:
+  emap:
+    mode: direct
+    host: emap.mesacounty.us
+  mcgis:
+    mode: direct
+    host: mcgis.mesacounty.us
+  appz:
+    mode: direct
+    host: appz.mesacounty.us
+datasets:
+  emap:
+    sources:
+    - emap
+  mcgis:
+    sources:
+    - mcgis
+  appz:
+    sources:
+    - appz
+transforms:
+  county_emap:
+    dataset: emap
+  sales_history_emap:
+    dataset: emap
+  tax_emap:
+    dataset: emap
+  county_mcgis:
+    dataset: mcgis
+  sales_history_mcgis:
+    dataset: mcgis
+  tax_appz:
+    dataset: appz
+publications:
+  County:
+  - county_emap
+  - county_mcgis
+  Sales History:
+  - sales_history_emap
+  - sales_history_mcgis
+  Tax:
+  - tax_emap
+  - tax_appz
