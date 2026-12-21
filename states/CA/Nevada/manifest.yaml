@@ -1,0 +1,57 @@
+version: 1
+sources:
+  maps:
+    mode: direct
+    host: maps.nevadacountyca.gov
+  maps_tax:
+    mode: direct
+    host: maps.nevadacountyca.gov
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  data:
+    mode: list
+    host: data.ca.gov
+  permits:
+    mode: list
+    host: permits.nevadacountyca.gov
+datasets:
+  maps:
+    sources:
+    - maps
+  maps_tax:
+    sources:
+    - maps_tax
+  realestatedataset:
+    sources:
+    - realestatedataset
+  data:
+    sources:
+    - data
+  permits:
+    sources:
+    - permits
+transforms:
+  county_maps:
+    dataset: maps
+  tax_maps_tax:
+    dataset: maps_tax
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  property_improvement_data:
+    dataset: data
+  property_improvement_permits:
+    dataset: permits
+publications:
+  County:
+  - county_maps
+  - county_realestatedataset
+  Tax:
+  - tax_maps_tax
+  Sales History:
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_data
+  - property_improvement_permits
