@@ -1,0 +1,17 @@
+version: 1
+sources:
+  digest: {mode: direct, host: services.arcgis.com}
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+datasets:
+  digest_parcel: {sources: [digest]}
+  snapshot_parcel: {sources: [snapshot]}
+transforms:
+  digest_county: {dataset: digest_parcel}
+  digest_tax: {dataset: digest_parcel}
+  digest_sales: {dataset: digest_parcel}
+  snapshot_county: {dataset: snapshot_parcel}
+  snapshot_sales: {dataset: snapshot_parcel}
+publications:
+  County: [digest_county, snapshot_county]
+  Tax: [digest_tax]
+  Sales History: [digest_sales, snapshot_sales]

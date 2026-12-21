@@ -1,0 +1,37 @@
+# Independent feeds fan-in pattern (e.g., CA/Sacramento):
+# Two independent permit feeds (services1 and services5) keep separate list, fetch,
+# dataset, and transform handlers while feeding one canonical 'Property Improvement' publication.
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.sacramento.example.org
+  permits_services1:
+    mode: list
+    host: services1.arcgis.example.org
+  permits_services5:
+    mode: list
+    host: services5.arcgis.example.org
+datasets:
+  parcels:
+    sources: [assessor]
+  permits_s1:
+    sources: [permits_services1]
+  permits_s5:
+    sources: [permits_services5]
+transforms:
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+  sales_history:
+    dataset: parcels
+  permits_s1:
+    dataset: permits_s1
+  permits_s5:
+    dataset: permits_s5
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
+  Property Improvement: [permits_s1, permits_s5]
