@@ -445,6 +445,7 @@ function verifyDocument(captures, doc, pages) {
 function collateral(pages) {
   const parcels = new Set();
   const sites = new Map();
+  let invalid = null;
   for (const text of Object.values(textsOf(pages))) {
     // A state at the end of a page can be followed by the ZIP on the next.
     // Only bridge a stamped footer when that ZIP has the property label.
@@ -479,13 +480,23 @@ function collateral(pages) {
           else if (/^#?\d+[A-Z]?$/i.test(words[split])) split++;
           at = words.slice(0, split).join(' ').length;
         }
-        const site = address({ SitusStreet: left.slice(0, at).replace(/,/g, ' '),
-          situsCity: left.slice(at + 1), situsZip: tail[1] });
+        // One engine can misread the address the other read well, such as a
+        // "[City]" caption read as "[Cily)" and kept as "2 SAMPLE WAY, SAMPLETOWN [CILY)".
+        // Skip a reading that is not a valid address when another reading is valid.
+        let site;
+        try {
+          site = address({ SitusStreet: left.slice(0, at).replace(/,/g, ' '),
+            situsCity: left.slice(at + 1), situsZip: tail[1] });
+        } catch (error) {
+          invalid = invalid ?? error;
+          continue;
+        }
         sites.set(JSON.stringify(site), { site, printed });
       }
     }
   }
-  if (sites.size !== 1 || parcels.size > 1) throw Error('Missing or ambiguous mortgage collateral');
+  // Without exactly one valid address, refuse as before, with the first failed reading if any.
+  if (sites.size !== 1 || parcels.size > 1) throw invalid ?? Error('Missing or ambiguous mortgage collateral');
   return { ...sites.values().next().value, parcel_id: [...parcels][0] };
 }
 // Some commercial forms define the secured note after the collateral clauses.
