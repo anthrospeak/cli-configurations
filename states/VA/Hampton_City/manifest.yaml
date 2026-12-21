@@ -1,0 +1,22 @@
+version: 1
+sources:
+  master: {mode: direct, host: webgis3.hampton.gov}
+  sites: {mode: direct, host: webgis3.hampton.gov}
+  buildings: {mode: direct, host: webgis3.hampton.gov}
+  valuations: {mode: direct, host: webgis3.hampton.gov}
+  transfers: {mode: direct, host: webgis3.hampton.gov}
+datasets:
+  parcel:
+    sources: [master, sites, buildings, valuations]
+    assemble: by_lrsn
+  events:
+    sources: [master, sites, buildings, transfers]
+    assemble: by_lrsn
+transforms:
+  property: {dataset: parcel}
+  tax: {dataset: parcel}
+  sales: {dataset: events}
+publications:
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
