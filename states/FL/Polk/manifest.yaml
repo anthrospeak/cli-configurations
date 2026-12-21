@@ -1,0 +1,17 @@
+version: 1
+sources:
+  gis: {mode: direct, host: map.polkflpa.gov}
+  clerk: {mode: list, host: apps.polkcountyclerk.net}
+datasets:
+  parcels: {sources: [gis]}
+  instruments: {sources: [clerk]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales_history: {dataset: parcels}
+  mortgage: {dataset: instruments}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
+  Mortgage: [mortgage]
