@@ -1,0 +1,16 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: services3.arcgis.com}
+  assessor: {mode: direct, host: assessments.milwaukee.gov}
+datasets:
+  sites: {sources: [parcels]}
+  assessments: {sources: [parcels, assessor], assemble: by_parcel}
+  events: {sources: [parcels, assessor], assemble: by_parcel}
+transforms:
+  property: {dataset: sites}
+  tax: {dataset: assessments}
+  sales: {dataset: events}
+publications:
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
