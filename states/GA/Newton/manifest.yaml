@@ -1,0 +1,29 @@
+version: 1
+sources:
+  newtoncountytax:
+    mode: direct
+    host: newtoncountytax.com
+  newtondevelopment:
+    mode: list
+    host: newtondevelopment.ncboc.com
+datasets:
+  newtoncountytax:
+    sources:
+    - newtoncountytax
+  newtondevelopment:
+    sources:
+    - newtondevelopment
+transforms:
+  county_newtoncountytax:
+    dataset: newtoncountytax
+  tax_newtoncountytax:
+    dataset: newtoncountytax
+  property_improvement_newtondevelopment:
+    dataset: newtondevelopment
+publications:
+  County:
+  - county_newtoncountytax
+  Tax:
+  - tax_newtoncountytax
+  Property Improvement:
+  - property_improvement_newtondevelopment
