@@ -1,0 +1,33 @@
+version: 1
+sources:
+  web:
+    mode: direct
+    host: web.bcpa.net
+  gis:
+    mode: list
+    host: gis.fortlauderdale.gov
+datasets:
+  web:
+    sources:
+    - web
+  gis:
+    sources:
+    - gis
+transforms:
+  county_web:
+    dataset: web
+  sales_history_web:
+    dataset: web
+  tax_web:
+    dataset: web
+  property_improvement_gis:
+    dataset: gis
+publications:
+  County:
+  - county_web
+  Sales History:
+  - sales_history_web
+  Tax:
+  - tax_web
+  Property Improvement:
+  - property_improvement_gis
