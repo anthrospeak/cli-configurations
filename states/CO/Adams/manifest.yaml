@@ -1,0 +1,39 @@
+version: 1
+sources:
+  services3:
+    mode: direct
+    host: services3.arcgis.com
+  services3_property_improvement:
+    mode: list
+    host: services3.arcgis.com
+  adcotax:
+    mode: direct
+    host: www.adcotax.com
+datasets:
+  services3:
+    sources:
+    - services3
+  services3_property_improvement:
+    sources:
+    - services3_property_improvement
+  adcotax:
+    sources:
+    - adcotax
+transforms:
+  county_services3:
+    dataset: services3
+  sales_history_services3:
+    dataset: services3
+  property_improvement_services3_property_improvement:
+    dataset: services3_property_improvement
+  tax_adcotax:
+    dataset: adcotax
+publications:
+  County:
+  - county_services3
+  Sales History:
+  - sales_history_services3
+  Property Improvement:
+  - property_improvement_services3_property_improvement
+  Tax:
+  - tax_adcotax
