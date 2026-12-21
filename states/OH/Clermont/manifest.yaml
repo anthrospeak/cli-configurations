@@ -1,0 +1,32 @@
+version: 1
+sources:
+  maps:
+    mode: direct
+    host: maps.clermontauditor.org
+  clermontauditorrealestate:
+    mode: direct
+    host: www.clermontauditorrealestate.org
+datasets:
+  maps:
+    sources:
+    - maps
+  clermontauditorrealestate:
+    sources:
+    - clermontauditorrealestate
+transforms:
+  county_maps:
+    dataset: maps
+  county_clermontauditorrealestate:
+    dataset: clermontauditorrealestate
+  sales_history_clermontauditorrealestate:
+    dataset: clermontauditorrealestate
+  tax_clermontauditorrealestate:
+    dataset: clermontauditorrealestate
+publications:
+  County:
+  - county_maps
+  - county_clermontauditorrealestate
+  Sales History:
+  - sales_history_clermontauditorrealestate
+  Tax:
+  - tax_clermontauditorrealestate
