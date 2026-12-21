@@ -1,0 +1,41 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.lubbockcad.org
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  lubbock_eda:
+    mode: list
+    host: lubbock-eda.github.io
+datasets:
+  gis:
+    sources:
+    - gis
+  realestatedataset:
+    sources:
+    - realestatedataset
+  lubbock_eda:
+    sources:
+    - lubbock_eda
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  property_improvement_lubbock_eda:
+    dataset: lubbock_eda
+publications:
+  County:
+  - county_gis
+  - county_realestatedataset
+  Sales History:
+  - sales_history_gis
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_lubbock_eda
