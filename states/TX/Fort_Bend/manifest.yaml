@@ -1,0 +1,33 @@
+version: 1
+sources:
+  esearch:
+    mode: direct
+    host: esearch.fbcad.org
+  interactivemaps:
+    mode: list
+    host: interactivemaps.sugarlandtx.gov
+datasets:
+  esearch:
+    sources:
+    - esearch
+  interactivemaps:
+    sources:
+    - interactivemaps
+transforms:
+  county_esearch:
+    dataset: esearch
+  sales_history_esearch:
+    dataset: esearch
+  tax_esearch:
+    dataset: esearch
+  property_improvement_interactivemaps:
+    dataset: interactivemaps
+publications:
+  County:
+  - county_esearch
+  Sales History:
+  - sales_history_esearch
+  Tax:
+  - tax_esearch
+  Property Improvement:
+  - property_improvement_interactivemaps
