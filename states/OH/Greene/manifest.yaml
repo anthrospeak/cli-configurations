@@ -1,0 +1,16 @@
+version: 1
+sources:
+  ogrip: {mode: direct, host: services2.arcgis.com}
+  centerville: {mode: direct, host: services.arcgis.com}
+datasets:
+  parcels: {sources: [ogrip]}
+  buffer: {sources: [centerville]}
+transforms:
+  boundary: {dataset: parcels}
+  dwelling: {dataset: buffer}
+  tax: {dataset: buffer}
+  sales: {dataset: buffer}
+publications:
+  County: [boundary, dwelling]
+  Tax: [tax]
+  Sales History: [sales]
