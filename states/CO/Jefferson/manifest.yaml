@@ -1,0 +1,39 @@
+version: 1
+sources:
+  propertysearch:
+    mode: direct
+    host: propertysearch.jeffco.us
+  gisportal:
+    mode: list
+    host: gisportal.jeffco.us
+  treasurerpropertysearch:
+    mode: direct
+    host: treasurerpropertysearch.jeffco.us
+datasets:
+  propertysearch:
+    sources:
+    - propertysearch
+  gisportal:
+    sources:
+    - gisportal
+  treasurerpropertysearch:
+    sources:
+    - treasurerpropertysearch
+transforms:
+  county_propertysearch:
+    dataset: propertysearch
+  sales_history_propertysearch:
+    dataset: propertysearch
+  property_improvement_gisportal:
+    dataset: gisportal
+  tax_treasurerpropertysearch:
+    dataset: treasurerpropertysearch
+publications:
+  County:
+  - county_propertysearch
+  Sales History:
+  - sales_history_propertysearch
+  Property Improvement:
+  - property_improvement_gisportal
+  Tax:
+  - tax_treasurerpropertysearch
