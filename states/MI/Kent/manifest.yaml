@@ -1,0 +1,11 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: maps.grcity.us}
+datasets:
+  planning: {sources: [parcels]}
+transforms:
+  county: {dataset: planning}
+  tax: {dataset: planning}
+publications:
+  County: [county]
+  Tax: [tax]
