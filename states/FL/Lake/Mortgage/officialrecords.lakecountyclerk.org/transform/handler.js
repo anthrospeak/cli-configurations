@@ -45,6 +45,9 @@ function parseDate(value) {
 // Require one explicitly labelled collateral address. Preserve units and directionals.
 function situs(text) {
   const addresses = new Map();
+  // `unread` marks an address this OCR reading shows but that does not validate.
+  // The handler may then take another engine's valid reading of the same pages.
+  const unread = (failure) => Object.assign(failure, { unread: true });
   const pattern =
     /(?:\bwhich (?:currently )?has the address of|\bthe premises located at\s*:|\bproperty address\s*[:#]|\b(?:real property or its )?address is commonly known as)\s*(\d.{5,180}?\b(?:FL\.?|Florida)\s*,?\s*\d{5}(?:-\d{4})?)(?!\d)/gi;
   for (const m of text.matchAll(pattern)) {
@@ -56,7 +59,8 @@ function situs(text) {
     // Some forms include the county between city and state. Preserve
     // the printed text on the loan and parse only the city as the city.
     const parsed = value.replace(/(,\s*[A-Za-z .'-]+),\s*Lake(?: County)?,(?=\s*(?:Florida|FL)\b)/i, '$1,');
-    const address = toAddress(parsed);
+    let address;
+    try { address = toAddress(parsed); } catch (rejected) { throw unread(rejected); }
     if (
       !address.street_name ||
       !address.street_number ||
@@ -70,7 +74,7 @@ function situs(text) {
       /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS)\b/.test(address.street_name) ||
       (address.unit_identifier && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(address.unit_identifier))
     )
-      throw Error('Incomplete or ambiguous Lake mortgage situs');
+      throw unread(Error('Incomplete or ambiguous Lake mortgage situs'));
     // A damaged suffix can silently become part of the street name. For
     // suffixless streets require a numbered route or a second occurrence
     // of the printed address in the document. Never guess the missing suffix.
@@ -78,11 +82,12 @@ function situs(text) {
         !/^(?:(?:STATE|COUNTY|US) (?:ROAD|RD|HIGHWAY|HWY)|CR|SR|US) \d+[A-Z]?$/.test(address.street_name)) {
       const words = (s) => s.toUpperCase().replace(/[^A-Z0-9-]+/g, ' ').trim();
       if (words(text).split(words(value)).length < 3)
-        throw Error('Uncorroborated Lake mortgage street without a readable suffix');
+        throw unread(Error('Uncorroborated Lake mortgage street without a readable suffix'));
     }
     addresses.set(JSON.stringify(address), { address, value });
   }
-  if (addresses.size !== 1) throw Error('Expected one readable Lake mortgage situs');
+  if (addresses.size !== 1)
+    throw Object.assign(Error('Expected one readable Lake mortgage situs'), { found: addresses.size });
   return [...addresses.values()][0];
 }
 
@@ -469,7 +474,33 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   const flat = opening.replace(/\s+/g, ' ');
   const full = texts.join(' ').replace(/\s+/g, ' ');
   const riders = texts.slice(3).join(' ').replace(/\s+/g, ' ');
-  const { address, value } = situs(flat);
+  const readings = ['vision', 'livetext', 'tesseract'].map(engine =>
+    pages.map(page => page[engine] || '').join(' ').replace(/\s+/g, ' '),
+  );
+  // Rule: when the address in the page text does not validate and the engines'
+  // own texts hold exactly one valid address, take the valid one. Example: one
+  // engine reads the caption under `2 SAMPLE WAY, SAMPLETOWN` as `[Cityl`, the
+  // other as `[City]`. No valid reading, or two different valid addresses,
+  // still refuse with the first failure.
+  let found;
+  try {
+    found = situs(flat);
+  } catch (failure) {
+    if (!failure.unread) throw failure;
+    const valid = new Map();
+    for (const text of readings) {
+      try {
+        const reading = situs(text);
+        valid.set(JSON.stringify(reading.address), reading);
+      } catch (other) {
+        // Skip a reading that does not validate either, or shows no address.
+        if (!other.unread && other.found !== 0) throw failure;
+      }
+    }
+    [found] = valid.values();
+    if (valid.size !== 1) throw failure;
+  }
+  const { address, value } = found;
   let parcel = parcelId(opening);
   const legal = field('Doc Legal:').toUpperCase();
   const section = /^(\d{2})-(\d{2})-(\d{2})\b/.exec(legal);
@@ -493,9 +524,6 @@ async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, w
   if ((noteDate && noteDate > recordDate) || (end && end <= (noteDate || recordDate)))
     throw Error('Inconsistent Lake mortgage dates');
   // Only the printed loan obligation can supply principal. The clerk can corroborate it.
-  const readings = ['vision', 'livetext', 'tesseract'].map(engine =>
-    pages.map(page => page[engine] || '').join(' ').replace(/\s+/g, ' '),
-  );
   const credit = readings.some(text =>
     /line of credit|credit line|maximum (?:lien|principal)|credit (?:agreement|limit)|revolving credit/i.test(text),
   );
