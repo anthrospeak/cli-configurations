@@ -1,0 +1,19 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: services.arcgis.com}
+  transfers: {mode: direct, host: services.arcgis.com}
+  permits: {mode: list, host: services.arcgis.com}
+datasets:
+  parcels: {sources: [parcels]}
+  history: {sources: [parcels, transfers], assemble: by_pin}
+  permits: {sources: [permits]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales: {dataset: history}
+  improvements: {dataset: permits}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [improvements]
