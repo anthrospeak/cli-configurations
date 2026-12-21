@@ -1,0 +1,25 @@
+version: 1
+sources:
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  aca_prod:
+    mode: list
+    host: aca-prod.accela.com
+datasets:
+  services1:
+    sources:
+    - services1
+  aca_prod:
+    sources:
+    - aca_prod
+transforms:
+  county_services1:
+    dataset: services1
+  property_improvement_aca_prod:
+    dataset: aca_prod
+publications:
+  County:
+  - county_services1
+  Property Improvement:
+  - property_improvement_aca_prod
