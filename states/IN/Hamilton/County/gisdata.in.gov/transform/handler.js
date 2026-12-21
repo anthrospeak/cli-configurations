@@ -1,0 +1,221 @@
+const clean = (value) =>
+  String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim()
+function address(line, unit, cityZip) {
+  line = line.replace(/\b(NORTH|EAST|SOUTH|WEST)\b/g, (v) => v[0]).replace(/\.$/, '')
+  const bad =
+    /^(?:UNKNOWN|VACANT|NONE|NOT AVAILABLE|REDACTED|INVALID|MISSING|NULL|UNASSIGNED|UNINCORPORATED|UNNAMED|NO (?:STREET|NAME|ADDRESS)|NOT (?:ASSIGNED|AVAILABLE|APPLICABLE)|TBD|TBA|N\/?A|-+|0+)$/
+  const place = /^([A-Z][A-Z '-]*) IN (4[67]\d{3})(?:-(\d{4}))?$/.exec(cityZip)
+  if (
+    !place ||
+    bad.test(place[1]) ||
+    /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|NULL)\b/.test(place[1]) ||
+    typeof unit !== 'string' ||
+    !line
+  )
+    throw Error('Missing Hamilton property address')
+  const marker = /(?:^|,? )(?:APT |STE |UNIT |SUITE |# ?)([A-Z0-9-]+)$/
+  const inline = marker.exec(line)?.[1]
+  unit = marker.exec(unit)?.[1] || unit
+  if (inline && unit && unit !== inline) throw Error('Conflicting unit')
+  unit = unit || inline || null
+  if (unit && (bad.test(unit) || !/^\w[0-9A-Z-]*$/.test(unit))) throw Error('Invalid unit')
+  const words = line.replace(marker, '').split(' '),
+    number = words.shift()
+  const dir = (s) => /^(?:N|E|S|W|NE|NW|SE|SW)$/.test(s)
+  const pre = dir(words[0]) && words.length > 2 ? words.shift() : null
+  const post = dir(words.at(-1)) && words.length > 2 ? words.pop() : null
+  const suffixes =
+    'Rd St Ct Ave Cir Dr Blvd Ln Trl Way Pl Ter Pkwy Hwy Cv Pt Bnd Trce Pass Walk Path Run Xing Sq Loop Gln Plz Ests Rdg'.split(
+      ' ',
+    )
+  const aliases = {
+    PLACE: 'Pl',
+    AV: 'Ave',
+    CR: 'Cir',
+    BL: 'Blvd',
+    LA: 'Ln',
+    PK: 'Pkwy',
+    BOULEVARD: 'Blvd',
+    TRAIL: 'Trl',
+    WAY: 'Way',
+    PARKWAY: 'Pkwy',
+    ROAD: 'Rd',
+    STREET: 'St',
+    DRIVE: 'Dr',
+    COURT: 'Ct',
+    LANE: 'Ln',
+    AVENUE: 'Ave',
+    CIRCLE: 'Cir',
+  }
+  const end = words.pop(),
+    suffix = suffixes.find((k) => k.toUpperCase() === end) || aliases[end]
+  const name = words.join(' ')
+  if (
+    !/^[1-9]\d*[A-Z]?$/.test(number) ||
+    !suffix ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9 '-]+$/.test(name) ||
+    bad.test(name) ||
+    words.some(dir) ||
+    /\b(?:APT|UNIT|STE|BLDG|SUITE|FLOOR|UNKNOWN|VACANT|PO BOX|UNASSIGNED|UNNAMED|TBD|NONE|NULL|NO ADDRESS|NOT ASSIGNED|REDACTED|COMMON PROPERTY)\b/.test(
+      name,
+    )
+  )
+    throw Error('Ambiguous or placeholder situs')
+  return {
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    street_suffix_type: suffix,
+    unit_identifier: unit,
+    city_name: place[1],
+    state_code: 'IN',
+    postal_code: place[2],
+    plus_four_postal_code: place[3] || null,
+    county_name: 'Hamilton',
+    country_code: 'US',
+    route_number: null,
+  }
+}
+// Indiana GIS Data Harvest Program, Parcel Boundaries of Indiana 2025.
+const layer =
+  'https://gisdata.in.gov/server/rest/services/Hosted/Parcel_Boundaries_of_Indiana_2025/FeatureServer/0/query'
+function paramsFor(id) {
+  if (typeof id !== 'string' || !/^29-\d{2}-\d{2}-\d{3}-\d{3}\.\d{3}-\d{3}$/.test(id))
+    throw Error('Expected a formatted Hamilton state parcel ID')
+  return {
+    where: ["county_fips='18057' AND parcel_id='" + id + "'"],
+    outFields: ['*'],
+    returnGeometry: ['true'],
+    outSR: ['4326'],
+    f: ['json'],
+  }
+}
+function verify(data, id) {
+  if (
+    data.error ||
+    data.exceededTransferLimit ||
+    !Array.isArray(data.features) ||
+    data.features.length !== 1
+  )
+    throw Error('Expected one complete parcel')
+  const a = data.features[0].attributes
+  if (
+    a.county_fips !== '18057' ||
+    a.county_id !== '29' ||
+    a.source_originator !== 'Hamilton County' ||
+    a.parcel_id !== id ||
+    a.state_parcel_id !== id.replace(/[.-]/g, '') ||
+    a.dlgf_prop_address_state !== 'IN' ||
+    (a.prop_state != null && a.prop_state !== 'IN') ||
+    !Number.isFinite(a.latitude) ||
+    !Number.isFinite(a.longitude) ||
+    a.latitude < 39.92 ||
+    a.latitude > 40.24 ||
+    a.longitude < -86.26 ||
+    a.longitude > -85.85
+  )
+    throw Error('Conflicting Hamilton parcel')
+  const site = address(
+    clean(a.prop_add).toUpperCase(),
+    '',
+    clean(a.prop_city).toUpperCase() + ' IN ' + clean(a.prop_zip),
+  )
+  if (a.dlgf_prop_address || a.dlgf_prop_address_city || a.dlgf_prop_address_zip) {
+    const second = address(
+      clean(a.dlgf_prop_address).toUpperCase(),
+      '',
+      clean(a.dlgf_prop_address_city).toUpperCase() + ' IN ' + clean(a.dlgf_prop_address_zip),
+    )
+    if (JSON.stringify(site) !== JSON.stringify(second)) throw Error('Conflicting DLGF property address')
+  }
+  if (
+    a.tax_county !== 'HAMILTON COUNTY' ||
+    !/^\d{8}$/.test(a.local_id) ||
+    !a.nguid?.endsWith(':PCL' + a.local_id + ':co.hamilton.in.us')
+  )
+    throw Error('Conflicting local identifier')
+  const type =
+    { 510: 'SingleFamily', 511: 'SingleFamily', 550: 'Condominium' }[a.dlgf_prop_class_code] ||
+    'LandParcel'
+  if (type === 'Condominium' && !site.unit_identifier) throw Error('Missing condominium unit')
+  const rings = data.features[0].geometry?.rings
+  if (
+    (data.spatialReference?.latestWkid ?? data.spatialReference?.wkid) !== 4326 ||
+    !Array.isArray(rings) ||
+    rings.length !== 1 ||
+    rings[0].length < 4 ||
+    rings[0].some(
+      (v) =>
+        !Array.isArray(v) ||
+        v.length !== 2 ||
+        !v.every(Number.isFinite) ||
+        v[0] < -86.26 ||
+        v[0] > -85.85 ||
+        v[1] < 39.92 ||
+        v[1] > 40.24,
+    ) ||
+    new Set(rings[0].map((v) => v.join(','))).size < 3 ||
+    rings[0][0].join(',') !== rings[0].at(-1).join(',')
+  )
+    throw Error('Expected a single closed Hamilton polygon')
+  return { a, site, type, polygon: rings[0].map(([longitude, latitude]) => ({ latitude, longitude })) }
+}
+export async function handler({ input, readCaptureBytes, writeJson, writeRelationship }) {
+  const [cap] = input.captures.captures
+  const data = JSON.parse(readCaptureBytes('parcel').toString())
+  const id = data.features?.[0]?.attributes?.parcel_id
+  const expected = paramsFor(id),
+    req = cap?.request,
+    q = req?.multiValueQueryString
+  if (
+    input.captures.captures.length !== 1 ||
+    cap.name !== 'parcel' ||
+    req?.url !== layer ||
+    req.method !== 'GET' ||
+    req.body != null ||
+    !q ||
+    Object.keys(q).length !== 5 ||
+    Object.keys(expected).some((k) => JSON.stringify(expected[k]) !== JSON.stringify(q[k]))
+  )
+    throw Error('Unexpected parcel query')
+  const { a, site, type, polygon } = verify(data, id)
+  const link = (type, from, to) => writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
+  async function emit(key, obj, edge = key) {
+    await writeJson(key, obj)
+    await link(key + '_has_source_http_request', key, 'source_http_request')
+    if (key !== 'property') await link('property_has_' + edge, 'property', key)
+  }
+  await writeJson('source_http_request', req)
+  await link(
+    'source_http_request_has_source_document',
+    'source_http_request',
+    input.capture_documents.parcel,
+  )
+  await emit('property', {
+    parcel_identifier: id,
+    property_legal_description_text: null,
+    property_type: type,
+    ...(type !== 'LandParcel' ? { property_usage_type: 'Residential' } : {}),
+  })
+  await emit('parcel', { parcel_identifier: id })
+  await emit('normalized_address', site, 'address')
+  await emit('location', {
+    township: null,
+    range: null,
+    section: null,
+    block: null,
+    latitude: a.latitude,
+    longitude: a.longitude,
+  })
+  await writeJson('geometry', { polygon, latitude: a.latitude, longitude: a.longitude })
+  await link('geometry_has_source_http_request', 'geometry', 'source_http_request')
+  await link('parcel_has_geometry', 'parcel', 'geometry')
+  await emit('file', {
+    name: 'Indiana GIS Data Harvest Program, Hamilton parcels 2025',
+    original_url: input.captures.sourceUrl.replaceAll('*', '%2A'),
+  })
+}

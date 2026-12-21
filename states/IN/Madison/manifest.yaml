@@ -1,0 +1,44 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gisdata:
+    mode: direct
+    host: gisdata.in.gov
+  treasurer_madison:
+    mode: direct
+    host: treasurer-madison.datapitstop.us
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gisdata:
+    sources:
+    - gisdata
+  treasurer_madison:
+    sources:
+    - treasurer_madison
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gisdata:
+    dataset: gisdata
+  county_treasurer_madison:
+    dataset: treasurer_madison
+  sales_history_treasurer_madison:
+    dataset: treasurer_madison
+  tax_treasurer_madison:
+    dataset: treasurer_madison
+publications:
+  County:
+  - county_datasets_server
+  - county_gisdata
+  - county_treasurer_madison
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_treasurer_madison
+  Tax:
+  - tax_treasurer_madison

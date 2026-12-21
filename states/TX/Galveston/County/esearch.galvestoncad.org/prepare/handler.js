@@ -1,0 +1,77 @@
+const validId = id => typeof id === 'string' && /^[1-9]\d{0,9}$/.test(id)
+const text = v => (v ?? '').replace(/\s+/g, ' ').trim()
+const upper = v => text(v).toUpperCase()
+const missing = /\b(?:UNKNOWN|UNK|NONE|NULL|UNASSIGNED|UNNAMED|UNAVAILABLE|UNDISCLOSED|UNDETERMINED|INVALID|VACANT|PENDING|TBD|REDACTED|CONFIDENTIAL|N A|NA|NO (?:STREET|SITUS|ADDRESS|NAME)|NOT (?:ASSIGNED|APPLICABLE|AVAILABLE))\b|^X+$/
+function street(line) {
+  const match = /^([1-9]\d*[A-Z]?) (.+?)(?: (?:#\s*|(?:APT|UNIT|SUITE|STE)[ -]#?\s*)([A-Z0-9]+(?:-[A-Z0-9]+)*))?$/.exec(line)
+  if (!match) throw Error('Expected a numbered street')
+  const [, number, raw, unit] = match
+  const parts = raw.split(' ')
+  const dir = /^(?:N|S|W|E|NE|NW|SE|SW)$/
+  const pre = parts.length > 1 && dir.test(parts[0]) ? parts.shift() : null
+  const post = parts.length > 1 && dir.test(parts.at(-1)) ? parts.pop() : null
+  const type = /^(?:ST|LN|RD|AVE|DR|CT|BLVD|HWY|EXPY|FWY|PKWY|PL|TER|CIR|TRL|CV|TRCE|WAY|LOOP|PASS|BND|PT|SQ|XING|WALK|RUN|PATH|VW|CRK)$/
+  const suffix = parts.length > 1 && type.test(parts.at(-1)) ? parts.pop() : null
+  const name = parts.join(' ')
+  if (!/^[A-Z0-9][A-Z0-9 .'-]*$/.test(name) || !/[A-Z]/.test(name) ||
+      /\b(?:APT|SUITE|UNIT|STE|BLDG|BUILDING|LOT|TRLR|P\.?O\.? BOX)\b/.test(name) ||
+      /\b(?:N|S|W|E|NE|NW|SE|SW)\b/.test(name) || missing.test(name) || missing.test(unit || '') || /^0+$/.test(unit) ||
+      /\b(?:ST|DR|LN|RD|BLVD|CT|EXPY|FWY) \d/.test(name))
+    throw Error('Ambiguous street or unit')
+  const route = /^(?:FM|CR|SH|HWY|COUNTY ROAD|STATE HIGHWAY) ?(\d+[A-Z]?)$/.exec(name)
+  return { street_number: number, street_name: name, street_pre_directional_text: pre,
+    street_post_directional_text: post, street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    unit_identifier: unit || null, route_number: route?.[1] || null }
+}
+
+function site(line, city, zip, plus, legal) {
+  const fields = street(line)
+  const condo = /\bCONDO(?:S|MINIUMS?)?\b/.test(legal)
+  const tags = [...legal.matchAll(/\b(?:UNIT|SUITE|APT|BLDG|BUILDING) #?([A-Z0-9-]+)/g)]
+  if ((condo && !fields.unit_identifier) ||
+      tags.some(m => (condo || /\d/.test(m[1])) && m[1] !== fields.unit_identifier))
+    throw Error('Missing or conflicting legal unit')
+  if (!/^77\d{3}$/.test(zip)) throw Error('Invalid property ZIP')
+  return { ...fields, county_name: 'Galveston', country_code: 'US', state_code: 'TX', city_name: city,
+    postal_code: zip, plus_four_postal_code: plus || null }
+}
+
+const endpoint = 'https://esearch.galvestoncad.org/Property/View/'
+
+function appraisal($, html, id) {
+  if (!validId(id) || /__RequestVerificationToken|access_token|auth_token|sessionid=|client_secret|recaptchaToken=[\w-]+|<input[^>]*(?:csrf|token|password)/i.test(html))
+    throw Error('Invalid ID or private form state')
+  const headings = [...html.matchAll(/<h3>\s*Property ID: (\d+) For Year (\d{4})\s*<\/h3>/gi)]
+  if (headings.length !== 1 || headings[0][1] !== id) throw Error('Conflicting property heading')
+  const year = Number(headings[0][2])
+  const cells = name => $('tr').toArray().filter(tr => text($(tr).children('th').first().text()) === name)
+  function field(name, multiline = false) {
+    const rows = cells(name + ':')
+    if (rows.length !== 1) throw Error('Missing or duplicate ' + name)
+    const cell = $(rows[0]).children('td').first()
+    if (multiline) {
+      cell.find('br').replaceWith('\n')
+      return cell.text().trim().split(/\r?\n/).map(upper).filter(Boolean)
+    }
+    return text(cell.text())
+  }
+  if (field('Property ID') !== id || field('Type') !== 'R' ||
+      [...html.matchAll(/data-url="\/Property\/View\/(\d+)\?/gi)].some(m => m[1] !== id))
+    throw Error('Missing or conflicting real parcel')
+  const legal = upper(field('Legal Description'))
+  const lines = field('Situs Address', true)
+  const place = /^([A-Z][A-Z '-]*), TX (\d{5})(?:-(\d{4}))?$/.exec(lines[1])
+  if (lines.length !== 2 || !place || missing.test(place[1])) throw Error('Missing or ambiguous property situs')
+  const address = site(lines[0], place[1], place[2], place[3], legal)
+  return { field, address, legal, year }
+}
+
+export async function fetch({ input, params, tools }) {
+  if (!input || Array.isArray(input) || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'parcel_id') ||
+      !validId(input.parcel_id) || Object.keys(params || {}).length) throw Error('Expected only parcel_id as text')
+  const reply = await tools.http.get(endpoint + input.parcel_id)
+  if (reply.status !== 200) throw Error('Galveston CAD HTTP ' + reply.status)
+  const html = reply.text()
+  appraisal(tools.cheerio.load(html), html, input.parcel_id)
+  await tools.capture.save('appraisal', reply)
+}

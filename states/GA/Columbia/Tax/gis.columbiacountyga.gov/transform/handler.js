@@ -1,0 +1,349 @@
+// Columbia County GIS. Layer 1054 is the address detail for the requested
+// parcel. ParcelFacilityID also identifies the parcel on the assessor map.
+const root = 'https://gis.columbiacountyga.gov/host/rest/services/'
+const maps = root + 'MapsOnline/QueryLayers_View/MapServer/'
+const mainURL = root + 'Applications/iasParcelsWM/MapServer/1003/query'
+const key = 'ParcelNum'
+function requests(id) {
+  if (typeof id !== 'string' || !/^(?=.*[1-9])[A-Z0-9]\d{2}[ A-Z]\d{3}[A-Z0-9]{0,4}$/.test(id))
+    throw Error('Expected Columbia parcel ID with original spacing')
+  const get = (url, field, polygon) => ({
+    url,
+    method: 'GET',
+    multiValueQueryString: {
+      where: [field + "='" + id + "'"],
+      outFields: ['*'],
+      returnGeometry: [String(polygon)],
+      ...(polygon ? { outSR: ['4326'] } : {}),
+      f: ['json'],
+    },
+  })
+  return { records: get(mainURL, key, false), site: get(maps + '1054/query', 'PARCELGIS', false) }
+}
+function rows(body, field, id) {
+  if (
+    body?.error ||
+    body?.exceededTransferLimit ||
+    !Array.isArray(body?.features) ||
+    !body.features.length
+  )
+    throw Error('Missing or incomplete ' + field + ' records')
+  const seen = new Set()
+  return body.features.map(({ attributes: r }) => {
+    if (
+      r?.[field] !== id ||
+      !Number.isSafeInteger(r.OBJECTID) ||
+      r.OBJECTID <= 0 ||
+      seen.has(r.OBJECTID)
+    )
+      throw Error('Conflicting ' + field + ' record')
+    seen.add(r.OBJECTID)
+    return r
+  })
+}
+function primary(points) {
+  const matches = points.filter((p) => p.ISPRIMARY === 'YES')
+  if (
+    matches.length !== 1 ||
+    matches[0].STATUS !== 'A' ||
+    points.some((p) => !['YES', 'NO'].includes(p.ISPRIMARY))
+  )
+    throw Error('Expected one active primary address')
+  return matches[0]
+}
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+const placeholder =
+  /\b(?:UNKNOWN|UNDEFINED|NOT APPLICABLE|NO STREET|UNLOCATED|UNNAMED|UNASSIGNED|NO NAME|NONE|VOID|NULL|NA|N A|UNK|TBD|TBA|PENDING|MISSING|MULTIPLE|VARIOUS|VACANT|UNAVAILABLE|NOT AVAILABLE|NOT ASSIGNED|TEST|ADDRESS|PLACEHOLDER|REDACTED|X+)\b/
+const types = {
+  RD: 'ROAD',
+  ST: 'STREET',
+  LN: 'LANE',
+  DR: 'DRIVE',
+  BLVD: 'BOULEVARD',
+  CT: 'COURT',
+  CIR: 'CIRCLE',
+  AVE: 'AVENUE',
+  TER: 'TERRACE',
+  WAY: 'WAY',
+  HWY: 'HIGHWAY',
+  PL: 'PLACE',
+  TRL: 'TRAIL',
+  XING: 'CROSSING',
+  PKWY: 'PARKWAY',
+  CV: 'COVE',
+  RUN: 'RUN',
+  LOOP: 'LOOP',
+  TRCE: 'TRACE',
+  GRV: 'GROVE',
+  BND: 'BEND',
+  CRK: 'CREEK',
+  PT: 'POINT',
+  PASS: 'PASS',
+  PATH: 'PATH',
+  RDG: 'RIDGE',
+  WALK: 'WALK',
+  SQ: 'SQUARE',
+  LNDG: 'LANDING',
+  HOLW: 'HOLLOW',
+  HL: 'HILL',
+  VW: 'VIEW',
+  PARK: 'PARK',
+  GLN: 'GLEN',
+  KNL: 'KNOLL',
+  BLF: 'BLUFF',
+  SPUR: 'SPUR',
+}
+const units = { APT: 'APARTMENT', STE: 'SUITE', UNIT: 'UNIT', LOT: 'LOT' }
+const join = (...a) => a.filter(Boolean).join(' ')
+function normalized(number, pre, name, type, post, unit, city, state, zip) {
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    !Object.hasOwn(types, type) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    !/[A-Z]/.test(name) ||
+    /\b(?:APT|SUITE|UNIT|BLDG|STE|LOT|BOX|MAIL|PARCEL|P O|PO)\b/.test(name) ||
+    [pre, post].some((v) => v && !/^(?:N|S|E|W|NE|NW|SE|SW)$/.test(v)) ||
+    [unit, city, name].some((v) => placeholder.test(v.replace(/[./]/g, ' '))) ||
+    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
+    !/^[A-Z][A-Z '-]+$/.test(city) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    !/^(?!00000)\d{5}(-\d{4})?$/.test(zip)
+  )
+    throw Error('Invalid or missing address')
+  return {
+    street_number: number,
+    street_name: name,
+    street_suffix_type: type[0] + type.slice(1).toLowerCase(),
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null,
+    unit_identifier: unit || null,
+    city_name: city,
+    state_code: state,
+    country_code: 'US',
+    postal_code: zip.slice(0, 5),
+    plus_four_postal_code: zip.slice(6) || null,
+    route_number: null,
+  }
+}
+function situs(p) {
+  const number = String(p.ADDRESSNUM) + clean(p.SUFFIX),
+    name = clean(p.STREETNAME),
+    pre = clean(p.PREDIR),
+    post = clean(p.POSTDIR),
+    type = clean(p.STREETTYPE),
+    unit = clean(p.UNITADDRESS),
+    kind = clean(p.UNITTYPE)
+  if (
+    !Number.isSafeInteger(p.ADDRESSNUM) ||
+    !/^PIN\d+$/.test(p.PARCELFACILITYID) ||
+    !Object.hasOwn(p, 'BLDG') ||
+    (p.BLDG != null && p.BLDG !== 0) ||
+    !Object.hasOwn(p, 'UNITADDRESS') ||
+    !Object.hasOwn(p, 'UNITTYPE') ||
+    typeof p.STREETNAME !== 'string' ||
+    typeof p.CITY !== 'string' ||
+    typeof p.ZIP !== 'string' ||
+    p.STATE !== 'GA' ||
+    !/^30[89]\d{2}$/.test(p.ZIP) ||
+    !!unit !== !!kind ||
+    (kind && !Object.hasOwn(units, kind)) ||
+    clean(p.FULLADDABBREV) !== join(number, pre, name, type, post, kind, unit) ||
+    clean(p.FULLADDRESS) !== join(number, pre, name, types[type], post, units[kind], unit)
+  )
+    throw Error('Missing or inconsistent GIS situs or unit')
+  return {
+    ...normalized(number, pre, name, type, post, unit, clean(p.CITY), p.STATE, p.ZIP),
+    county_name: 'Columbia',
+  }
+}
+function point(longitude, latitude) {
+  if (
+    !Number.isFinite(longitude) ||
+    !Number.isFinite(latitude) ||
+    longitude <= -82.7 ||
+    longitude >= -81.9 ||
+    latitude <= 33.2 ||
+    latitude >= 33.9
+  )
+    throw Error('Invalid Columbia coordinates')
+  return { latitude, longitude }
+}
+function date(s) {
+  const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s)
+  if (!m) throw Error('Missing or malformed date')
+  const iso = m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0')
+  if (
+    iso < '1800-01-01' ||
+    ['1899-12-30', '1900-01-01', '1901-01-01', '9999-12-31'].includes(iso) ||
+    new Date(iso).toISOString().slice(0, 10) !== iso
+  )
+    throw Error('Invalid date')
+  return iso
+}
+async function read(ctx) {
+  const captures = ctx.input.captures.captures
+  if (captures.length !== 2) throw Error('Expected two GIS captures')
+  const id = /^[A-Z_a-z]+='([^']+)'$/.exec(
+    captures.find((c) => c.name === 'records')?.request?.multiValueQueryString?.where?.[0],
+  )?.[1]
+  const plan = requests(id)
+  const link = (type, from, to) =>
+    ctx.writeRelationship({ name: 'rel_' + type + '_' + from + '_' + to, type, from, to })
+  const req = (n) => 'source_http_request_' + n
+  async function entity(type, fields, n = 'records', suffix = '') {
+    const k = type + suffix
+    await ctx.writeJson(k, fields)
+    await link(type + '_has_source_http_request', k, req(n))
+    return k
+  }
+  function file(n, label, suffix = '') {
+    const { url, multiValueQueryString: q } = plan[n]
+    const original_url =
+      url +
+      '?' +
+      Object.entries(q)
+        .map(
+          ([k, v]) =>
+            k + '=' + encodeURIComponent(v[0]).replaceAll("'", '%27').replaceAll('*', '%2A'),
+        )
+        .join('&')
+    return entity('file', { name: 'Columbia GA ' + label + ' ' + id, original_url }, n, suffix)
+  }
+  function parse(n) {
+    const r = captures.find((c) => c.name === n)?.request,
+      want = plan[n],
+      q = r?.multiValueQueryString
+    if (
+      r?.url !== want.url ||
+      r.method !== 'GET' ||
+      r.body != null ||
+      Object.keys(r).some((k) => !['url', 'method', 'multiValueQueryString'].includes(k)) ||
+      !q ||
+      Object.keys(q).length !== Object.keys(want.multiValueQueryString).length ||
+      Object.entries(want.multiValueQueryString).some(
+        ([k, v]) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== v[0],
+      )
+    )
+      throw Error('Unexpected GIS request')
+    return JSON.parse(ctx.readCaptureBytes(n).toString())
+  }
+  const body = parse('records'),
+    data = rows(body, key, id),
+    points = rows(parse('site'), 'PARCELGIS', id),
+    p = primary(points),
+    address = situs(p),
+    coordinates = point(p.LONG, p.LAT)
+  for (const n of Object.keys(plan)) {
+    await ctx.writeJson(req(n), plan[n])
+    const doc = ctx.input.capture_documents?.[n]
+    if (doc) await link('source_http_request_has_source_document', req(n), doc)
+  }
+  async function property(fields, lot = null, block = null) {
+    await entity('property', {
+      parcel_identifier: id,
+      property_type: 'LandParcel',
+      property_legal_description_text: null,
+      ...fields,
+    })
+    await link(
+      'property_has_address',
+      'property',
+      await entity('normalized_address', address, 'site'),
+    )
+    await link(
+      'property_has_location',
+      'property',
+      await entity(
+        'location',
+        { lot, block, township: null, range: null, section: null, ...coordinates },
+        'site',
+      ),
+    )
+    if (lot || block) await link('location_has_source_http_request', 'location', req('records'))
+    await link('property_has_file', 'property', await file('site', 'primary address', '_site'))
+  }
+  return { body, data, p, address, coordinates, property, link, entity, file, req }
+}
+async function assessor(ctx) {
+  const result = await read(ctx)
+  const { data, p, address, entity, property, link, file, req } = result
+  const [a] = data
+  const legal = [a.Tax_Legal_Description1, a.Tax_Legal_Description2, a.Tax_Legal_Description3]
+    .map(clean)
+    .filter(Boolean)
+    .join(' ')
+  if (
+    data.length !== 1 ||
+    a.ParcelFacilityID !== p.PARCELFACILITYID ||
+    a.Tax_Street_Number !== p.ADDRESSNUM ||
+    clean(a.Tax_Physical_Address) !== clean(p.FULLADDABBREV) ||
+    clean(a.Tax_Road_Name) !==
+      join(clean(p.PREDIR), clean(p.STREETNAME), clean(p.STREETTYPE), clean(p.POSTDIR)) ||
+    [...legal.matchAll(/\bUNIT\s*#?\s*([A-Z0-9-]+)/g)].some((m) => m[1] !== address.unit_identifier)
+  )
+    throw Error('Assessor and site disagree')
+  const year = a.Tax_Year,
+    land = a.Tax_Land_Value,
+    improvements = a.Tax_Improvement_Value,
+    total = a.Tax_Total_Value
+  if (
+    !Number.isInteger(year) ||
+    year < 1900 ||
+    year > 2100 ||
+    (clean(a.Tax_DueDate) && date(a.Tax_DueDate).slice(0, 4) !== String(year)) ||
+    ![land, improvements, total].every((v) => Number.isFinite(v) && v >= 0) ||
+    total <= 0 ||
+    Math.abs(land + improvements - total) > 0.001
+  )
+    throw Error('Missing or conflicting assessment')
+  const fields = { property_legal_description_text: legal || null }
+  if (a.Tax_MobileHome_Flag === 'Y' && a.Tax_MobileHome_Num === 1 && a.Tax_Total_Buildings === 1)
+    fields.structure_form = 'MobileHome'
+  if (
+    a.Tax_Conservation_Use_Flag === 'Y' &&
+    a.Tax_Conservation_Use_Acreage > 0 &&
+    a.Tax_Conservation_Use_Acreage === a.Tax_Deed_Acreage
+  )
+    fields.property_usage_type = 'Conservation'
+  if (a.Tax_Total_Buildings === 1) {
+    for (const [k, v] of [
+      ['property_structure_built_year', a.Tax_Actual_Year_Built],
+      ['property_effective_built_year', a.Tax_Effective_Year_Built],
+    ]) {
+      if (v == null || v === 0) continue
+      if (!Number.isInteger(v) || v < 1600 || v > year) throw Error('Invalid building year')
+      fields[k] = v
+    }
+    if (a.Tax_Percent_Complete === '100' && improvements > 0) fields.build_status = 'Improved'
+  }
+  const lot = /\bLOT\s+([A-Z0-9-]+)\b/.exec(legal)?.[1] || null
+  const block = /\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)\b/.exec(legal)?.[1] || null
+  await property(fields, lot, block)
+  await link('normalized_address_has_source_http_request', 'normalized_address', req('records'))
+  const document = await file('records', 'assessor parcel')
+  await link('property_has_file', 'property', document)
+  // Tax_Taxes is zero on paid records. It is not an annual levy.
+  await link(
+    'property_has_tax',
+    'property',
+    await entity('tax', {
+      tax_year: year,
+      property_land_amount: land,
+      property_building_amount: improvements,
+      property_market_value_amount: total,
+      monthly_tax_amount: null,
+      period_start_date: null,
+      period_end_date: null,
+    }),
+  )
+  return { ...result, a, document }
+}
+export async function handler(ctx) {
+  const { link, document } = await assessor(ctx)
+  await link('tax_has_file', 'tax', document)
+}

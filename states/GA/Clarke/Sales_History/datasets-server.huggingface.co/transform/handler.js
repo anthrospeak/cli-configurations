@@ -1,0 +1,331 @@
+const url = 'https://datasets-server.huggingface.co/filter'
+// RealEstateDataset.com, CC BY-NC 4.0. See https://realestatedataset.com/license
+// The public mirror indexes part of the national snapshot. A hit gives one
+// lagged last sale. A miss is not evidence that no sale occurred.
+const dataset = 'realestatedataset/us-property-records'
+const valid = (id) =>
+  typeof id === 'string' &&
+  /^\d{3}[A-Z0-9]{0,2}[A-Z]?\d{3}[A-Z0-9]{0,4}$/.test(id) &&
+  /[1-9]/.test(id)
+const query = (id) => ({
+  dataset: [dataset],
+  config: ['default'],
+  split: ['train'],
+  where: ['"county_fips"=\'13059\' AND "parcel_apn"=\'' + id + "'"],
+  length: ['2'],
+})
+// Check the same index for other parcels with this reported date and amount.
+// A repeated amount cannot be attributed to this parcel without allocation evidence.
+function considerationQuery(a) {
+  return {
+    ...query(a.parcel_apn),
+    where: [
+      `"county_fips"='13059' AND "last_sold_date"='${a.last_sold_date}' AND "last_sold_price"=${a.last_sold_price}`,
+    ],
+  }
+}
+function singleConsideration(result, a) {
+  if (
+    result.error ||
+    !Number.isSafeInteger(result.num_rows_total) ||
+    result.num_rows_total < 1 ||
+    !Array.isArray(result.rows) ||
+    result.rows.length !== Math.min(2, result.num_rows_total) ||
+    result.rows.some(
+      ({ row, truncated_cells }) =>
+        truncated_cells?.length !== 0 ||
+        row?.county_fips !== '13059' ||
+        !row.parcel_apn ||
+        row.last_sold_price !== a.last_sold_price ||
+        row.last_sold_date !== a.last_sold_date,
+    )
+  )
+    throw Error('Conflicting or missing price verification')
+  if (result.num_rows_total !== 1) return false
+  const hit = result.rows[0].row
+  if (hit.id !== a.id || hit.parcel_apn !== a.parcel_apn)
+    throw Error('Price lookup returned a different parcel')
+  return true
+}
+function supportedPlace(city, zip) {
+  const codes = {
+    ATHENS: ['30601', '30602', '30605', '30606', '30607', '30609'],
+    WINTERVILLE: ['30683'],
+    BOGART: ['30622'],
+    HULL: ['30646'],
+    WATKINSVILLE: ['30677'],
+  }
+  const place = city.trim().toUpperCase()
+  return Object.hasOwn(codes, place) && codes[place].includes(zip)
+}
+function select(data, id) {
+  const result = data.rows?.[0],
+    a = result?.row
+  if (
+    !valid(id) ||
+    data.error ||
+    (data.dataset != null && data.dataset !== dataset) ||
+    (data.config != null && data.config !== 'default') ||
+    (data.split != null && data.split !== 'train') ||
+    data.num_rows_total !== 1 ||
+    data.rows?.length !== 1 ||
+    result.truncated_cells?.length !== 0 ||
+    !/^stp_[A-Za-z0-9]+$/.test(a?.id ?? '') ||
+    (a.unit != null && typeof a.unit !== 'string') ||
+    a.parcel_apn !== id ||
+    a.county_fips !== '13059' ||
+    a.state !== 'GA' ||
+    typeof a.street !== 'string' ||
+    !a.street.trim() ||
+    typeof a.city !== 'string' ||
+    !a.city.trim() ||
+    typeof a.zip !== 'string' ||
+    !supportedPlace(a.city, a.zip) ||
+    !Object.hasOwn(a, 'unit')
+  )
+    throw Error('Missing, truncated, ambiguous or conflicting Clarke property record')
+  const date = a.last_sold_date,
+    price = a.last_sold_price
+  if (
+    typeof date !== 'string' ||
+    date < '1800-01-01' ||
+    date === '1899-12-30' ||
+    date > '2026-06-03' || // Last eligible sale in release 2026-12.
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+    new Date(date).toISOString().slice(0, 10) !== date ||
+    (price !== null && (!Number.isSafeInteger(price) || price <= 0))
+  )
+    throw Error('Missing or invalid recorded sale')
+  return a
+}
+
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+const invalid =
+  /\b(?:REDACTED|UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|T B D|T\.B\.D|TEST|MISSING|NOT PROVIDED|ADDRESS|NO SITE|NO SITUS|NOT ON FILE|NOT YET ASSIGNED|UNDEVELOPED|NOT KNOWN|NO STREET|UNLOCATED|NOT APPLICABLE|NOT SET|UNLISTED|N\.A|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|NO ADDRESS|TBD|TBA|NONE|N A|NA|NULL|MULTIPLE|VARIOUS|PENDING|NONAME|X+)\b/
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+const types =
+  'Ave Blf Blvd Bnd Cir Crst Ct Cv Dr Fls Gln Grv Holw Hwy Knl Ln Lndg Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Spur Sq St Ter Trce Trl Vis Vw Walk Way Xing'.split(
+    ' ',
+  )
+const suffix = (s) =>
+  ({
+    COVE: 'Cv',
+    ROAD: 'Rd',
+    DRIVE: 'Dr',
+    LANE: 'Ln',
+    STREET: 'St',
+    TRAIL: 'Trl',
+    COURT: 'Ct',
+    CIRCLE: 'Cir',
+    PARKWAY: 'Pkwy',
+    AVENUE: 'Ave',
+    HIGHWAY: 'Hwy',
+    PLACE: 'Pl',
+    BOULEVARD: 'Blvd',
+  })[s] || types.find((t) => t.toUpperCase() === s)
+function address(number, pre, name, type, post, unit, city, zip, state = 'GA') {
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    [name, unit, city].some((x) => invalid.test(x.replaceAll('.', ''))) ||
+    /\b(?:P O BOX|PO BOX|PARCEL|LOT|APT|UNIT|SUITE|STE|BLDG|TRLR|N|E|S|W|NE|NW|SE|SW)\b/.test(
+      name,
+    ) ||
+    (type && !suffix(type)) ||
+    (!type && !/^(?:GA |US )?(?:HWY|HIGHWAY|ROUTE) \d+[A-Z]?$/.test(name)) ||
+    (pre && !direction.test(pre)) ||
+    (post && !direction.test(post)) ||
+    /^(?:UNIT|APT|SUITE|STE|LOT|BLDG)$/.test(unit) ||
+    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
+    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    (zip && !/^\d{5}(-\d{4})?$/.test(zip))
+  )
+    throw Error('Missing, conflicting or unsupported address')
+  return {
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null,
+    street_suffix_type: suffix(type) || null,
+    unit_identifier: unit || null,
+    city_name: city || null,
+    state_code: state,
+    country_code: 'US',
+    postal_code: zip?.slice(0, 5) || null,
+    plus_four_postal_code: zip?.slice(6) || null,
+    route_number: /^(?:GA |US )?(?:HWY|HIGHWAY|ROUTE) (\d+[A-Z]?)$/.exec(name)?.[1] ?? null,
+  }
+}
+
+function writer({ writeRelationship, writeJson, input }, capture) {
+  const req = 'source_http_request'
+  const link = (type, from, to) =>
+    writeRelationship({ name: [type, from, to].join('_'), type, from, to })
+  async function entity(type, data, index = '') {
+    const name = type + index
+    await writeJson(name, data)
+    await link(type + '_has_source_http_request', name, req)
+    return name
+  }
+  async function property(fields, site, location, name, original_url) {
+    await writeJson(req, capture.request)
+    const doc = input.capture_documents?.[capture.name]
+    if (!doc) throw Error('Missing embedded record')
+    await link('source_http_request_has_source_document', req, doc)
+    await entity('property', fields)
+    await link('property_has_address', 'property', await entity('normalized_address', site))
+    if (location)
+      await link('property_has_location', 'property', await entity('location', location))
+    await link(
+      'property_has_file',
+      'property',
+      await entity('file', { name, original_url, file_format: null }),
+    )
+  }
+  return { property, link, entity }
+}
+
+export async function handler(ctx) {
+  const captures = ctx.input.captures.captures
+  const c = captures.find((x) => x.name === 'record')
+  const check = captures.find((x) => x.name === 'consideration')
+  const q = c?.request?.multiValueQueryString
+  const id = /"parcel_apn"='([A-Z0-9 ]+)'$/.exec(q?.where?.[0])?.[1]
+  const expected = query(id)
+  if (
+    !id ||
+    captures.length !== (check ? 2 : 1) ||
+    c.name !== 'record' ||
+    c.request.method !== 'GET' ||
+    c.request.url !== url ||
+    c.request.body != null ||
+    Object.keys(q).length !== Object.keys(expected).length ||
+    Object.keys(expected).some(
+      (k) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== expected[k][0],
+    )
+  )
+    throw Error('Unexpected Clarke property capture')
+  const a = select(JSON.parse(ctx.readCaptureBytes(c.name).toString()), id)
+  const href =
+    url +
+    '?' +
+    Object.entries(q)
+      .map(([k, v]) => k + '=' + encodeURIComponent(v[0]).replace(/'/g, '%27'))
+      .join('&')
+  // The street sometimes repeats the separate unit. Check both before splitting the street.
+  const line = clean(a.street)
+  const marker = /(?:^| )(?:UNIT |SUITE |STE |APT |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)?)$/
+  const inline = marker.exec(line)
+  const separate = clean(a.unit)
+  const unit = marker.exec(separate)?.[1] || separate
+  if (inline && separate && inline[1] !== unit) throw Error('Conflicting site units')
+  if (separate && !/^(?:(?:UNIT |SUITE |STE |APT |# ?))?[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(separate))
+    throw Error('Ambiguous site unit')
+  const words = line.replace(marker, '').split(' '),
+    number = words.shift()
+  const pre = direction.test(words[0]) && words.length > 2 ? words.shift() : ''
+  const post = direction.test(words.at(-1)) && words.length > 2 ? words.pop() : ''
+  const type = suffix(words.at(-1)) ? words.pop() : ''
+  const site = {
+    ...address(
+      number,
+      pre,
+      words.join(' '),
+      type,
+      post,
+      unit || inline?.[1] || '',
+      clean(a.city),
+      a.zip,
+      a.state,
+    ),
+    county_name: 'Clarke',
+  }
+  if (a.property_type === 'condo' && !site.unit_identifier) throw Error('Missing condominium unit')
+  const latitude = a.lat,
+    longitude = a.lng
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude))
+    throw Error('Invalid property coordinates')
+  if (!(latitude > 33.82 && latitude < 34.07 && longitude > -83.57 && longitude < -83.19))
+    throw Error('Missing or inconsistent Clarke coordinates')
+  const types = {
+    single_family: 'SingleFamily',
+    townhouse: 'Townhouse',
+    multi_family: 'MultipleFamily',
+    manufactured: 'ManufacturedHome',
+    apartment: 'Apartment',
+    condo: 'Condominium',
+    coop: 'Cooperative',
+    land: 'LandParcel',
+  }
+  const fields = {
+    parcel_identifier: a.parcel_apn,
+    property_type: types[a.property_type],
+    property_legal_description_text: null,
+  }
+  if (!Object.hasOwn(types, a.property_type)) throw Error('Unsupported property type')
+  if (a.property_type !== 'land') fields.property_usage_type = 'Residential'
+  if (a.year_built !== null) {
+    if (!/^[12]\d{3}$/.test(a.year_built) || Number(a.year_built) > 2026)
+      throw Error('Invalid construction year')
+    fields.property_structure_built_year = Number(a.year_built)
+  }
+  if (a.sqft !== null) {
+    if (!/^[1-9]\d+$/.test(a.sqft)) throw Error('Invalid living area')
+    fields.livable_floor_area = String(a.sqft)
+  }
+  const { property, entity, link } = writer(ctx, c)
+  await property(
+    fields,
+    site,
+    {
+      latitude,
+      longitude,
+      lot: null,
+      block: null,
+      section: null,
+      range: null,
+      township: null,
+    },
+    'RealEstateDataset.com Clarke County GA (CC BY-NC 4.0)',
+    href,
+  )
+  const sale = { ownership_transfer_date: a.last_sold_date }
+  if (a.last_sold_price !== null) {
+    const req = check?.request
+    const params = req?.multiValueQueryString
+    const expected = considerationQuery(a)
+    const doc = ctx.input.capture_documents?.consideration
+    if (
+      !doc ||
+      !params ||
+      req.url !== url ||
+      req.method !== 'GET' ||
+      req.body != null ||
+      Object.keys(params).length !== Object.keys(expected).length ||
+      Object.keys(expected).some(
+        (k) =>
+          !Array.isArray(params[k]) || params[k].length !== 1 || params[k][0] !== expected[k][0],
+      )
+    )
+      throw Error('Missing or invalid consideration request')
+    if (singleConsideration(JSON.parse(ctx.readCaptureBytes('consideration').toString()), a))
+      sale.purchase_price_amount = a.last_sold_price
+    await ctx.writeJson('source_http_request_price', req)
+    await link('source_http_request_has_source_document', 'source_http_request_price', doc)
+  } else if (check) throw Error('Unexpected price capture')
+  await link('property_has_sales_history', 'property', await entity('sales_history', sale))
+  if (check)
+    await link(
+      'sales_history_has_source_http_request',
+      'sales_history',
+      'source_http_request_price',
+    )
+  await link('sales_history_has_file', 'sales_history', 'file')
+}
