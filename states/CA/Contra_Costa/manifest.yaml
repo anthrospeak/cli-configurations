@@ -1,0 +1,39 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.cccounty.us
+  transparentrichmond:
+    mode: list
+    host: www.transparentrichmond.org
+  taxcolp:
+    mode: direct
+    host: taxcolp.cccttc.us
+datasets:
+  gis:
+    sources:
+    - gis
+  transparentrichmond:
+    sources:
+    - transparentrichmond
+  taxcolp:
+    sources:
+    - taxcolp
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  property_improvement_transparentrichmond:
+    dataset: transparentrichmond
+  tax_taxcolp:
+    dataset: taxcolp
+publications:
+  County:
+  - county_gis
+  Sales History:
+  - sales_history_gis
+  Property Improvement:
+  - property_improvement_transparentrichmond
+  Tax:
+  - tax_taxcolp
