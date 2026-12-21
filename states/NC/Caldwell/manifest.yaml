@@ -1,0 +1,15 @@
+version: 1
+sources:
+  gis: {mode: direct, host: gis.caldwellcountync.org}
+  wpcog: {mode: list, host: services1.arcgis.com}
+datasets:
+  sites: {sources: [gis]}
+  permits: {sources: [wpcog]}
+transforms:
+  county: {dataset: sites}
+  tax: {dataset: sites}
+  improvements: {dataset: permits}
+publications:
+  County: [county]
+  Tax: [tax]
+  Property Improvement: [improvements]
