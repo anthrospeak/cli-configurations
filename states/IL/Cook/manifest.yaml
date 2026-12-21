@@ -1,0 +1,39 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.cookcountyil.gov
+  data:
+    mode: list
+    host: data.cityofchicago.org
+  datacatalog:
+    mode: direct
+    host: datacatalog.cookcountyil.gov
+datasets:
+  gis:
+    sources:
+    - gis
+  data:
+    sources:
+    - data
+  datacatalog:
+    sources:
+    - datacatalog
+transforms:
+  county_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  property_improvement_data:
+    dataset: data
+  sales_history_datacatalog:
+    dataset: datacatalog
+publications:
+  County:
+  - county_gis
+  Tax:
+  - tax_gis
+  Property Improvement:
+  - property_improvement_data
+  Sales History:
+  - sales_history_datacatalog
