@@ -1,0 +1,28 @@
+version: 1
+sources:
+  sites: {mode: direct, host: data.norfolk.gov}
+  fy19: {mode: direct, host: data.norfolk.gov}
+  fy20: {mode: direct, host: data.norfolk.gov}
+  fy21: {mode: direct, host: data.norfolk.gov}
+  fy22: {mode: direct, host: data.norfolk.gov}
+  fy23: {mode: direct, host: data.norfolk.gov}
+  fy24: {mode: direct, host: data.norfolk.gov}
+  fy25: {mode: direct, host: data.norfolk.gov}
+  fy26: {mode: direct, host: data.norfolk.gov}
+  fy27: {mode: direct, host: data.norfolk.gov}
+  permits: {mode: list, host: data.norfolk.gov}
+datasets:
+  parcel: {sources: [sites, fy27], assemble: by_account}
+  history: {sources: [sites, fy19, fy20, fy21, fy22, fy23, fy24, fy25, fy26, fy27], assemble: by_account}
+  events: {sources: [sites, fy19, fy20, fy21, fy22, fy23, fy24, fy25, fy26, fy27], assemble: by_account}
+  permit: {sources: [permits]}
+transforms:
+  property: {dataset: parcel}
+  tax: {dataset: history}
+  sales: {dataset: events}
+  improvements: {dataset: permit}
+publications:
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [improvements]
