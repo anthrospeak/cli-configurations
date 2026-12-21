@@ -1,0 +1,33 @@
+version: 1
+sources:
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  or:
+    mode: list
+    host: or.hernandoclerk.com
+datasets:
+  services2:
+    sources:
+    - services2
+  or:
+    sources:
+    - or
+transforms:
+  county_services2:
+    dataset: services2
+  tax_services2:
+    dataset: services2
+  sales_history_services2:
+    dataset: services2
+  mortgage_or:
+    dataset: or
+publications:
+  County:
+  - county_services2
+  Tax:
+  - tax_services2
+  Sales History:
+  - sales_history_services2
+  Mortgage:
+  - mortgage_or
