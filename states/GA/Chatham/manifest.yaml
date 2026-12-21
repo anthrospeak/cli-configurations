@@ -1,0 +1,33 @@
+version: 1
+sources:
+  pub:
+    mode: direct
+    host: pub.sagis.org
+  pub_property_improvement:
+    mode: list
+    host: pub.sagis.org
+datasets:
+  pub:
+    sources:
+    - pub
+  pub_property_improvement:
+    sources:
+    - pub_property_improvement
+transforms:
+  county_pub:
+    dataset: pub
+  sales_history_pub:
+    dataset: pub
+  tax_pub:
+    dataset: pub
+  property_improvement_pub_property_improvement:
+    dataset: pub_property_improvement
+publications:
+  County:
+  - county_pub
+  Sales History:
+  - sales_history_pub
+  Tax:
+  - tax_pub
+  Property Improvement:
+  - property_improvement_pub_property_improvement
