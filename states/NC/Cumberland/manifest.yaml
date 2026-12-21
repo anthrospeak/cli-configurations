@@ -1,0 +1,33 @@
+version: 1
+sources:
+  taxpwa:
+    mode: direct
+    host: taxpwa.co.cumberland.nc.us
+  fayettevillenc:
+    mode: list
+    host: www.fayettevillenc.gov
+datasets:
+  taxpwa:
+    sources:
+    - taxpwa
+  fayettevillenc:
+    sources:
+    - fayettevillenc
+transforms:
+  county_taxpwa:
+    dataset: taxpwa
+  sales_history_taxpwa:
+    dataset: taxpwa
+  tax_taxpwa:
+    dataset: taxpwa
+  property_improvement_fayettevillenc:
+    dataset: fayettevillenc
+publications:
+  County:
+  - county_taxpwa
+  Sales History:
+  - sales_history_taxpwa
+  Tax:
+  - tax_taxpwa
+  Property Improvement:
+  - property_improvement_fayettevillenc
