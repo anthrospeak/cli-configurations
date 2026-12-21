@@ -1,0 +1,39 @@
+version: 1
+sources:
+  mgmgis:
+    mode: direct
+    host: mgmgis.montgomeryal.gov
+  mgmgis_property_improvement:
+    mode: list
+    host: mgmgis.montgomeryal.gov
+  isv:
+    mode: direct
+    host: isv.kcsgis.com
+datasets:
+  mgmgis:
+    sources:
+    - mgmgis
+  mgmgis_property_improvement:
+    sources:
+    - mgmgis_property_improvement
+  isv:
+    sources:
+    - isv
+transforms:
+  county_mgmgis:
+    dataset: mgmgis
+  property_improvement_mgmgis_property_improvement:
+    dataset: mgmgis_property_improvement
+  sales_history_isv:
+    dataset: isv
+  tax_isv:
+    dataset: isv
+publications:
+  County:
+  - county_mgmgis
+  Property Improvement:
+  - property_improvement_mgmgis_property_improvement
+  Sales History:
+  - sales_history_isv
+  Tax:
+  - tax_isv
