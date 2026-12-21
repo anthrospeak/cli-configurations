@@ -1,0 +1,33 @@
+version: 1
+sources:
+  ccappraiser:
+    mode: direct
+    host: www.ccappraiser.com
+  agis3:
+    mode: list
+    host: agis3.charlottecountyfl.gov
+datasets:
+  ccappraiser:
+    sources:
+    - ccappraiser
+  agis3:
+    sources:
+    - agis3
+transforms:
+  county_ccappraiser:
+    dataset: ccappraiser
+  sales_history_ccappraiser:
+    dataset: ccappraiser
+  tax_ccappraiser:
+    dataset: ccappraiser
+  property_improvement_agis3:
+    dataset: agis3
+publications:
+  County:
+  - county_ccappraiser
+  Sales History:
+  - sales_history_ccappraiser
+  Tax:
+  - tax_ccappraiser
+  Property Improvement:
+  - property_improvement_agis3
