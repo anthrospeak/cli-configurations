@@ -1,0 +1,53 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+  tnmap:
+    mode: direct
+    host: tnmap.tn.gov
+  tennesseetrustee:
+    mode: direct
+    host: tennesseetrustee.org
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services5:
+    sources:
+    - services5
+  tnmap:
+    sources:
+    - tnmap
+  tennesseetrustee:
+    sources:
+    - tennesseetrustee
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  county_services5:
+    dataset: services5
+  sales_history_services5:
+    dataset: services5
+  tax_services5:
+    dataset: services5
+  county_tnmap:
+    dataset: tnmap
+  tax_tennesseetrustee:
+    dataset: tennesseetrustee
+publications:
+  County:
+  - county_realestatedataset
+  - county_services5
+  - county_tnmap
+  Sales History:
+  - sales_history_realestatedataset
+  - sales_history_services5
+  Tax:
+  - tax_services5
+  - tax_tennesseetrustee
