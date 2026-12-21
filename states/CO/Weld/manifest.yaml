@@ -1,0 +1,35 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services_sales_history:
+    mode: direct
+    host: services.arcgis.com
+  weldtax:
+    mode: direct
+    host: www.weldtax.com
+datasets:
+  services:
+    sources:
+    - services
+  services_sales_history:
+    sources:
+    - services_sales_history
+  weldtax:
+    sources:
+    - weldtax
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services_sales_history:
+    dataset: services_sales_history
+  tax_weldtax:
+    dataset: weldtax
+publications:
+  County:
+  - county_services
+  Sales History:
+  - sales_history_services_sales_history
+  Tax:
+  - tax_weldtax
