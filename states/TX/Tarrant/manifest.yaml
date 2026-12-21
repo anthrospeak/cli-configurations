@@ -1,0 +1,9 @@
+version: 1
+sources:
+  tarrant: {mode: list, host: tarrant.tx.publicsearch.us}
+datasets:
+  tarrant: {sources: [tarrant]}
+transforms:
+  mortgage_tarrant: {dataset: tarrant}
+publications:
+  Mortgage: [mortgage_tarrant]
