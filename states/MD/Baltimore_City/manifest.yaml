@@ -1,0 +1,54 @@
+version: 1
+sources:
+  mdgeodata:
+    mode: direct
+    host: mdgeodata.md.gov
+  opendata:
+    mode: direct
+    host: opendata.maryland.gov
+  baltegis:
+    mode: list
+    host: baltegis.baltimorecity.gov
+  services1:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  mdgeodata:
+    sources:
+    - mdgeodata
+  opendata:
+    sources:
+    - opendata
+  baltegis:
+    sources:
+    - baltegis
+  services1:
+    sources:
+    - services1
+transforms:
+  county_mdgeodata:
+    dataset: mdgeodata
+  sales_history_mdgeodata:
+    dataset: mdgeodata
+  county_opendata:
+    dataset: opendata
+  sales_history_opendata:
+    dataset: opendata
+  tax_opendata:
+    dataset: opendata
+  property_improvement_baltegis:
+    dataset: baltegis
+  property_improvement_services1:
+    dataset: services1
+publications:
+  County:
+  - county_mdgeodata
+  - county_opendata
+  Sales History:
+  - sales_history_mdgeodata
+  - sales_history_opendata
+  Tax:
+  - tax_opendata
+  Property Improvement:
+  - property_improvement_baltegis
+  - property_improvement_services1

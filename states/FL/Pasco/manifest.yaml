@@ -1,0 +1,13 @@
+version: 1
+sources:
+  appraiser: {mode: direct, host: search.pascopa.com}
+datasets:
+  parcels: {sources: [appraiser]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales_history: {dataset: parcels}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
