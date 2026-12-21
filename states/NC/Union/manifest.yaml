@@ -1,0 +1,39 @@
+version: 1
+sources:
+  atlas:
+    mode: direct
+    host: atlas.unioncountync.gov
+  ucinspect:
+    mode: list
+    host: ucinspect.unioncountync.gov
+  unionnc:
+    mode: direct
+    host: unionnc.devnetwedge.com
+datasets:
+  atlas:
+    sources:
+    - atlas
+  ucinspect:
+    sources:
+    - ucinspect
+  unionnc:
+    sources:
+    - unionnc
+transforms:
+  county_atlas:
+    dataset: atlas
+  sales_history_atlas:
+    dataset: atlas
+  property_improvement_ucinspect:
+    dataset: ucinspect
+  tax_unionnc:
+    dataset: unionnc
+publications:
+  County:
+  - county_atlas
+  Sales History:
+  - sales_history_atlas
+  Property Improvement:
+  - property_improvement_ucinspect
+  Tax:
+  - tax_unionnc
