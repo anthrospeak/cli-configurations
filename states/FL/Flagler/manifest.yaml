@@ -1,0 +1,39 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.palmcoast.gov
+  palmcoast:
+    mode: list
+    host: www.palmcoast.gov
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+datasets:
+  gis:
+    sources:
+    - gis
+  palmcoast:
+    sources:
+    - palmcoast
+  services9:
+    sources:
+    - services9
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  property_improvement_palmcoast:
+    dataset: palmcoast
+  tax_services9:
+    dataset: services9
+publications:
+  County:
+  - county_gis
+  Sales History:
+  - sales_history_gis
+  Property Improvement:
+  - property_improvement_palmcoast
+  Tax:
+  - tax_services9
