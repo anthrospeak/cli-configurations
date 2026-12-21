@@ -1,0 +1,33 @@
+version: 1
+sources:
+  assessorapps:
+    mode: direct
+    host: assessorapps.kerncounty.com
+  aca_prod:
+    mode: list
+    host: aca-prod.accela.com
+datasets:
+  assessorapps:
+    sources:
+    - assessorapps
+  aca_prod:
+    sources:
+    - aca_prod
+transforms:
+  county_assessorapps:
+    dataset: assessorapps
+  sales_history_assessorapps:
+    dataset: assessorapps
+  tax_assessorapps:
+    dataset: assessorapps
+  property_improvement_aca_prod:
+    dataset: aca_prod
+publications:
+  County:
+  - county_assessorapps
+  Sales History:
+  - sales_history_assessorapps
+  Tax:
+  - tax_assessorapps
+  Property Improvement:
+  - property_improvement_aca_prod
