@@ -1,0 +1,63 @@
+version: 1
+sources:
+  enterprise:
+    mode: direct
+    host: enterprise.gisdata.mn.gov
+  gis:
+    mode: direct
+    host: gis.co.scott.mn.us
+  services:
+    mode: direct
+    host: services.arcgis.com
+  shakopeemn_energovpub:
+    mode: list
+    host: shakopeemn-energovpub.tylerhost.net
+datasets:
+  enterprise:
+    sources:
+    - enterprise
+  gis:
+    sources:
+    - gis
+  services:
+    sources:
+    - services
+  shakopeemn_energovpub:
+    sources:
+    - shakopeemn_energovpub
+transforms:
+  sales_history_enterprise:
+    dataset: enterprise
+  tax_enterprise:
+    dataset: enterprise
+  county_enterprise:
+    dataset: enterprise
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  county_gis:
+    dataset: gis
+  sales_history_services:
+    dataset: services
+  tax_services:
+    dataset: services
+  county_services:
+    dataset: services
+  property_improvement_shakopeemn_energovpub:
+    dataset: shakopeemn_energovpub
+publications:
+  Sales History:
+  - sales_history_enterprise
+  - sales_history_gis
+  - sales_history_services
+  Tax:
+  - tax_enterprise
+  - tax_gis
+  - tax_services
+  County:
+  - county_enterprise
+  - county_gis
+  - county_services
+  Property Improvement:
+  - property_improvement_shakopeemn_energovpub
