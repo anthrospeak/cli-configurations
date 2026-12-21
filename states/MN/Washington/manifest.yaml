@@ -1,0 +1,33 @@
+version: 1
+sources:
+  enterprise:
+    mode: direct
+    host: enterprise.gisdata.mn.gov
+  eplcss:
+    mode: list
+    host: eplcss.cottagegrovemn.gov
+datasets:
+  enterprise:
+    sources:
+    - enterprise
+  eplcss:
+    sources:
+    - eplcss
+transforms:
+  sales_history_enterprise:
+    dataset: enterprise
+  tax_enterprise:
+    dataset: enterprise
+  county_enterprise:
+    dataset: enterprise
+  property_improvement_eplcss:
+    dataset: eplcss
+publications:
+  Sales History:
+  - sales_history_enterprise
+  Tax:
+  - tax_enterprise
+  County:
+  - county_enterprise
+  Property Improvement:
+  - property_improvement_eplcss
