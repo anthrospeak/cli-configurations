@@ -1,0 +1,63 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.nconemap.gov
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+  services6_sales_history:
+    mode: direct
+    host: services6.arcgis.com
+  www2:
+    mode: direct
+    host: www2.stanlycountync.gov
+  public:
+    mode: list
+    host: public.cdpehs.com
+datasets:
+  services:
+    sources:
+    - services
+  services6:
+    sources:
+    - services6
+  services6_sales_history:
+    sources:
+    - services6_sales_history
+  www2:
+    sources:
+    - www2
+  public:
+    sources:
+    - public
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  county_services6:
+    dataset: services6
+  sales_history_services6_sales_history:
+    dataset: services6_sales_history
+  county_www2:
+    dataset: www2
+  sales_history_www2:
+    dataset: www2
+  tax_www2:
+    dataset: www2
+  property_improvement_public:
+    dataset: public
+publications:
+  County:
+  - county_services
+  - county_services6
+  - county_www2
+  Sales History:
+  - sales_history_services
+  - sales_history_services6_sales_history
+  - sales_history_www2
+  Tax:
+  - tax_www2
+  Property Improvement:
+  - property_improvement_public
