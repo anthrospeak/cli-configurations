@@ -1,0 +1,45 @@
+version: 1
+sources:
+  services3:
+    mode: direct
+    host: services3.arcgis.com
+  services3_sales_history:
+    mode: direct
+    host: services3.arcgis.com
+  services:
+    mode: list
+    host: services.arcgis.com
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+datasets:
+  services3:
+    sources:
+    - services3
+  services3_sales_history:
+    sources:
+    - services3_sales_history
+  services:
+    sources:
+    - services
+  services9:
+    sources:
+    - services9
+transforms:
+  county_services3:
+    dataset: services3
+  sales_history_services3_sales_history:
+    dataset: services3_sales_history
+  property_improvement_services:
+    dataset: services
+  tax_services9:
+    dataset: services9
+publications:
+  County:
+  - county_services3
+  Sales History:
+  - sales_history_services3_sales_history
+  Property Improvement:
+  - property_improvement_services
+  Tax:
+  - tax_services9
