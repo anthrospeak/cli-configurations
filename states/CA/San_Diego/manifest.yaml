@@ -1,0 +1,32 @@
+version: 1
+sources:
+  sandag:
+    mode: direct
+    host: geo.sandag.org
+  arcc:
+    mode: direct
+    host: www.sdarcc.gov
+  pds:
+    mode: list
+    host: data.sandiegocounty.gov
+datasets:
+  parcels:
+    sources: [sandag]
+  assessments:
+    sources: [arcc]
+  permits:
+    sources: [pds]
+transforms:
+  county:
+    dataset: parcels
+  sales_history:
+    dataset: parcels
+  tax:
+    dataset: assessments
+  permits:
+    dataset: permits
+publications:
+  County: [county]
+  Sales History: [sales_history]
+  Tax: [tax]
+  Property Improvement: [permits]
