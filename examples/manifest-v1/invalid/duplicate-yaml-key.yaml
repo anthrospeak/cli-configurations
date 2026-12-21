@@ -1,0 +1,12 @@
+# expected-error: YAML_SYNTAX
+# Duplicate YAML mapping keys must be rejected rather than silently overwritten.
+version: 1
+sources:
+  assessor: {mode: direct, host: first.example.org}
+  assessor: {mode: direct, host: second.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
