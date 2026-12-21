@@ -1,0 +1,54 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gis:
+    mode: direct
+    host: gis.boonein.com
+  gisdata:
+    mode: direct
+    host: gisdata.in.gov
+  zionsville_in:
+    mode: list
+    host: www.zionsville-in.gov
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gis:
+    sources:
+    - gis
+  gisdata:
+    sources:
+    - gisdata
+  zionsville_in:
+    sources:
+    - zionsville_in
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  county_gisdata:
+    dataset: gisdata
+  property_improvement_zionsville_in:
+    dataset: zionsville_in
+publications:
+  County:
+  - county_datasets_server
+  - county_gis
+  - county_gisdata
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_gis
+  Tax:
+  - tax_gis
+  Property Improvement:
+  - property_improvement_zionsville_in
