@@ -1,0 +1,19 @@
+version: 1
+sources:
+  map:
+    mode: direct
+    host: map.stclairco.com
+datasets:
+  map:
+    sources:
+    - map
+transforms:
+  county_map:
+    dataset: map
+  sales_history_map:
+    dataset: map
+publications:
+  County:
+  - county_map
+  Sales History:
+  - sales_history_map
