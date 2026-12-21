@@ -1,0 +1,33 @@
+version: 1
+sources:
+  egov:
+    mode: direct
+    host: egov.broomfield.org
+  egov_mortgage:
+    mode: list
+    host: egov.broomfield.org
+datasets:
+  egov:
+    sources:
+    - egov
+  egov_mortgage:
+    sources:
+    - egov_mortgage
+transforms:
+  county_egov:
+    dataset: egov
+  sales_history_egov:
+    dataset: egov
+  tax_egov:
+    dataset: egov
+  mortgage_egov_mortgage:
+    dataset: egov_mortgage
+publications:
+  County:
+  - county_egov
+  Sales History:
+  - sales_history_egov
+  Tax:
+  - tax_egov
+  Mortgage:
+  - mortgage_egov_mortgage
