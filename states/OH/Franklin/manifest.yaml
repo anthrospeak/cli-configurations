@@ -1,0 +1,33 @@
+version: 1
+sources:
+  property:
+    mode: direct
+    host: property.franklincountyauditor.com
+  arc:
+    mode: list
+    host: arc.columbus.gov
+datasets:
+  property:
+    sources:
+    - property
+  arc:
+    sources:
+    - arc
+transforms:
+  county_property:
+    dataset: property
+  sales_history_property:
+    dataset: property
+  tax_property:
+    dataset: property
+  property_improvement_arc:
+    dataset: arc
+publications:
+  County:
+  - county_property
+  Sales History:
+  - sales_history_property
+  Tax:
+  - tax_property
+  Property Improvement:
+  - property_improvement_arc
