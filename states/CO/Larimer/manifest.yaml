@@ -1,0 +1,33 @@
+version: 1
+sources:
+  apps:
+    mode: direct
+    host: apps.larimer.org
+  larimer:
+    mode: list
+    host: www.larimer.org
+datasets:
+  apps:
+    sources:
+    - apps
+  larimer:
+    sources:
+    - larimer
+transforms:
+  county_apps:
+    dataset: apps
+  sales_history_apps:
+    dataset: apps
+  tax_apps_tax:
+    dataset: apps
+  property_improvement_larimer:
+    dataset: larimer
+publications:
+  County:
+  - county_apps
+  Sales History:
+  - sales_history_apps
+  Tax:
+  - tax_apps_tax
+  Property Improvement:
+  - property_improvement_larimer
