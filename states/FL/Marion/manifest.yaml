@@ -1,0 +1,49 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.marionfl.org
+  webapi:
+    mode: list
+    host: webapi.legistar.com
+  gis_property_improvement:
+    mode: list
+    host: gis.marionfl.org
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+datasets:
+  gis:
+    sources:
+    - gis
+  webapi:
+    sources:
+    - webapi
+  gis_property_improvement:
+    sources:
+    - gis_property_improvement
+  services9:
+    sources:
+    - services9
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  mortgage_webapi:
+    dataset: webapi
+  property_improvement_gis_property_improvement:
+    dataset: gis_property_improvement
+  tax_services9:
+    dataset: services9
+publications:
+  County:
+  - county_gis
+  Sales History:
+  - sales_history_gis
+  Mortgage:
+  - mortgage_webapi
+  Property Improvement:
+  - property_improvement_gis_property_improvement
+  Tax:
+  - tax_services9
