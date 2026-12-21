@@ -1278,7 +1278,8 @@ export function record(pages, recordDate) {
   const all = textsOf(used.map((n) => pages[n - 1]))
   // Check every OCR'd instrument page, including later pages after fields were filled.
   const addresses = ['vision', 'livetext', 'tesseract'].flatMap((engine) =>
-    collateralAddresses(pages.slice(start).map((p) => p[engine] ?? '').join('\n')),
+    collateralAddresses(pages.slice(start).map((p) => p[engine] ?? '').join('\n'))
+      .map((found) => ({ ...found, engine })),
   )
   return { ...finish(reading, recordDate, all), pages: used, addresses }
 }
@@ -2190,8 +2191,15 @@ export async function handler(helpers) {
   const { fields, addresses, checks } = record(pages, loan.recordDate)
   if (!addresses.length) throw Error('No explicit property address on recorded instrument')
   const normalized = addresses.map(({ line }) => normalizeAddress(line, 'TX', 'tarrant'))
-  const { address } = normalized[0]
-  if (!address || normalized.some((item) => !sameValue(item.address, address)))
+  // An OCR engine whose text gives a property address that is not a valid address is ignored
+  // when another engine's text gives valid ones only: "2 SAMPLE WAY, FORT WORTH [CTY], TX 76101"
+  // (a form caption read into the city) beside "2 SAMPLE WAY, FORT WORTH, TX 76101" keeps the
+  // second. No engine with a valid reading, or valid readings that differ, still refuse the
+  // mortgage.
+  const unread = new Set(addresses.filter((_, i) => !normalized[i].address).map((a) => a.engine))
+  const valid = addresses.map((_, i) => i).filter((i) => !unread.has(addresses[i].engine))
+  const { address } = normalized[valid[0]] ?? {}
+  if (!address || valid.some((i) => !sameValue(normalized[i].address, address)))
     throw Error('Incomplete or conflicting property addresses on recorded instrument')
   const printed = pages.flatMap((p) => [p.vision, p.livetext, p.tesseract]).join('\n')
   const records = [...printed.matchAll(
@@ -2214,7 +2222,7 @@ export async function handler(helpers) {
   }
   if (checks.dates === 'fail' || checks.engines === 'fail' || checks.amount_words === 'fail')
     throw Error('Conflicting dates or loan amounts')
-  const rec = { ...loan, ...fields, property_address: addresses[0].written }
+  const rec = { ...loan, ...fields, property_address: addresses[valid[0]].written }
   const value = toLoan(rec, '48439')
   const errors = validateLoan(value)
   if (errors.length) throw Error(errors.join(', '))

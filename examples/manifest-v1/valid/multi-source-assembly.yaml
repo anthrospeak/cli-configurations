@@ -1,0 +1,30 @@
+# Multi-source offline assembly pattern (e.g., FL/Hillsborough or FL/Duval):
+# Combining multiple sources into one dataset requires an explicit offline assembler handler.
+version: 1
+sources:
+  assessor_roll:
+    mode: bulk
+    host: downloads.assessor.example.org
+  tax_collector:
+    mode: bulk
+    host: downloads.tax.example.org
+  clerk_mortgages:
+    mode: list
+    host: clerk.example.org
+datasets:
+  parcel_bundle:
+    sources: [assessor_roll, tax_collector]
+    assemble: by_parcel
+  mortgages:
+    sources: [clerk_mortgages]
+transforms:
+  county:
+    dataset: parcel_bundle
+  tax:
+    dataset: parcel_bundle
+  mortgage:
+    dataset: mortgages
+publications:
+  County: [county]
+  Tax: [tax]
+  Mortgage: [mortgage]

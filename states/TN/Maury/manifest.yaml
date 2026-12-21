@@ -1,0 +1,84 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+  tnmap:
+    mode: direct
+    host: tnmap.tn.gov
+  springhilltn:
+    mode: list
+    host: www.springhilltn.org
+  tennesseetrustee:
+    mode: direct
+    host: tennesseetrustee.org
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services:
+    sources:
+    - services
+  services1:
+    sources:
+    - services1
+  services6:
+    sources:
+    - services6
+  tnmap:
+    sources:
+    - tnmap
+  springhilltn:
+    sources:
+    - springhilltn
+  tennesseetrustee:
+    sources:
+    - tennesseetrustee
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  county_services1:
+    dataset: services1
+  sales_history_services6:
+    dataset: services6
+  tax_services6:
+    dataset: services6
+  county_services6:
+    dataset: services6
+  county_tnmap:
+    dataset: tnmap
+  property_improvement_springhilltn:
+    dataset: springhilltn
+  tax_tennesseetrustee:
+    dataset: tennesseetrustee
+publications:
+  County:
+  - county_realestatedataset
+  - county_services
+  - county_services1
+  - county_services6
+  - county_tnmap
+  Sales History:
+  - sales_history_realestatedataset
+  - sales_history_services
+  - sales_history_services6
+  Tax:
+  - tax_services6
+  - tax_tennesseetrustee
+  Property Improvement:
+  - property_improvement_springhilltn
