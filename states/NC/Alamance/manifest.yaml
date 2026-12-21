@@ -1,0 +1,39 @@
+version: 1
+sources:
+  apps:
+    mode: direct
+    host: apps.alamance-nc.com
+  apps_property_improvement:
+    mode: list
+    host: apps.alamance-nc.com
+  property:
+    mode: direct
+    host: property.spatialest.com
+datasets:
+  apps:
+    sources:
+    - apps
+  apps_property_improvement:
+    sources:
+    - apps_property_improvement
+  property:
+    sources:
+    - property
+transforms:
+  county_apps:
+    dataset: apps
+  tax_apps:
+    dataset: apps
+  property_improvement_apps_property_improvement:
+    dataset: apps_property_improvement
+  sales_history_property:
+    dataset: property
+publications:
+  County:
+  - county_apps
+  Tax:
+  - tax_apps
+  Property Improvement:
+  - property_improvement_apps_property_improvement
+  Sales History:
+  - sales_history_property
