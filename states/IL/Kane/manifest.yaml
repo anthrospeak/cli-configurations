@@ -1,0 +1,42 @@
+version: 1
+sources:
+  kaneil:
+    mode: direct
+    host: kaneil.devnetwedge.com
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  montgomeryil:
+    mode: list
+    host: www.montgomeryil.org
+datasets:
+  kaneil:
+    sources:
+    - kaneil
+  services1:
+    sources:
+    - services1
+  montgomeryil:
+    sources:
+    - montgomeryil
+transforms:
+  county_kaneil:
+    dataset: kaneil
+  sales_history_kaneil:
+    dataset: kaneil
+  tax_kaneil:
+    dataset: kaneil
+  county_services1:
+    dataset: services1
+  property_improvement_montgomeryil:
+    dataset: montgomeryil
+publications:
+  County:
+  - county_kaneil
+  - county_services1
+  Sales History:
+  - sales_history_kaneil
+  Tax:
+  - tax_kaneil
+  Property Improvement:
+  - property_improvement_montgomeryil
