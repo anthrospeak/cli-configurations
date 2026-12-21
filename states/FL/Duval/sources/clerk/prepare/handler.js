@@ -1,3 +1,5 @@
+import { createHash } from 'crypto'
+
 // An elephant-cli `prepare` workflow (CLI 2.5.0+): `list` searches a date range, `fetch`
 // downloads one listed record's PDF as the capture "document". Each CLI call is its own
 // session, so both accept the disclaimer first.
@@ -12,7 +14,14 @@ const approvalRequired = 'Duval requires operator approval (params.disclaimerApp
 async function open({ params, tools }) {
   if (params?.disclaimerApproved !== true) throw new Error(approvalRequired)
   if (tools.session.duvalAccepted) return
-  await post(tools, '/search/Disclaimer?st=/search/SearchTypeDocType', 'disclaimer=true')
+  const path = '/search/Disclaimer?st=/search/SearchTypeDocType'
+  const notice = await tools.http.get(root + path)
+  if (notice.status !== 200 || notice.url !== root + path)
+    throw new Error('Unexpected Duval disclaimer response')
+  const digest = createHash('sha256').update(notice.body).digest('hex')
+  if (digest !== '7a4874d4896d71d830e6aeac9c3442743dd2d5a1739baf1ea96cdce2250f6a48')
+    throw new Error('Duval disclaimer changed. Review before accepting')
+  await post(tools, path, 'disclaimer=true')
   tools.session.duvalAccepted = true
 }
 
