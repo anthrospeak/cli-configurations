@@ -1,0 +1,35 @@
+version: 1
+sources:
+  enterprise:
+    mode: direct
+    host: enterprise.gisdata.mn.gov
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+datasets:
+  enterprise:
+    sources:
+    - enterprise
+  services2:
+    sources:
+    - services2
+transforms:
+  sales_history_enterprise:
+    dataset: enterprise
+  tax_enterprise:
+    dataset: enterprise
+  county_enterprise:
+    dataset: enterprise
+  county_services2:
+    dataset: services2
+  sales_history_services2:
+    dataset: services2
+publications:
+  Sales History:
+  - sales_history_enterprise
+  - sales_history_services2
+  Tax:
+  - tax_enterprise
+  County:
+  - county_enterprise
+  - county_services2

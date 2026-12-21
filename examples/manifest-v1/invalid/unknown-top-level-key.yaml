@@ -1,0 +1,13 @@
+# expected-error: SCHEMA_NO_EXTRA_FIELDS
+# State and county are supplied by directory path, not duplicated in manifest.yaml.
+version: 1
+state: AZ
+county: Pinal
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
