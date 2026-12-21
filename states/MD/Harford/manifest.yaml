@@ -1,0 +1,17 @@
+version: 1
+sources:
+  sdat: {mode: direct, host: opendata.maryland.gov}
+  epermit: {mode: list, host: epermitcenter.harfordcountymd.gov}
+datasets:
+  assessment: {sources: [sdat]}
+  issued: {sources: [epermit]}
+transforms:
+  property: {dataset: assessment}
+  taxes: {dataset: assessment}
+  sales: {dataset: assessment}
+  permits: {dataset: issued}
+publications:
+  County: [property]
+  Tax: [taxes]
+  Sales History: [sales]
+  Property Improvement: [permits]
