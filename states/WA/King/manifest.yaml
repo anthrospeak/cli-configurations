@@ -1,0 +1,33 @@
+version: 1
+sources:
+  blue:
+    mode: direct
+    host: blue.kingcounty.com
+  data:
+    mode: list
+    host: data.seattle.gov
+datasets:
+  blue:
+    sources:
+    - blue
+  data:
+    sources:
+    - data
+transforms:
+  county_blue:
+    dataset: blue
+  sales_history_blue:
+    dataset: blue
+  tax_blue:
+    dataset: blue
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_blue
+  Sales History:
+  - sales_history_blue
+  Tax:
+  - tax_blue
+  Property Improvement:
+  - property_improvement_data
