@@ -1,0 +1,63 @@
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.hamiltontn.gov
+  gis:
+    mode: direct
+    host: gis.hamiltontn.gov
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+  services2:
+    mode: list
+    host: services2.arcgis.com
+  tpti:
+    mode: direct
+    host: tpti.hamiltontn.gov
+datasets:
+  assessor:
+    sources:
+    - assessor
+  gis:
+    sources:
+    - gis
+  services5:
+    sources:
+    - services5
+  services2:
+    sources:
+    - services2
+  tpti:
+    sources:
+    - tpti
+transforms:
+  county_assessor:
+    dataset: assessor
+  sales_history_assessor:
+    dataset: assessor
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_services5:
+    dataset: services5
+  sales_history_services5:
+    dataset: services5
+  property_improvement_services2:
+    dataset: services2
+  tax_tpti:
+    dataset: tpti
+publications:
+  County:
+  - county_assessor
+  - county_gis
+  - county_services5
+  Sales History:
+  - sales_history_assessor
+  - sales_history_gis
+  - sales_history_services5
+  Property Improvement:
+  - property_improvement_services2
+  Tax:
+  - tax_tpti
