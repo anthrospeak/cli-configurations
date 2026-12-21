@@ -1,0 +1,18 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: arcgispublicmap.co.st-clair.il.us}
+  rolls: {mode: direct, host: arcgispublicmap.co.st-clair.il.us}
+  transfers: {mode: direct, host: arcgispublicmap.co.st-clair.il.us}
+datasets:
+  current: {sources: [parcels]}
+  historical: {sources: [rolls], assemble: by_year}
+  sales: {sources: [transfers], assemble: by_document}
+transforms:
+  county: {dataset: current}
+  tax: {dataset: current}
+  prior_tax: {dataset: historical}
+  sales: {dataset: sales}
+publications:
+  County: [county]
+  Tax: [tax, prior_tax]
+  Sales History: [sales]
