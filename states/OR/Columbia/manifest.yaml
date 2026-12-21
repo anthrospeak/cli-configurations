@@ -1,0 +1,13 @@
+version: 1
+sources:
+  lots: {mode: direct, host: gis.vernonia-or.gov}
+  values: {mode: direct, host: gis.vernonia-or.gov}
+datasets:
+  parcels: {sources: [lots]}
+  assessments: {sources: [lots, values], assemble: by_account}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: assessments}
+publications:
+  County: [county]
+  Tax: [tax]
