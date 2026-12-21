@@ -1,0 +1,43 @@
+version: 1
+sources:
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+  fccottweb:
+    mode: list
+    host: fccottweb.fayettecountyga.gov
+  peachtree_city:
+    mode: list
+    host: www.peachtree-city.org
+datasets:
+  services5:
+    sources:
+    - services5
+  fccottweb:
+    sources:
+    - fccottweb
+  peachtree_city:
+    sources:
+    - peachtree_city
+transforms:
+  sales_history_services5:
+    dataset: services5
+  tax_services5:
+    dataset: services5
+  county_services5:
+    dataset: services5
+  mortgage_fccottweb:
+    dataset: fccottweb
+  property_improvement_peachtree_city:
+    dataset: peachtree_city
+publications:
+  Sales History:
+  - sales_history_services5
+  Tax:
+  - tax_services5
+  County:
+  - county_services5
+  Mortgage:
+  - mortgage_fccottweb
+  Property Improvement:
+  - property_improvement_peachtree_city
