@@ -1,0 +1,27 @@
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: portal.assessor.lacounty.gov
+  permits:
+    mode: list
+    host: data.lacity.org
+datasets:
+  parcels:
+    sources: [assessor]
+  permits:
+    sources: [permits]
+transforms:
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+  sales_history:
+    dataset: parcels
+  permits:
+    dataset: permits
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
+  Property Improvement: [permits]

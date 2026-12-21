@@ -1,0 +1,51 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+  data:
+    mode: list
+    host: data.everettwa.gov
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services:
+    sources:
+    - services
+  services6:
+    sources:
+    - services6
+  data:
+    sources:
+    - data
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  county_services:
+    dataset: services
+  county_services6:
+    dataset: services6
+  tax_services6:
+    dataset: services6
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_realestatedataset
+  - county_services
+  - county_services6
+  Sales History:
+  - sales_history_realestatedataset
+  Tax:
+  - tax_services6
+  Property Improvement:
+  - property_improvement_data
