@@ -1,0 +1,54 @@
+version: 1
+sources:
+  mdgeodata:
+    mode: direct
+    host: mdgeodata.md.gov
+  opendata:
+    mode: direct
+    host: opendata.maryland.gov
+  opendata_property_improvement:
+    mode: list
+    host: opendata.maryland.gov
+  charlescounty:
+    mode: direct
+    host: www.charlescounty.org
+datasets:
+  mdgeodata:
+    sources:
+    - mdgeodata
+  opendata:
+    sources:
+    - opendata
+  opendata_property_improvement:
+    sources:
+    - opendata_property_improvement
+  charlescounty:
+    sources:
+    - charlescounty
+transforms:
+  county_mdgeodata:
+    dataset: mdgeodata
+  sales_history_mdgeodata:
+    dataset: mdgeodata
+  county_opendata:
+    dataset: opendata
+  sales_history_opendata:
+    dataset: opendata
+  tax_opendata:
+    dataset: opendata
+  property_improvement_opendata_property_improvement:
+    dataset: opendata_property_improvement
+  tax_charlescounty:
+    dataset: charlescounty
+publications:
+  County:
+  - county_mdgeodata
+  - county_opendata
+  Sales History:
+  - sales_history_mdgeodata
+  - sales_history_opendata
+  Tax:
+  - tax_opendata
+  - tax_charlescounty
+  Property Improvement:
+  - property_improvement_opendata_property_improvement
