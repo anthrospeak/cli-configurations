@@ -1,0 +1,35 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.beaufortcountysc.gov
+  sc_beaufort:
+    mode: direct
+    host: sc-beaufort.publicaccessnow.com
+datasets:
+  gis:
+    sources:
+    - gis
+  sc_beaufort:
+    sources:
+    - sc_beaufort
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_sc_beaufort:
+    dataset: sc_beaufort
+  sales_history_sc_beaufort:
+    dataset: sc_beaufort
+  tax_sc_beaufort_tax:
+    dataset: sc_beaufort
+publications:
+  County:
+  - county_gis
+  - county_sc_beaufort
+  Sales History:
+  - sales_history_gis
+  - sales_history_sc_beaufort
+  Tax:
+  - tax_sc_beaufort_tax
