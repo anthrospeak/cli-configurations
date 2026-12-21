@@ -1,0 +1,39 @@
+version: 1
+sources:
+  gis4:
+    mode: direct
+    host: gis4.cama.io
+  acclaim:
+    mode: list
+    host: acclaim.highlandsclerkfl.gov
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+datasets:
+  gis4:
+    sources:
+    - gis4
+  acclaim:
+    sources:
+    - acclaim
+  services9:
+    sources:
+    - services9
+transforms:
+  county_gis4:
+    dataset: gis4
+  sales_history_gis4:
+    dataset: gis4
+  mortgage_acclaim:
+    dataset: acclaim
+  tax_services9:
+    dataset: services9
+publications:
+  County:
+  - county_gis4
+  Sales History:
+  - sales_history_gis4
+  Mortgage:
+  - mortgage_acclaim
+  Tax:
+  - tax_services9
