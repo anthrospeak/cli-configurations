@@ -1,0 +1,47 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gisdata:
+    mode: direct
+    host: gisdata.in.gov
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+  in_lake:
+    mode: direct
+    host: in-lake.publicaccessnow.com
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gisdata:
+    sources:
+    - gisdata
+  services5:
+    sources:
+    - services5
+  in_lake:
+    sources:
+    - in_lake
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gisdata:
+    dataset: gisdata
+  county_services5:
+    dataset: services5
+  tax_in_lake:
+    dataset: in_lake
+publications:
+  County:
+  - county_datasets_server
+  - county_gisdata
+  - county_services5
+  Sales History:
+  - sales_history_datasets_server
+  Tax:
+  - tax_in_lake
