@@ -1,0 +1,15 @@
+version: 1
+sources:
+  accounts: {mode: direct, host: services3.arcgis.com}
+  salem: {mode: list, host: services.arcgis.com}
+datasets:
+  assessment: {sources: [accounts]}
+  applications: {sources: [salem]}
+transforms:
+  county: {dataset: assessment}
+  tax: {dataset: assessment}
+  permits: {dataset: applications}
+publications:
+  County: [county]
+  Tax: [tax]
+  Property Improvement: [permits]
