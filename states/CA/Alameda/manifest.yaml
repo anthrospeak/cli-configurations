@@ -1,0 +1,45 @@
+version: 1
+sources:
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+  services5_tax:
+    mode: direct
+    host: services5.arcgis.com
+  services5_sales_history:
+    mode: direct
+    host: services5.arcgis.com
+  services1:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  services5:
+    sources:
+    - services5
+  services5_tax:
+    sources:
+    - services5_tax
+  services5_sales_history:
+    sources:
+    - services5_sales_history
+  services1:
+    sources:
+    - services1
+transforms:
+  county_services5:
+    dataset: services5
+  tax_services5_tax:
+    dataset: services5_tax
+  sales_history_services5_sales_history:
+    dataset: services5_sales_history
+  property_improvement_services1:
+    dataset: services1
+publications:
+  County:
+  - county_services5
+  Tax:
+  - tax_services5_tax
+  Sales History:
+  - sales_history_services5_sales_history
+  Property Improvement:
+  - property_improvement_services1
