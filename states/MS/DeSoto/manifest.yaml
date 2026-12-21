@@ -1,0 +1,52 @@
+version: 1
+sources:
+  inq:
+    mode: direct
+    host: inq.dsmgov.com
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+  landrecords:
+    mode: list
+    host: landrecords.desotocountyms.gov
+  energovweb:
+    mode: list
+    host: energovweb.desotocountyms.gov
+datasets:
+  inq:
+    sources:
+    - inq
+  services6:
+    sources:
+    - services6
+  landrecords:
+    sources:
+    - landrecords
+  energovweb:
+    sources:
+    - energovweb
+transforms:
+  county_inq:
+    dataset: inq
+  sales_history_inq:
+    dataset: inq
+  tax_inq_tax:
+    dataset: inq
+  county_services6:
+    dataset: services6
+  mortgage_landrecords:
+    dataset: landrecords
+  property_improvement_energovweb:
+    dataset: energovweb
+publications:
+  County:
+  - county_inq
+  - county_services6
+  Sales History:
+  - sales_history_inq
+  Tax:
+  - tax_inq_tax
+  Mortgage:
+  - mortgage_landrecords
+  Property Improvement:
+  - property_improvement_energovweb
