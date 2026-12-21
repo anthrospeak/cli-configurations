@@ -1,0 +1,44 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.arkansas.gov
+  maps:
+    mode: direct
+    host: maps.fayetteville-ar.gov
+  maps_property_improvement:
+    mode: list
+    host: maps.fayetteville-ar.gov
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+datasets:
+  gis:
+    sources:
+    - gis
+  maps:
+    sources:
+    - maps
+  maps_property_improvement:
+    sources:
+    - maps_property_improvement
+  realestatedataset:
+    sources:
+    - realestatedataset
+transforms:
+  county_gis:
+    dataset: gis
+  county_maps:
+    dataset: maps
+  property_improvement_maps_property_improvement:
+    dataset: maps_property_improvement
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+publications:
+  County:
+  - county_gis
+  - county_maps
+  Property Improvement:
+  - property_improvement_maps_property_improvement
+  Sales History:
+  - sales_history_realestatedataset
