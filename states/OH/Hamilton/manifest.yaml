@@ -1,0 +1,33 @@
+version: 1
+sources:
+  wedge:
+    mode: direct
+    host: wedge.hcauditor.org
+  data:
+    mode: list
+    host: data.cincinnati-oh.gov
+datasets:
+  wedge:
+    sources:
+    - wedge
+  data:
+    sources:
+    - data
+transforms:
+  county_wedge:
+    dataset: wedge
+  tax_wedge_tax:
+    dataset: wedge
+  sales_history_wedge_sales_history:
+    dataset: wedge
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_wedge
+  Tax:
+  - tax_wedge_tax
+  Sales History:
+  - sales_history_wedge_sales_history
+  Property Improvement:
+  - property_improvement_data
