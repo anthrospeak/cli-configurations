@@ -1,0 +1,33 @@
+version: 1
+sources:
+  arcgisserver:
+    mode: direct
+    host: arcgisserver.digital.mass.gov
+  services1:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  arcgisserver:
+    sources:
+    - arcgisserver
+  services1:
+    sources:
+    - services1
+transforms:
+  county_arcgisserver:
+    dataset: arcgisserver
+  sales_history_arcgisserver:
+    dataset: arcgisserver
+  tax_arcgisserver:
+    dataset: arcgisserver
+  property_improvement_services1:
+    dataset: services1
+publications:
+  County:
+  - county_arcgisserver
+  Sales History:
+  - sales_history_arcgisserver
+  Tax:
+  - tax_arcgisserver
+  Property Improvement:
+  - property_improvement_services1
