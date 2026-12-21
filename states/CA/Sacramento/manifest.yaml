@@ -1,0 +1,20 @@
+version: 1
+sources:
+  permits_services1:
+    mode: list
+    host: services1.arcgis.com
+  permits_services5:
+    mode: list
+    host: services5.arcgis.com
+datasets:
+  permits_services1:
+    sources: [permits_services1]
+  permits_services5:
+    sources: [permits_services5]
+transforms:
+  permits_services1:
+    dataset: permits_services1
+  permits_services5:
+    dataset: permits_services5
+publications:
+  Property Improvement: [permits_services1, permits_services5]
