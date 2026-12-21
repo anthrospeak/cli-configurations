@@ -2062,6 +2062,13 @@ export function collateral(pages) {
   const units = new Set()
   let county = false
   for (const page of pages) {
+    // One OCR engine can misread an address that another engine read well on the same page:
+    // "2 SAMPLE WAY, MESA [Crty] Arizona 85201" beside "2 SAMPLE WAY, MESA [City] Arizona 85201".
+    // When an engine read only valid addresses on the page, the other engine's unreadable one is
+    // ignored. Otherwise the first unreadable one refuses the document, as before.
+    let unreadable = null
+    const valid = new Set()
+    const invalid = new Set()
     for (const engine of engineOrder(page)) {
       const text = unstamped(page[engine])
       const flat = text.replace(/\s+/g, ' ')
@@ -2144,12 +2151,19 @@ export function collateral(pages) {
       for (const raw of candidates) {
         const written = raw.replace(ADDRESS_LABEL, ' ').replace(/\s+/g, ' ').trim()
         const result = normalizeAddress(raw.replace(ADDRESS_LABEL, ', '), 'AZ', 'maricopa')
-        if (!result.address) throw new Error('Unsupported collateral address: ' + result.reason)
+        if (!result.address) {
+          unreadable ??= result.reason
+          invalid.add(engine)
+          continue
+        }
+        valid.add(engine)
         if (site && !sameValue(site.address, result.address))
           throw new Error('Conflicting collateral streets, units or localities')
         site ??= { written, address: result.address }
       }
     }
+    if (unreadable && ![...valid].some((engine) => !invalid.has(engine)))
+      throw new Error('Unsupported collateral address: ' + unreadable)
   }
   if (!site || !county) throw new Error('Missing Maricopa property address or legal jurisdiction')
   if (units.size && (units.size !== 1 || !units.has(site.address.unit_identifier)))
