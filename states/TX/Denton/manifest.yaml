@@ -1,0 +1,9 @@
+version: 1
+sources:
+  denton: {mode: list, host: denton.tx.publicsearch.us}
+datasets:
+  denton: {sources: [denton]}
+transforms:
+  mortgage_denton: {dataset: denton}
+publications:
+  Mortgage: [mortgage_denton]
