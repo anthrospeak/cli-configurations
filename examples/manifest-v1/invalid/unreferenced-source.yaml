@@ -1,0 +1,12 @@
+# expected-error: SEMANTIC_UNREFERENCED_SOURCE
+# Every declared source must be referenced by at least one dataset (no hidden fallbacks).
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+  backup_assessor: {mode: direct, host: backup.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

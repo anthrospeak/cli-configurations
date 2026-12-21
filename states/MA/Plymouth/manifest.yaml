@@ -1,0 +1,33 @@
+version: 1
+sources:
+  arcgisserver:
+    mode: direct
+    host: arcgisserver.digital.mass.gov
+  plymouth_ma:
+    mode: list
+    host: plymouth-ma.gov
+datasets:
+  arcgisserver:
+    sources:
+    - arcgisserver
+  plymouth_ma:
+    sources:
+    - plymouth_ma
+transforms:
+  county_arcgisserver:
+    dataset: arcgisserver
+  sales_history_arcgisserver:
+    dataset: arcgisserver
+  tax_arcgisserver:
+    dataset: arcgisserver
+  property_improvement_plymouth_ma:
+    dataset: plymouth_ma
+publications:
+  County:
+  - county_arcgisserver
+  Sales History:
+  - sales_history_arcgisserver
+  Tax:
+  - tax_arcgisserver
+  Property Improvement:
+  - property_improvement_plymouth_ma
