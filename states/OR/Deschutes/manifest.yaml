@@ -1,0 +1,17 @@
+version: 1
+sources:
+  taxlots: {mode: direct, host: services1.arcgis.com}
+  bend: {mode: list, host: services5.arcgis.com}
+datasets:
+  assessment: {sources: [taxlots]}
+  applications: {sources: [bend]}
+transforms:
+  county: {dataset: assessment}
+  tax: {dataset: assessment}
+  sales: {dataset: assessment}
+  permits: {dataset: applications}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [permits]
