@@ -1208,7 +1208,10 @@ export function record(pages, recordDate) {
   }
   if (cover) reading = coverParcel(reading, textsOf([pages[0]]))
   const all = textsOf(used.map((n) => pages[n - 1]))
-  const addresses = Object.values(textsOf(pages)).flatMap(collateralAddresses)
+  // Each address keeps the engine that read it: the handler judges each engine's reading alone.
+  const addresses = Object.entries(textsOf(pages)).flatMap(([engine, text]) =>
+    collateralAddresses(text).map((found) => ({ ...found, engine })),
+  )
   const result = finish(reading, recordDate, all)
   if (
     result.review.includes('engines disagree on loan_amount') ||
@@ -2111,9 +2114,18 @@ async function writeLoans(helpers, fips, loans) {
     fields.trustee_name ??= printedTrustee(pages)
     applyRiders(fields, pages)
     if (!addresses.length) throw Error('No recorded collateral address')
-    const results = addresses.map(({ line }) => normalizeAddress(line, loan.state, loan.county))
-    const address = results[0].address
-    if (!address || results.some((r) => !sameValue(address, r.address)))
+    const results = addresses.map((found) => ({
+      ...found,
+      ...normalizeAddress(found.line, loan.state, loan.county),
+    }))
+    // Each OCR engine reads the address on its own. When the address rules reject one engine's
+    // reading ("2 SAMPLE WAY, RALEIGH {CILY), NC 27601") and accept another's ("2 SAMPLE WAY,
+    // RALEIGH, NC 27601"), the rejected reading is ignored and the accepted one is used. With no
+    // accepted reading, or with accepted readings that differ, the mortgage is refused as before.
+    const rejected = new Set(results.filter((r) => !r.address).map((r) => r.engine))
+    const accepted = results.filter((r) => !rejected.has(r.engine))
+    const address = accepted[0]?.address
+    if (!address || accepted.some((r) => !sameValue(address, r.address)))
       throw Error('Missing or ambiguous Wake collateral street, unit or locality')
     const condo =
       fields.condominium_rider === true ||
@@ -2140,7 +2152,7 @@ async function writeLoans(helpers, fips, loans) {
       )
     )
       throw Error('No readable loan principal or conflicting credit limit')
-    const rec = { ...loan, ...fields, property_address: addresses[0].written }
+    const rec = { ...loan, ...fields, property_address: accepted[0].written }
     const loanName = 'loan_' + k
     const addressName = 'normalized_address_' + k
     await writeJson(loanName, toLoan(rec, fips))

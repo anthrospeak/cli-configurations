@@ -1,0 +1,29 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services_property_improvement:
+    mode: list
+    host: services.arcgis.com
+datasets:
+  services:
+    sources:
+    - services
+  services_property_improvement:
+    sources:
+    - services_property_improvement
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  property_improvement_services_property_improvement:
+    dataset: services_property_improvement
+publications:
+  County:
+  - county_services
+  Sales History:
+  - sales_history_services
+  Property Improvement:
+  - property_improvement_services_property_improvement
