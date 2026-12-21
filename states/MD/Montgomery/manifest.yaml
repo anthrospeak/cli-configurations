@@ -1,0 +1,54 @@
+version: 1
+sources:
+  mdgeodata:
+    mode: direct
+    host: mdgeodata.md.gov
+  opendata:
+    mode: direct
+    host: opendata.maryland.gov
+  data:
+    mode: list
+    host: data.montgomerycountymd.gov
+  opendata_property_improvement:
+    mode: list
+    host: opendata.maryland.gov
+datasets:
+  mdgeodata:
+    sources:
+    - mdgeodata
+  opendata:
+    sources:
+    - opendata
+  data:
+    sources:
+    - data
+  opendata_property_improvement:
+    sources:
+    - opendata_property_improvement
+transforms:
+  county_mdgeodata:
+    dataset: mdgeodata
+  sales_history_mdgeodata:
+    dataset: mdgeodata
+  county_opendata:
+    dataset: opendata
+  sales_history_opendata:
+    dataset: opendata
+  tax_opendata:
+    dataset: opendata
+  property_improvement_data:
+    dataset: data
+  property_improvement_opendata_property_improvement:
+    dataset: opendata_property_improvement
+publications:
+  County:
+  - county_mdgeodata
+  - county_opendata
+  Sales History:
+  - sales_history_mdgeodata
+  - sales_history_opendata
+  Tax:
+  - tax_opendata
+  Property Improvement:
+  - property_improvement_data
+  - property_improvement_opendata_property_improvement
