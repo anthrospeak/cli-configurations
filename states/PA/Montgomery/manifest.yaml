@@ -1,0 +1,35 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.montcopa.org
+  propertyrecords:
+    mode: direct
+    host: propertyrecords.montcopa.org
+datasets:
+  gis:
+    sources:
+    - gis
+  propertyrecords:
+    sources:
+    - propertyrecords
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_propertyrecords:
+    dataset: propertyrecords
+  sales_history_propertyrecords:
+    dataset: propertyrecords
+  tax_propertyrecords:
+    dataset: propertyrecords
+publications:
+  County:
+  - county_gis
+  - county_propertyrecords
+  Sales History:
+  - sales_history_gis
+  - sales_history_propertyrecords
+  Tax:
+  - tax_propertyrecords
