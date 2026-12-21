@@ -1,0 +1,14 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: services1.arcgis.com}
+  points: {mode: direct, host: services1.arcgis.com}
+  kc_permits: {mode: list, host: data.kcmo.org}
+datasets:
+  sites: {sources: [parcels, points], assemble: by_apn}
+  permits: {sources: [kc_permits]}
+transforms:
+  county: {dataset: sites}
+  permits: {dataset: permits}
+publications:
+  County: [county]
+  Property Improvement: [permits]
