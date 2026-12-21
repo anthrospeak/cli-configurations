@@ -1,0 +1,10 @@
+# expected-error: SEMANTIC_UNKNOWN_SOURCE
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor, missing_source], assemble: by_parcel}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
