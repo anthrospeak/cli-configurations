@@ -1,0 +1,29 @@
+version: 1
+sources:
+  madisonproperty:
+    mode: direct
+    host: madisonproperty.countygovservices.com
+  maps:
+    mode: direct
+    host: maps.madisonal.gov
+datasets:
+  madisonproperty:
+    sources:
+    - madisonproperty
+  maps:
+    sources:
+    - maps
+transforms:
+  county_madisonproperty:
+    dataset: madisonproperty
+  tax_madisonproperty:
+    dataset: madisonproperty
+  sales_history_maps:
+    dataset: maps
+publications:
+  County:
+  - county_madisonproperty
+  Tax:
+  - tax_madisonproperty
+  Sales History:
+  - sales_history_maps
