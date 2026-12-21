@@ -1,0 +1,19 @@
+version: 1
+sources:
+  gisdata: {mode: direct, host: gisdata.in.gov}
+  xsoft: {mode: direct, host: services5.arcgis.com}
+  permits: {mode: list, host: services5.arcgis.com}
+datasets:
+  parcels: {sources: [gisdata]}
+  assessments: {sources: [xsoft]}
+  permits: {sources: [permits]}
+transforms:
+  property: {dataset: parcels}
+  tax: {dataset: assessments}
+  sales: {dataset: assessments}
+  improvements: {dataset: permits}
+publications:
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [improvements]
