@@ -1,0 +1,25 @@
+version: 1
+sources:
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+  data:
+    mode: list
+    host: data.ca.gov
+datasets:
+  services9:
+    sources:
+    - services9
+  data:
+    sources:
+    - data
+transforms:
+  county_services9:
+    dataset: services9
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_services9
+  Property Improvement:
+  - property_improvement_data
