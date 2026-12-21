@@ -1,0 +1,33 @@
+version: 1
+sources:
+  esearch:
+    mode: direct
+    host: esearch.galvestoncad.org
+  services1:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  esearch:
+    sources:
+    - esearch
+  services1:
+    sources:
+    - services1
+transforms:
+  county_esearch:
+    dataset: esearch
+  sales_history_esearch:
+    dataset: esearch
+  tax_esearch:
+    dataset: esearch
+  property_improvement_services1:
+    dataset: services1
+publications:
+  County:
+  - county_esearch
+  Sales History:
+  - sales_history_esearch
+  Tax:
+  - tax_esearch
+  Property Improvement:
+  - property_improvement_services1
