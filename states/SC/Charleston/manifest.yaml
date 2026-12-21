@@ -1,0 +1,38 @@
+version: 1
+sources:
+  prcweb:
+    mode: direct
+    host: prcweb.charlestoncounty.org
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services_property_improvement:
+    mode: list
+    host: services.arcgis.com
+datasets:
+  prcweb:
+    sources:
+    - prcweb
+  services:
+    sources:
+    - services
+  services_property_improvement:
+    sources:
+    - services_property_improvement
+transforms:
+  county_prcweb:
+    dataset: prcweb
+  sales_history_prcweb:
+    dataset: prcweb
+  county_services:
+    dataset: services
+  property_improvement_services_property_improvement:
+    dataset: services_property_improvement
+publications:
+  County:
+  - county_prcweb
+  - county_services
+  Sales History:
+  - sales_history_prcweb
+  Property Improvement:
+  - property_improvement_services_property_improvement
