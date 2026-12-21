@@ -1,8 +1,14 @@
 // Ohio Geographically Referenced Information Program, Statewide Parcels Public View.
 const layer = 'https://services2.arcgis.com/MlJ0G8iWUyC7jAmu/arcgis/rest/services/OhioStatewidePacels_full_view/FeatureServer/0/query'
 const valid = id => typeof id === 'string' && /^(?!00)\d{2}[A-Z]\d{3}[A-Z0-9]\d{2}[A-Z0-9]{3}\d$/.test(id)
+// Limit the captured feature to the fields used for parcel evidence.
+// Mailing addresses and related contact fields have no role in situs.
+const fields = [
+  'OBJECTID', 'County', 'LocalParcelID', 'StateParcelID',
+  'StateLUC', 'SitusAddressAll', 'CAMADataSite', 'Shape__Area'
+]
 const query = id => ({
-  where: ["County='Lake' AND LocalParcelID='" + id + "'"], outFields: ['*'],
+  where: ["County='Lake' AND LocalParcelID='" + id + "'"], outFields: [fields.join(',')],
   returnGeometry: ['true'], returnCentroid: ['true'], outSR: ['4326'], f: ['json']
 })
 const invalid = /\b(?:UNASSIGNED|NOT NUMBERED|NOT PROVIDED|NOT KNOWN|NO NUMBER|NO HOUSE NUMBER|UNDEVELOPED|UNNAMED|UNK|UNKNOWN|NONE|NULL|UNDEFINED|UNAVAILABLE|UNDETERMINED|NONAME|NO NAME|NO STREET|NOT ASSIGNED|NOT AVAILABLE|NOT APPLICABLE|ADDRESS|SITUS|VACANT|MULTIPLE|VARIOUS|TEST|TBD|TBA|PENDING|INVALID|PLACEHOLDER|UNNUMBERED|N\/?A|PO BOX|P O BOX|MISSING|REDACTED|WITHHELD|UNSPECIFIED)\b/
@@ -58,7 +64,8 @@ function parcel(data, id) {
   if (!valid(id) || data.error || data.exceededTransferLimit || !Array.isArray(data.features) ||
       data.features.length !== 1) throw Error('Expected one complete Lake County parcel')
   const { attributes: a, centroid, geometry } = data.features[0]
-  if (a.County !== 'Lake' || a.LocalParcelID !== id || a.StateParcelID !== '39085-' + id ||
+  if (!a || Object.keys(a).some(k => !fields.includes(k)) ||
+      a.County !== 'Lake' || a.LocalParcelID !== id || a.StateParcelID !== '39085-' + id ||
       (a.CAMADataSite && a.CAMADataSite !== 'https://auditor.lakecountyohio.gov/Datalets/Datalet.aspx?UseSearch=no&pin=' + id))
     throw Error('Conflicting Lake County parcel identifiers')
   const address = situs(a.SitusAddressAll, /^550:|\bCONDO/i.test(a.StateLUC))
