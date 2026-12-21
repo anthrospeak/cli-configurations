@@ -1,0 +1,58 @@
+version: 1
+sources:
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+  thecountyrecorder:
+    mode: list
+    host: thecountyrecorder.com
+  buildstats:
+    mode: list
+    host: buildstats.com
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  parcelinquirytreasurer:
+    mode: direct
+    host: parcelinquirytreasurer.cochise.az.gov
+datasets:
+  services6:
+    sources:
+    - services6
+  thecountyrecorder:
+    sources:
+    - thecountyrecorder
+  buildstats:
+    sources:
+    - buildstats
+  realestatedataset:
+    sources:
+    - realestatedataset
+  parcelinquirytreasurer:
+    sources:
+    - parcelinquirytreasurer
+transforms:
+  county_services6:
+    dataset: services6
+  tax_services6:
+    dataset: services6
+  mortgage_thecountyrecorder:
+    dataset: thecountyrecorder
+  property_improvement_buildstats:
+    dataset: buildstats
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  tax_parcelinquirytreasurer:
+    dataset: parcelinquirytreasurer
+publications:
+  County:
+  - county_services6
+  Tax:
+  - tax_services6
+  - tax_parcelinquirytreasurer
+  Mortgage:
+  - mortgage_thecountyrecorder
+  Property Improvement:
+  - property_improvement_buildstats
+  Sales History:
+  - sales_history_realestatedataset
