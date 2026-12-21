@@ -1,0 +1,59 @@
+version: 1
+sources:
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  services1_tax:
+    mode: direct
+    host: services1.arcgis.com
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  tax1:
+    mode: direct
+    host: tax1.co.monmouth.nj.us
+datasets:
+  services1:
+    sources:
+    - services1
+  services1_tax:
+    sources:
+    - services1_tax
+  services2:
+    sources:
+    - services2
+  tax1:
+    sources:
+    - tax1
+transforms:
+  county_services1:
+    dataset: services1
+  sales_history_services1:
+    dataset: services1
+  tax_services1_tax:
+    dataset: services1_tax
+  county_services2:
+    dataset: services2
+  sales_history_services2:
+    dataset: services2
+  tax_services2:
+    dataset: services2
+  county_tax1:
+    dataset: tax1
+  tax_tax1:
+    dataset: tax1
+  sales_history_tax1:
+    dataset: tax1
+publications:
+  County:
+  - county_services1
+  - county_services2
+  - county_tax1
+  Sales History:
+  - sales_history_services1
+  - sales_history_services2
+  - sales_history_tax1
+  Tax:
+  - tax_services1_tax
+  - tax_services2
+  - tax_tax1
