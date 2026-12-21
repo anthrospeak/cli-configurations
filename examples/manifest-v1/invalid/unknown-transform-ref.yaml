@@ -1,0 +1,10 @@
+# expected-error: SEMANTIC_UNKNOWN_TRANSFORM
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property, missing_transform]
