@@ -1,0 +1,29 @@
+version: 1
+sources:
+  maps:
+    mode: direct
+    host: maps.lex-co.com
+  lex_co:
+    mode: direct
+    host: www.lex-co.com
+datasets:
+  maps:
+    sources:
+    - maps
+  lex_co:
+    sources:
+    - lex_co
+transforms:
+  county_maps:
+    dataset: maps
+  tax_maps:
+    dataset: maps
+  sales_history_lex_co:
+    dataset: lex_co
+publications:
+  County:
+  - county_maps
+  Tax:
+  - tax_maps
+  Sales History:
+  - sales_history_lex_co
