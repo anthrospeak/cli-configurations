@@ -1,0 +1,29 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  egweb:
+    mode: list
+    host: egweb.horrycounty.org
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  egweb:
+    sources:
+    - egweb
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  property_improvement_egweb:
+    dataset: egweb
+publications:
+  County:
+  - county_realestatedataset
+  Sales History:
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_egweb
