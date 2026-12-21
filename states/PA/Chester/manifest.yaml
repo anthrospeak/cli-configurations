@@ -1,0 +1,33 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  energovprod:
+    mode: list
+    host: energovprod.chesco.org
+datasets:
+  services:
+    sources:
+    - services
+  energovprod:
+    sources:
+    - energovprod
+transforms:
+  sales_history_services:
+    dataset: services
+  tax_services:
+    dataset: services
+  county_services:
+    dataset: services
+  property_improvement_energovprod:
+    dataset: energovprod
+publications:
+  Sales History:
+  - sales_history_services
+  Tax:
+  - tax_services
+  County:
+  - county_services
+  Property Improvement:
+  - property_improvement_energovprod
