@@ -1,0 +1,17 @@
+version: 1
+sources:
+  permits: {mode: list, host: data.cstx.gov}
+  assessor: {mode: direct, host: services5.arcgis.com}
+datasets:
+  issued: {sources: [permits]}
+  parcel: {sources: [assessor]}
+transforms:
+  permits: {dataset: issued}
+  property: {dataset: parcel}
+  tax: {dataset: parcel}
+  sales: {dataset: parcel}
+publications:
+  Property Improvement: [permits]
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
