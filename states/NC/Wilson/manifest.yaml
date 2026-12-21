@@ -1,0 +1,60 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.wilson-co.com
+  services:
+    mode: direct
+    host: services.nconemap.gov
+  wilsonnc:
+    mode: direct
+    host: wilsonnc.devnetwedge.com
+  rod:
+    mode: list
+    host: rod.wilson-co.com
+datasets:
+  gis:
+    sources:
+    - gis
+  services:
+    sources:
+    - services
+  wilsonnc:
+    sources:
+    - wilsonnc
+  rod:
+    sources:
+    - rod
+transforms:
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  county_gis:
+    dataset: gis
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  county_wilsonnc:
+    dataset: wilsonnc
+  sales_history_wilsonnc:
+    dataset: wilsonnc
+  tax_wilsonnc:
+    dataset: wilsonnc
+  mortgage_rod:
+    dataset: rod
+publications:
+  Sales History:
+  - sales_history_gis
+  - sales_history_services
+  - sales_history_wilsonnc
+  Tax:
+  - tax_gis
+  - tax_wilsonnc
+  County:
+  - county_gis
+  - county_services
+  - county_wilsonnc
+  Mortgage:
+  - mortgage_rod

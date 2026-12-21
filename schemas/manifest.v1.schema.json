@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/elephant-xyz/cli-configurations/main/schemas/manifest.v1.schema.json",
+  "title": "Elephant CLI County Configuration Manifest v1",
+  "description": "Declarative county pipeline manifest mapping sources, datasets, transforms, and publications under states/<ST>/<County_Name>/manifest.yaml. State and county are supplied by the directory path and must not be duplicated in the manifest.",
+  "type": "object",
+  "required": [
+    "version",
+    "sources",
+    "datasets",
+    "transforms",
+    "publications"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "version": {
+      "description": "Manifest schema version. Must be integer 1.",
+      "type": "integer",
+      "const": 1
+    },
+    "sources": {
+      "description": "Map of logical source IDs to source acquisition definitions. Each entry resolves deterministically to sources/<source_id>/prepare/handler.js.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/logicalId"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/source"
+      }
+    },
+    "datasets": {
+      "description": "Map of logical dataset IDs to dataset composition definitions.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/logicalId"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/dataset"
+      }
+    },
+    "transforms": {
+      "description": "Map of logical transform IDs to transform definitions. Each entry resolves deterministically to transforms/<transform_id>/handler.js.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/logicalId"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/transform"
+      }
+    },
+    "publications": {
+      "description": "Map of canonical CLI data group names (honoring spaces, e.g. 'Sales History', 'Property Improvement') to non-empty arrays of unique transform IDs.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/publicationGroup"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/publicationTransforms"
+      }
+    }
+  },
+  "$defs": {
+    "logicalId": {
+      "description": "Stable lowercase ASCII logical identifier starting with a letter, followed by letters, digits, underscores, or hyphens (1..64 characters). Structurally prevents path traversal and line breaks.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "not": {
+        "type": "string",
+        "pattern": "[\\r\\n]"
+      }
+    },
+    "hostname": {
+      "description": "Lowercase ASCII fully-qualified DNS hostname (at least two labels; no scheme, port, path, underscores, or line breaks). Must be a hostname, not a logical ID.",
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 253,
+      "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$",
+      "not": {
+        "type": "string",
+        "pattern": "[\\r\\n]"
+      }
+    },
+    "source": {
+      "description": "A single upstream acquisition source. No fallback or alternate sources are permitted.",
+      "type": "object",
+      "required": [
+        "mode",
+        "host"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "description": "Acquisition mode: direct (per-record direct fetch), list (date-range list plus per-record fetch), or bulk (batch/bulk acquisition).",
+          "type": "string",
+          "enum": [
+            "direct",
+            "list",
+            "bulk"
+          ]
+        },
+        "host": {
+          "$ref": "#/$defs/hostname"
+        }
+      }
+    },
+    "dataset": {
+      "description": "Logical dataset fed by one or more sources. Single-source datasets without assemble pass through the exact prepared archive unchanged. Multiple sources require an offline assembler.",
+      "type": "object",
+      "required": [
+        "sources"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sources": {
+          "description": "Ordered list of unique logical source IDs feeding this dataset.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/logicalId"
+          }
+        },
+        "assemble": {
+          "description": "Optional logical assembler ID resolving deterministically to assemblers/<assemble>/handler.js. Required when sources contains two or more entries; optional for single-source datasets such as bulk splitting.",
+          "$ref": "#/$defs/logicalId"
+        }
+      },
+      "if": {
+        "properties": {
+          "sources": {
+            "type": "array",
+            "minItems": 2
+          }
+        },
+        "required": [
+          "sources"
+        ]
+      },
+      "then": {
+        "required": [
+          "assemble"
+        ]
+      }
+    },
+    "transform": {
+      "description": "Offline single-archive transform consuming one dataset and feeding exactly one publication.",
+      "type": "object",
+      "required": [
+        "dataset"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "dataset": {
+          "description": "Single logical dataset ID consumed by this transform.",
+          "$ref": "#/$defs/logicalId"
+        }
+      }
+    },
+    "publicationGroup": {
+      "description": "Canonical CLI / Lexicon data group name using single spaces between words (e.g. 'County', 'Tax', 'Sales History', 'Property Improvement', 'Mortgage'). Legacy underscore folder spellings, line breaks, and reserved 'Seed' are not permitted.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*$",
+      "not": {
+        "type": "string",
+        "anyOf": [
+          {
+            "pattern": "[\\r\\n]"
+          },
+          {
+            "pattern": "^[Ss][Ee][Ee][Dd]$"
+          }
+        ]
+      }
+    },
+    "publicationTransforms": {
+      "description": "Non-empty list of unique logical transform IDs feeding this canonical county and data group publication.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/logicalId"
+      }
+    }
+  }
+}
