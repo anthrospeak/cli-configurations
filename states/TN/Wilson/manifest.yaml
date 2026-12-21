@@ -1,0 +1,44 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  tnmap:
+    mode: direct
+    host: tnmap.tn.gov
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services2:
+    sources:
+    - services2
+  tnmap:
+    sources:
+    - tnmap
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  sales_history_services2:
+    dataset: services2
+  tax_services2:
+    dataset: services2
+  county_services2:
+    dataset: services2
+  county_tnmap:
+    dataset: tnmap
+publications:
+  County:
+  - county_realestatedataset
+  - county_services2
+  - county_tnmap
+  Sales History:
+  - sales_history_realestatedataset
+  - sales_history_services2
+  Tax:
+  - tax_services2
