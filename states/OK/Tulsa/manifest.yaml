@@ -1,0 +1,33 @@
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.tulsacounty.org
+  tulsaok_energovweb:
+    mode: list
+    host: tulsaok-energovweb.tylerhost.net
+datasets:
+  assessor:
+    sources:
+    - assessor
+  tulsaok_energovweb:
+    sources:
+    - tulsaok_energovweb
+transforms:
+  county_assessor:
+    dataset: assessor
+  sales_history_assessor:
+    dataset: assessor
+  tax_assessor:
+    dataset: assessor
+  property_improvement_tulsaok_energovweb:
+    dataset: tulsaok_energovweb
+publications:
+  County:
+  - county_assessor
+  Sales History:
+  - sales_history_assessor
+  Tax:
+  - tax_assessor
+  Property Improvement:
+  - property_improvement_tulsaok_energovweb
