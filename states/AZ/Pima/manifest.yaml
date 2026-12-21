@@ -6,11 +6,31 @@ sources:
   treasurer:
     mode: direct
     host: www.to.pima.gov
+  recorder:
+    mode: list
+    host: pimacountyaz-web.tylerhost.net
+  permits:
+    mode: list
+    host: gis.tucsonaz.gov
+  sold_parcels:
+    mode: direct
+    host: services3.arcgis.com
 datasets:
   parcels:
-    sources: [gis]
+    sources:
+    - gis
   inquiries:
-    sources: [treasurer]
+    sources:
+    - treasurer
+  recorder:
+    sources:
+    - recorder
+  permits:
+    sources:
+    - permits
+  sold_parcels:
+    sources:
+    - sold_parcels
 transforms:
   property:
     dataset: parcels
@@ -18,7 +38,21 @@ transforms:
     dataset: parcels
   taxes:
     dataset: inquiries
+  recorder_record:
+    dataset: recorder
+  permits_record:
+    dataset: permits
+  sold_parcels_record:
+    dataset: sold_parcels
 publications:
-  County: [property]
-  Sales History: [sales]
-  Tax: [taxes]
+  County:
+  - property
+  Sales History:
+  - sales
+  - sold_parcels_record
+  Tax:
+  - taxes
+  Mortgage:
+  - recorder_record
+  Property Improvement:
+  - permits_record
