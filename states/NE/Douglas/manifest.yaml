@@ -1,0 +1,9 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: dcgis.org}
+datasets:
+  parcel: {sources: [parcels]}
+transforms:
+  property: {dataset: parcel}
+publications:
+  County: [property]
