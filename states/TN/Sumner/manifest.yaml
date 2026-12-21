@@ -1,0 +1,33 @@
+version: 1
+sources:
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+  cityofgallatintn_energovweb:
+    mode: list
+    host: cityofgallatintn-energovweb.tylerhost.net
+datasets:
+  services5:
+    sources:
+    - services5
+  cityofgallatintn_energovweb:
+    sources:
+    - cityofgallatintn_energovweb
+transforms:
+  county_services5:
+    dataset: services5
+  sales_history_services5:
+    dataset: services5
+  tax_services5:
+    dataset: services5
+  property_improvement_cityofgallatintn_energovweb:
+    dataset: cityofgallatintn_energovweb
+publications:
+  County:
+  - county_services5
+  Sales History:
+  - sales_history_services5
+  Tax:
+  - tax_services5
+  Property Improvement:
+  - property_improvement_cityofgallatintn_energovweb
