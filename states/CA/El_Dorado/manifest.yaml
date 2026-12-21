@@ -1,0 +1,33 @@
+version: 1
+sources:
+  portal:
+    mode: direct
+    host: portal.edcgov.us
+  eldoradocounty:
+    mode: list
+    host: www.eldoradocounty.ca.gov
+datasets:
+  portal:
+    sources:
+    - portal
+  eldoradocounty:
+    sources:
+    - eldoradocounty
+transforms:
+  county_portal:
+    dataset: portal
+  sales_history_portal:
+    dataset: portal
+  tax_portal:
+    dataset: portal
+  property_improvement_eldoradocounty:
+    dataset: eldoradocounty
+publications:
+  County:
+  - county_portal
+  Sales History:
+  - sales_history_portal
+  Tax:
+  - tax_portal
+  Property Improvement:
+  - property_improvement_eldoradocounty
