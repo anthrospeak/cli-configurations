@@ -1,0 +1,54 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gisdata:
+    mode: direct
+    host: gisdata.in.gov
+  secure2:
+    mode: direct
+    host: secure2.hamiltoncounty.in.gov
+  hamiltoncounty:
+    mode: list
+    host: www.hamiltoncounty.in.gov
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gisdata:
+    sources:
+    - gisdata
+  secure2:
+    sources:
+    - secure2
+  hamiltoncounty:
+    sources:
+    - hamiltoncounty
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gisdata:
+    dataset: gisdata
+  county_secure2:
+    dataset: secure2
+  sales_history_secure2:
+    dataset: secure2
+  tax_secure2:
+    dataset: secure2
+  property_improvement_hamiltoncounty:
+    dataset: hamiltoncounty
+publications:
+  County:
+  - county_datasets_server
+  - county_gisdata
+  - county_secure2
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_secure2
+  Tax:
+  - tax_secure2
+  Property Improvement:
+  - property_improvement_hamiltoncounty
