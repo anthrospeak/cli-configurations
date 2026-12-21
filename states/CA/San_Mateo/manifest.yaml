@@ -1,0 +1,38 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services:
+    mode: direct
+    host: services.arcgis.com
+  data:
+    mode: list
+    host: data.ca.gov
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services:
+    sources:
+    - services
+  data:
+    sources:
+    - data
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  county_services:
+    dataset: services
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_realestatedataset
+  - county_services
+  Sales History:
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_data
