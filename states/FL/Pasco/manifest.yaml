@@ -1,13 +1,43 @@
 version: 1
 sources:
-  appraiser: {mode: direct, host: search.pascopa.com}
+  appraiser:
+    mode: direct
+    host: search.pascopa.com
+  recorder:
+    mode: list
+    host: app.pascoclerk.com
+  permits:
+    mode: list
+    host: aca-prod.accela.com
 datasets:
-  parcels: {sources: [appraiser]}
+  parcels:
+    sources:
+    - appraiser
+  recorder:
+    sources:
+    - recorder
+  permits:
+    sources:
+    - permits
 transforms:
-  county: {dataset: parcels}
-  tax: {dataset: parcels}
-  sales_history: {dataset: parcels}
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+  sales_history:
+    dataset: parcels
+  recorder_record:
+    dataset: recorder
+  permits_record:
+    dataset: permits
 publications:
-  County: [county]
-  Tax: [tax]
-  Sales History: [sales_history]
+  County:
+  - county
+  Tax:
+  - tax
+  Sales History:
+  - sales_history
+  Mortgage:
+  - recorder_record
+  Property Improvement:
+  - permits_record
