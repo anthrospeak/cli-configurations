@@ -1,0 +1,39 @@
+version: 1
+sources:
+  parcelsearch:
+    mode: direct
+    host: parcelsearch.arapahoegov.com
+  ags:
+    mode: list
+    host: ags.auroragov.org
+  taxsearch:
+    mode: direct
+    host: taxsearch.arapahoegov.com
+datasets:
+  parcelsearch:
+    sources:
+    - parcelsearch
+  ags:
+    sources:
+    - ags
+  taxsearch:
+    sources:
+    - taxsearch
+transforms:
+  county_parcelsearch:
+    dataset: parcelsearch
+  sales_history_parcelsearch:
+    dataset: parcelsearch
+  property_improvement_ags:
+    dataset: ags
+  tax_taxsearch:
+    dataset: taxsearch
+publications:
+  County:
+  - county_parcelsearch
+  Sales History:
+  - sales_history_parcelsearch
+  Property Improvement:
+  - property_improvement_ags
+  Tax:
+  - tax_taxsearch
