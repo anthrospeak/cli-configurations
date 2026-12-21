@@ -1,0 +1,18 @@
+version: 1
+sources:
+  boundaries: {mode: direct, host: services1.arcgis.com}
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  clinton: {mode: direct, host: tennesseetrustee.org}
+datasets:
+  parcels: {sources: [boundaries]}
+  records: {sources: [snapshot]}
+  receipts: {sources: [clinton]}
+transforms:
+  boundary: {dataset: parcels}
+  property: {dataset: records}
+  sales: {dataset: records}
+  tax: {dataset: receipts}
+publications:
+  County: [boundary, property]
+  Tax: [tax]
+  Sales History: [sales]
