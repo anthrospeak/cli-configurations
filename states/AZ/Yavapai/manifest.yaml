@@ -1,0 +1,43 @@
+version: 1
+sources:
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  yavapaicountyaz_recorder:
+    mode: list
+    host: yavapaicountyaz-recorder.tylerhost.net
+  services1_property_improvement:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  services1:
+    sources:
+    - services1
+  yavapaicountyaz_recorder:
+    sources:
+    - yavapaicountyaz_recorder
+  services1_property_improvement:
+    sources:
+    - services1_property_improvement
+transforms:
+  county_services1:
+    dataset: services1
+  tax_services1:
+    dataset: services1
+  sales_history_services1_sales_history:
+    dataset: services1
+  mortgage_yavapaicountyaz_recorder:
+    dataset: yavapaicountyaz_recorder
+  property_improvement_services1_property_improvement:
+    dataset: services1_property_improvement
+publications:
+  County:
+  - county_services1
+  Tax:
+  - tax_services1
+  Sales History:
+  - sales_history_services1_sales_history
+  Mortgage:
+  - mortgage_yavapaicountyaz_recorder
+  Property Improvement:
+  - property_improvement_services1_property_improvement
