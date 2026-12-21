@@ -1,0 +1,48 @@
+version: 1
+sources:
+  bastroptx_search:
+    mode: direct
+    host: bastroptx-search.gsacorp.io
+  services:
+    mode: direct
+    host: services.arcgis.com
+  cc:
+    mode: list
+    host: cc.co.bastrop.tx.us
+datasets:
+  bastroptx_search:
+    sources:
+    - bastroptx_search
+  services:
+    sources:
+    - services
+  cc:
+    sources:
+    - cc
+transforms:
+  county_bastroptx_search:
+    dataset: bastroptx_search
+  sales_history_bastroptx_search:
+    dataset: bastroptx_search
+  tax_bastroptx_search:
+    dataset: bastroptx_search
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  tax_services:
+    dataset: services
+  mortgage_cc:
+    dataset: cc
+publications:
+  County:
+  - county_bastroptx_search
+  - county_services
+  Sales History:
+  - sales_history_bastroptx_search
+  - sales_history_services
+  Tax:
+  - tax_bastroptx_search
+  - tax_services
+  Mortgage:
+  - mortgage_cc
