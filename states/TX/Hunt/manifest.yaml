@@ -1,0 +1,56 @@
+version: 1
+sources:
+  esearch:
+    mode: direct
+    host: esearch.hctax.info
+  prod_container:
+    mode: direct
+    host: prod-container.trueprodigyapi.com
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services3:
+    mode: direct
+    host: services3.arcgis.com
+datasets:
+  esearch:
+    sources:
+    - esearch
+  prod_container:
+    sources:
+    - prod_container
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services3:
+    sources:
+    - services3
+transforms:
+  county_esearch:
+    dataset: esearch
+  tax_esearch:
+    dataset: esearch
+  county_prod_container:
+    dataset: prod_container
+  sales_history_prod_container:
+    dataset: prod_container
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  county_services3:
+    dataset: services3
+  sales_history_services3:
+    dataset: services3
+publications:
+  County:
+  - county_esearch
+  - county_prod_container
+  - county_realestatedataset
+  - county_services3
+  Tax:
+  - tax_esearch
+  Sales History:
+  - sales_history_prod_container
+  - sales_history_realestatedataset
+  - sales_history_services3
