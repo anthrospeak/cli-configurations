@@ -1,0 +1,48 @@
+version: 1
+sources:
+  enterprise:
+    mode: direct
+    host: enterprise.gisdata.mn.gov
+  maps:
+    mode: direct
+    host: maps.co.ramsey.mn.us
+  services1:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  enterprise:
+    sources:
+    - enterprise
+  maps:
+    sources:
+    - maps
+  services1:
+    sources:
+    - services1
+transforms:
+  sales_history_enterprise:
+    dataset: enterprise
+  tax_enterprise:
+    dataset: enterprise
+  county_enterprise:
+    dataset: enterprise
+  sales_history_maps:
+    dataset: maps
+  tax_maps:
+    dataset: maps
+  county_maps:
+    dataset: maps
+  property_improvement_services1:
+    dataset: services1
+publications:
+  Sales History:
+  - sales_history_enterprise
+  - sales_history_maps
+  Tax:
+  - tax_enterprise
+  - tax_maps
+  County:
+  - county_enterprise
+  - county_maps
+  Property Improvement:
+  - property_improvement_services1
