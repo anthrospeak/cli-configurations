@@ -1,0 +1,39 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.berkeleycountysc.gov
+  search:
+    mode: list
+    host: search.berkeleydeeds.com
+  berkeleycountysc:
+    mode: list
+    host: berkeleycountysc.gov
+datasets:
+  gis:
+    sources:
+    - gis
+  search:
+    sources:
+    - search
+  berkeleycountysc:
+    sources:
+    - berkeleycountysc
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  mortgage_search:
+    dataset: search
+  property_improvement_berkeleycountysc:
+    dataset: berkeleycountysc
+publications:
+  County:
+  - county_gis
+  Sales History:
+  - sales_history_gis
+  Mortgage:
+  - mortgage_search
+  Property Improvement:
+  - property_improvement_berkeleycountysc
