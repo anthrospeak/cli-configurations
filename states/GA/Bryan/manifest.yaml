@@ -1,0 +1,29 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  evolvepublic:
+    mode: list
+    host: evolvepublic.infovisionsoftware.com
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  evolvepublic:
+    sources:
+    - evolvepublic
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  property_improvement_evolvepublic:
+    dataset: evolvepublic
+publications:
+  County:
+  - county_datasets_server
+  Sales History:
+  - sales_history_datasets_server
+  Property Improvement:
+  - property_improvement_evolvepublic
