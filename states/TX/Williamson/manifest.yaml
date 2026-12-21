@@ -1,0 +1,49 @@
+version: 1
+sources:
+  search:
+    mode: direct
+    host: search.wcad.org
+  williamsoncountytx_web:
+    mode: list
+    host: williamsoncountytx-web.tylerhost.net
+  data:
+    mode: list
+    host: data.wcad.org
+  tax:
+    mode: direct
+    host: tax.wilcotx.gov
+datasets:
+  search:
+    sources:
+    - search
+  williamsoncountytx_web:
+    sources:
+    - williamsoncountytx_web
+  data:
+    sources:
+    - data
+  tax:
+    sources:
+    - tax
+transforms:
+  county_search:
+    dataset: search
+  sales_history_search:
+    dataset: search
+  mortgage_williamsoncountytx_web:
+    dataset: williamsoncountytx_web
+  property_improvement_data:
+    dataset: data
+  tax_tax:
+    dataset: tax
+publications:
+  County:
+  - county_search
+  Sales History:
+  - sales_history_search
+  Mortgage:
+  - mortgage_williamsoncountytx_web
+  Property Improvement:
+  - property_improvement_data
+  Tax:
+  - tax_tax
