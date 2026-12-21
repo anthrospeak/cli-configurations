@@ -1106,7 +1106,7 @@ export function record(pages, recordDate) {
     isCoverSheet(pages[0].vision ?? pages[0].livetext ?? pages[0].tesseract ?? '')
   const all = textsOf(cover ? pages.slice(1) : pages)
   const addresses = ['vision', 'livetext', 'tesseract'].flatMap((engine) =>
-    propertyCandidates(pages.map((p) => p[engine] ?? '').join('\n')),
+    propertyCandidates(pages.map((p) => p[engine] ?? '').join('\n')).map((c) => ({ ...c, engine })),
   )
   return { ...finish(read(all), recordDate, all), addresses }
 }
@@ -2007,11 +2007,15 @@ function readViewer(input, text, pdf) {
 
 function collateral(addresses, fields, pages, doc) {
   if (!addresses.length) throw Error('No property address on the mortgage pages')
-  const results = addresses.map(({ line }) => {
-    const parsed = normalizeAddress(line, 'TX')
-    if (!parsed.address) throw Error('Unverified property address: ' + parsed.reason)
-    return parsed.address
-  })
+  // One OCR engine may misread the address ("2 SAMPLE WAY, DENTON [Cily), TEXAS 76201" does not
+  // parse) where another read it well. An engine with an address that does not parse is ignored
+  // when another engine's addresses all parse; with no such engine the first failure refuses the
+  // mortgage. Readings that parse and differ still conflict.
+  const readings = addresses.map((a) => ({ ...a, ...normalizeAddress(a.line, 'TX') }))
+  const failed = readings.filter((a) => !a.address)
+  const valid = readings.filter((a) => !failed.some((f) => f.engine === a.engine))
+  if (!valid.length) throw Error('Unverified property address: ' + failed[0].reason)
+  const results = valid.map((a) => a.address)
   const address = results[0]
   if (!results.every((a) => sameValue(a, address)))
     throw Error('Conflicting property addresses or units on the mortgage')
@@ -2044,7 +2048,7 @@ function collateral(addresses, fields, pages, doc) {
     /\b(?:Denton County|County of Denton)\b/i.test(fields.legal_description ?? '')
   )
     address.county_name = 'Denton'
-  return address
+  return { address, written: valid[0].written }
 }
 
 export async function handler(helpers) {
@@ -2075,7 +2079,7 @@ export async function handler(helpers) {
   ))
     if (parseDate(m[1]) !== recordDate) throw Error('Conflicting printed recording date')
   const { fields, addresses, checks } = record(pages, recordDate)
-  const address = collateral(addresses, fields, pages, doc)
+  const { address, written } = collateral(addresses, fields, pages, doc)
   if (checks.amount_words === 'fail') fields.loan_amount = fields.note_amount = null
   const grantors = (doc.parties ?? [])
     .filter((p) => p.type?.toUpperCase() === 'GRANTOR' && typeof p.name === 'string')
@@ -2090,7 +2094,7 @@ export async function handler(helpers) {
   const borrowers = (fields.borrower_names ?? [])
     .filter((n) => grantors.some((g) => tokens(n) === tokens(g)))
   const loan = toLoan(
-    { ...fields, property_address: addresses[0].written, instrumentNumber, recordDate },
+    { ...fields, property_address: written, instrumentNumber, recordDate },
     '48121',
   )
   if (borrowers.length !== fields.borrower_names?.length) loan.borrower_count = null

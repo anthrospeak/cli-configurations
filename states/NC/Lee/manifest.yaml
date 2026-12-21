@@ -1,0 +1,33 @@
+version: 1
+sources:
+  taxaccess:
+    mode: direct
+    host: taxaccess.leecountync.gov
+  sanfordnc:
+    mode: list
+    host: www.sanfordnc.net
+datasets:
+  taxaccess:
+    sources:
+    - taxaccess
+  sanfordnc:
+    sources:
+    - sanfordnc
+transforms:
+  county_taxaccess:
+    dataset: taxaccess
+  sales_history_taxaccess:
+    dataset: taxaccess
+  tax_taxaccess:
+    dataset: taxaccess
+  property_improvement_sanfordnc:
+    dataset: sanfordnc
+publications:
+  County:
+  - county_taxaccess
+  Sales History:
+  - sales_history_taxaccess
+  Tax:
+  - tax_taxaccess
+  Property Improvement:
+  - property_improvement_sanfordnc
