@@ -1,0 +1,19 @@
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: app1.pinal.gov
+datasets:
+  parcels:
+    sources: [assessor]
+transforms:
+  property:
+    dataset: parcels
+  taxes:
+    dataset: parcels
+  sales:
+    dataset: parcels
+publications:
+  County: [property]
+  Tax: [taxes]
+  Sales History: [sales]
