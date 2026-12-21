@@ -1,0 +1,57 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.wacotx.gov
+  prod_container:
+    mode: direct
+    host: prod-container.trueprodigyapi.com
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  mclennancountytx_web:
+    mode: list
+    host: mclennancountytx-web.tylerhost.net
+datasets:
+  gis:
+    sources:
+    - gis
+  prod_container:
+    sources:
+    - prod_container
+  realestatedataset:
+    sources:
+    - realestatedataset
+  mclennancountytx_web:
+    sources:
+    - mclennancountytx_web
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  county_prod_container:
+    dataset: prod_container
+  sales_history_prod_container:
+    dataset: prod_container
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  mortgage_mclennancountytx_web:
+    dataset: mclennancountytx_web
+publications:
+  County:
+  - county_gis
+  - county_prod_container
+  - county_realestatedataset
+  Sales History:
+  - sales_history_gis
+  - sales_history_prod_container
+  - sales_history_realestatedataset
+  Tax:
+  - tax_gis
+  Mortgage:
+  - mortgage_mclennancountytx_web
