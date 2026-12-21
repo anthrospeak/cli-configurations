@@ -3,10 +3,14 @@ sources:
   appraiser:
     mode: direct
     host: www.lakecopropappr.com
+  clerk:
+    mode: list
+    host: officialrecords.lakecountyclerk.org
 datasets:
   parcels:
-    sources:
-    - appraiser
+    sources: [appraiser]
+  instruments:
+    sources: [clerk]
 transforms:
   property:
     dataset: parcels
@@ -14,10 +18,10 @@ transforms:
     dataset: parcels
   sales:
     dataset: parcels
+  mortgage:
+    dataset: instruments
 publications:
-  County:
-  - property
-  Tax:
-  - taxes
-  Sales History:
-  - sales
+  County: [property]
+  Tax: [taxes]
+  Sales History: [sales]
+  Mortgage: [mortgage]
