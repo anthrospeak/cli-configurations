@@ -1,0 +1,33 @@
+version: 1
+sources:
+  taxweb:
+    mode: direct
+    host: taxweb.iredellcountync.gov
+  selfservice:
+    mode: list
+    host: selfservice.iredellcountync.gov
+datasets:
+  taxweb:
+    sources:
+    - taxweb
+  selfservice:
+    sources:
+    - selfservice
+transforms:
+  county_taxweb:
+    dataset: taxweb
+  sales_history_taxweb:
+    dataset: taxweb
+  tax_taxweb:
+    dataset: taxweb
+  property_improvement_selfservice:
+    dataset: selfservice
+publications:
+  County:
+  - county_taxweb
+  Sales History:
+  - sales_history_taxweb
+  Tax:
+  - tax_taxweb
+  Property Improvement:
+  - property_improvement_selfservice
