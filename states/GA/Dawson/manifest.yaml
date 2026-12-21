@@ -1,0 +1,39 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  dawsoncountyga:
+    mode: list
+    host: www.dawsoncountyga.gov
+  dawsoncountyga_tax:
+    mode: direct
+    host: www.dawsoncountyga.gov
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  dawsoncountyga:
+    sources:
+    - dawsoncountyga
+  dawsoncountyga_tax:
+    sources:
+    - dawsoncountyga_tax
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  property_improvement_dawsoncountyga:
+    dataset: dawsoncountyga
+  tax_dawsoncountyga_tax:
+    dataset: dawsoncountyga_tax
+publications:
+  County:
+  - county_datasets_server
+  Sales History:
+  - sales_history_datasets_server
+  Property Improvement:
+  - property_improvement_dawsoncountyga
+  Tax:
+  - tax_dawsoncountyga_tax
