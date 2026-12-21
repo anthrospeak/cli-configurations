@@ -1,0 +1,23 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: map.polkflpa.gov
+datasets:
+  parcels:
+    sources:
+    - gis
+transforms:
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+  sales_history:
+    dataset: parcels
+publications:
+  County:
+  - county
+  Tax:
+  - tax
+  Sales History:
+  - sales_history
