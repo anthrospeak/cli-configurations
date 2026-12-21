@@ -1,0 +1,25 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  rockdale:
+    mode: list
+    host: rockdale.onlinegovt.com
+datasets:
+  services:
+    sources:
+    - services
+  rockdale:
+    sources:
+    - rockdale
+transforms:
+  county_services:
+    dataset: services
+  property_improvement_rockdale:
+    dataset: rockdale
+publications:
+  County:
+  - county_services
+  Property Improvement:
+  - property_improvement_rockdale
