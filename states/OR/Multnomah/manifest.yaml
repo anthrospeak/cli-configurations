@@ -1,0 +1,33 @@
+version: 1
+sources:
+  www3:
+    mode: direct
+    host: www3.multco.us
+  portlandmaps:
+    mode: list
+    host: www.portlandmaps.com
+datasets:
+  www3:
+    sources:
+    - www3
+  portlandmaps:
+    sources:
+    - portlandmaps
+transforms:
+  sales_history_www3:
+    dataset: www3
+  tax_www3:
+    dataset: www3
+  county_www3:
+    dataset: www3
+  property_improvement_portlandmaps:
+    dataset: portlandmaps
+publications:
+  Sales History:
+  - sales_history_www3
+  Tax:
+  - tax_www3
+  County:
+  - county_www3
+  Property Improvement:
+  - property_improvement_portlandmaps
