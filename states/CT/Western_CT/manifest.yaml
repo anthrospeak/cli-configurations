@@ -1,0 +1,42 @@
+version: 1
+sources:
+  services3:
+    mode: direct
+    host: services3.arcgis.com
+  bethel_ct:
+    mode: list
+    host: bethel-ct.gov
+  gis:
+    mode: direct
+    host: gis.vgsi.com
+datasets:
+  services3:
+    sources:
+    - services3
+  bethel_ct:
+    sources:
+    - bethel_ct
+  gis:
+    sources:
+    - gis
+transforms:
+  county_services3:
+    dataset: services3
+  sales_history_services3:
+    dataset: services3
+  property_improvement_bethel_ct:
+    dataset: bethel_ct
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+publications:
+  County:
+  - county_services3
+  Sales History:
+  - sales_history_services3
+  - sales_history_gis
+  Property Improvement:
+  - property_improvement_bethel_ct
+  Tax:
+  - tax_gis

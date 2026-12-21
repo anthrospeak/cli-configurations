@@ -133,6 +133,7 @@ function documentTerms(pages, fields) {
   const dueDates = new Set();
   const lenders = new Set();
   let verified = false;
+  let invalid = null;
   for (const engine of ['vision', 'livetext', 'tesseract']) {
     if (!pages[0]?.[engine]) continue;
     const stamp = pages[0][engine].slice(0, 1400).replace(/\s+/g, ' ');
@@ -182,8 +183,16 @@ function documentTerms(pages, fields) {
     }
     const sitePattern =
       /\b(?:which (?:currently )?has the address of|property address\s*[:#]|(?:mortgaged )?property (?:is )?commonly known as\s*:?)\s*(\d[^:;]{3,105}?),\s*([a-z][a-z .'-]{1,45}?),?\s+(?:Florida|FL\.?)\s+(3[34]\d{3}(?:-\d{4})?)\b/gi;
+    // A reading whose address does not validate (one engine reads "2 SAMPLE WAY [SLREET]") is
+    // ignored when another reading validates; its error is thrown only if none does.
     for (const m of flat.matchAll(sitePattern)) {
-      const site = address(m[1].trim().toUpperCase(), m[2].trim().toUpperCase() + ' FL ' + m[3]);
+      let site;
+      try {
+        site = address(m[1].trim().toUpperCase(), m[2].trim().toUpperCase() + ' FL ' + m[3]);
+      } catch (e) {
+        invalid = invalid || e;
+        continue;
+      }
       const printed = m[0].slice(m[0].indexOf(m[1]));
       locations.set(JSON.stringify(site), { site, printed });
     }
@@ -203,6 +212,7 @@ function documentTerms(pages, fields) {
     if (lender) lenders.add(lender[1].trim());
     verified = true;
   }
+  if (invalid && !locations.size) throw invalid;
   if (!verified) throw Error('Missing Pasco recording stamp, date or mortgage title');
   if (principal.size !== 1) throw Error('Missing or conflicting original mortgage principal');
   if (locations.size !== 1) throw Error('Missing or conflicting mortgage property address');
