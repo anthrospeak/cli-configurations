@@ -1,0 +1,22 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: services1.arcgis.com}
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  assessments: {mode: direct, host: co-mchenry-il.smartgovcommunity.com}
+  permits: {mode: list, host: co-mchenry-il.smartgovcommunity.com}
+datasets:
+  parcels: {sources: [parcels]}
+  records: {sources: [snapshot]}
+  assessments: {sources: [assessments]}
+  permits: {sources: [permits]}
+transforms:
+  gis: {dataset: parcels}
+  property: {dataset: records}
+  sales: {dataset: records}
+  tax: {dataset: assessments}
+  improvements: {dataset: permits}
+publications:
+  County: [gis, property]
+  Sales History: [sales]
+  Tax: [tax]
+  Property Improvement: [improvements]
