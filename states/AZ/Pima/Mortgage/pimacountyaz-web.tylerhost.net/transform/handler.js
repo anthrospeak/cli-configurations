@@ -1053,7 +1053,11 @@ function read(texts) {
     if (order.length === 2 && !isBlank(a) && !isBlank(b) && !sameValue(a, b))
       review.push('engines disagree on ' + name)
   }
-  return { fields, sources, review }
+  // Each engine's own reading of the property address: the handler saves one that is valid.
+  const addresses = {}
+  for (const e of order)
+    if (!isBlank(results[e].property_address)) addresses[e] = results[e].property_address
+  return { fields, sources, review, addresses }
 }
 function needsNextPage(reading) {
   return nextPageFields.some((f) => isBlank(reading.fields[f]))
@@ -1061,15 +1065,18 @@ function needsNextPage(reading) {
 function readWithNextPage(reading, texts) {
   const fields = { ...reading.fields }
   const sources = { ...reading.sources }
+  const addresses = { ...reading.addresses }
   for (const engine of engineOrder(texts)) {
     const again = extract(texts[engine])
+    if (isBlank(addresses[engine]) && !isBlank(again.property_address))
+      addresses[engine] = again.property_address
     for (const f of nextPageFields)
       if (isBlank(fields[f]) && !isBlank(again[f])) {
         fields[f] = again[f]
         sources[f] = engine
       }
   }
-  return { fields, sources, review: [...reading.review] }
+  return { fields, sources, review: [...reading.review], addresses }
 }
 function coverParcel(reading, texts) {
   if (reading.fields.parcel_id) return reading
@@ -1080,6 +1087,7 @@ function coverParcel(reading, texts) {
         fields: { ...reading.fields, parcel_id: id },
         sources: { ...reading.sources, parcel_id: engine },
         review: [...reading.review],
+        addresses: reading.addresses,
       }
   }
   return reading
@@ -1124,7 +1132,7 @@ function finish(reading, recordDate, texts) {
     Object.values(texts).filter((t) => typeof t === 'string'),
     recordDate,
   )
-  return { fields, sources: reading.sources, review, checks }
+  return { fields, sources: reading.sources, review, checks, addresses: reading.addresses }
 }
 function textsOf(pages) {
   const texts = {}
@@ -1270,7 +1278,7 @@ async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelations
     /^(?:RELEASE|ASSIGNMENT|MODIFICATION|RECONVEYANCE)\b/im.test(text.slice(0, title.index))
   )
     throw Error('No readable security instrument title')
-  const { fields, checks } = record(pages, recordDate)
+  const { fields, checks, addresses } = record(pages, recordDate)
   // A credit clause may occur after the definition pages or be clear to only one engine.
   if (
     pages.some((page) =>
@@ -1312,17 +1320,33 @@ async function handler({ input, readCaptureBytes, ocr, writeJson, writeRelations
   fields.parcel_id = [...ids][0] ?? null
   if (!/\bProperty Address\b|Real Property or its address is commonly known as/i.test(text))
     throw Error('Missing collateral designation')
-  const address = toAddress(fields.property_address, { state: 'AZ', county: 'Pima' })
-  if (
-    address.state_code !== 'AZ' ||
-    !address.street_number ||
-    !address.street_name ||
-    !address.city_name ||
-    !address.postal_code ||
-    /\b(?:UNKNOWN|NONE|TBD|UNASSIGNED)\b/.test(address.street_name)
-  ) {
-    throw Error('Review the collateral address in the recorded instrument')
+  // Each engine reads the property address on its own. When the reading used so far is not a
+  // valid address and another engine's reading is, save the valid one: one engine may read a
+  // caption into the city, as in `2 SAMPLE WAY, TUCSON [CLTY), AZ 85700`. When no reading is
+  // valid, refuse with the failure of the first one.
+  let address = null
+  let failure = null
+  for (const printed of [fields.property_address, ...Object.values(addresses)]) {
+    try {
+      const parsed = toAddress(printed, { state: 'AZ', county: 'Pima' })
+      if (
+        parsed.state_code !== 'AZ' ||
+        !parsed.street_number ||
+        !parsed.street_name ||
+        !parsed.city_name ||
+        !parsed.postal_code ||
+        /\b(?:UNKNOWN|NONE|TBD|UNASSIGNED)\b/.test(parsed.street_name)
+      ) {
+        throw Error('Review the collateral address in the recorded instrument')
+      }
+      address = parsed
+      fields.property_address = printed
+      break
+    } catch (e) {
+      failure = failure ?? e
+    }
   }
+  if (!address) throw failure
   const loan = toLoan({ ...fields, instrumentNumber, recordDate }, '04019')
   if (!loan.loan_amount && !loan.lender_name) throw Error('No readable principal or lender')
   await writeJson('loan', loan)

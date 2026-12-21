@@ -1,0 +1,51 @@
+version: 1
+sources:
+  phl:
+    mode: direct
+    host: phl.carto.com
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services_sales_history:
+    mode: direct
+    host: services.arcgis.com
+  phl_property_improvement:
+    mode: list
+    host: phl.carto.com
+datasets:
+  phl:
+    sources:
+    - phl
+  services:
+    sources:
+    - services
+  services_sales_history:
+    sources:
+    - services_sales_history
+  phl_property_improvement:
+    sources:
+    - phl_property_improvement
+transforms:
+  county_phl:
+    dataset: phl
+  tax_phl_tax:
+    dataset: phl
+  sales_history_phl_sales_history:
+    dataset: phl
+  county_services:
+    dataset: services
+  sales_history_services_sales_history:
+    dataset: services_sales_history
+  property_improvement_phl_property_improvement:
+    dataset: phl_property_improvement
+publications:
+  County:
+  - county_phl
+  - county_services
+  Tax:
+  - tax_phl_tax
+  Sales History:
+  - sales_history_phl_sales_history
+  - sales_history_services_sales_history
+  Property Improvement:
+  - property_improvement_phl_property_improvement
