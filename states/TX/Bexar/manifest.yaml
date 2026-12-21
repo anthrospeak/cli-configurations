@@ -1,0 +1,13 @@
+version: 1
+sources:
+  publicsearch:
+    mode: list
+    host: bexar.tx.publicsearch.us
+datasets:
+  instruments:
+    sources: [publicsearch]
+transforms:
+  mortgage:
+    dataset: instruments
+publications:
+  Mortgage: [mortgage]
