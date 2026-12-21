@@ -1,0 +1,48 @@
+version: 1
+sources:
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  data:
+    mode: list
+    host: data.ca.gov
+  ci:
+    mode: list
+    host: www.ci.benicia.ca.us
+  ca_solano:
+    mode: direct
+    host: ca-solano.publicaccessnow.com
+datasets:
+  services2:
+    sources:
+    - services2
+  data:
+    sources:
+    - data
+  ci:
+    sources:
+    - ci
+  ca_solano:
+    sources:
+    - ca_solano
+transforms:
+  county_services2:
+    dataset: services2
+  property_improvement_data:
+    dataset: data
+  property_improvement_ci:
+    dataset: ci
+  tax_ca_solano:
+    dataset: ca_solano
+  sales_history_ca_solano_sales_history:
+    dataset: ca_solano
+publications:
+  County:
+  - county_services2
+  Property Improvement:
+  - property_improvement_data
+  - property_improvement_ci
+  Tax:
+  - tax_ca_solano
+  Sales History:
+  - sales_history_ca_solano_sales_history
