@@ -1,0 +1,33 @@
+version: 1
+sources:
+  prod_container:
+    mode: direct
+    host: prod-container.trueprodigyapi.com
+  data:
+    mode: list
+    host: data.austintexas.gov
+datasets:
+  prod_container:
+    sources:
+    - prod_container
+  data:
+    sources:
+    - data
+transforms:
+  county_prod_container:
+    dataset: prod_container
+  sales_history_prod_container:
+    dataset: prod_container
+  tax_prod_container:
+    dataset: prod_container
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_prod_container
+  Sales History:
+  - sales_history_prod_container
+  Tax:
+  - tax_prod_container
+  Property Improvement:
+  - property_improvement_data
