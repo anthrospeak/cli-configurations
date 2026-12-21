@@ -1,0 +1,27 @@
+version: 1
+sources:
+  appraiser:
+    mode: direct
+    host: prc.ocpafl.org
+  permits:
+    mode: list
+    host: data.cityoforlando.net
+datasets:
+  parcels:
+    sources: [appraiser]
+  permits:
+    sources: [permits]
+transforms:
+  property:
+    dataset: parcels
+  taxes:
+    dataset: parcels
+  sales:
+    dataset: parcels
+  permits:
+    dataset: permits
+publications:
+  County: [property]
+  Tax: [taxes]
+  Sales History: [sales]
+  Property Improvement: [permits]

@@ -1,0 +1,12 @@
+# expected-error: SCHEMA_MULTI_SOURCE_ASSEMBLER
+# Datasets combining multiple sources must declare an offline assembler.
+version: 1
+sources:
+  assessor: {mode: bulk, host: assessor.example.org}
+  tax_collector: {mode: bulk, host: tax.example.org}
+datasets:
+  parcels: {sources: [assessor, tax_collector]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

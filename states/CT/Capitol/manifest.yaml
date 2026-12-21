@@ -1,0 +1,57 @@
+version: 1
+sources:
+  services3:
+    mode: direct
+    host: services3.arcgis.com
+  utility:
+    mode: direct
+    host: utility.arcgis.com
+  utility_sales_history:
+    mode: direct
+    host: utility.arcgis.com
+  utility_property_improvement:
+    mode: list
+    host: utility.arcgis.com
+  hartfordct:
+    mode: direct
+    host: www.hartfordct.gov
+datasets:
+  services3:
+    sources:
+    - services3
+  utility:
+    sources:
+    - utility
+  utility_sales_history:
+    sources:
+    - utility_sales_history
+  utility_property_improvement:
+    sources:
+    - utility_property_improvement
+  hartfordct:
+    sources:
+    - hartfordct
+transforms:
+  county_services3:
+    dataset: services3
+  sales_history_services3:
+    dataset: services3
+  county_utility:
+    dataset: utility
+  sales_history_utility_sales_history:
+    dataset: utility_sales_history
+  property_improvement_utility_property_improvement:
+    dataset: utility_property_improvement
+  tax_hartfordct:
+    dataset: hartfordct
+publications:
+  County:
+  - county_services3
+  - county_utility
+  Sales History:
+  - sales_history_services3
+  - sales_history_utility_sales_history
+  Property Improvement:
+  - property_improvement_utility_property_improvement
+  Tax:
+  - tax_hartfordct
