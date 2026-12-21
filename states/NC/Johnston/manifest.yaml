@@ -1,0 +1,39 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.nconemap.gov
+  erec:
+    mode: list
+    host: erec.johnstonnc.com
+  johnstonnc:
+    mode: list
+    host: www.johnstonnc.gov
+datasets:
+  services:
+    sources:
+    - services
+  erec:
+    sources:
+    - erec
+  johnstonnc:
+    sources:
+    - johnstonnc
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  mortgage_erec:
+    dataset: erec
+  property_improvement_johnstonnc:
+    dataset: johnstonnc
+publications:
+  County:
+  - county_services
+  Sales History:
+  - sales_history_services
+  Mortgage:
+  - mortgage_erec
+  Property Improvement:
+  - property_improvement_johnstonnc
