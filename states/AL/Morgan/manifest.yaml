@@ -1,0 +1,45 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  prodexpress:
+    mode: direct
+    host: prodexpress.capturecama.com
+  hartselle:
+    mode: list
+    host: www.hartselle.org
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  prodexpress:
+    sources:
+    - prodexpress
+  hartselle:
+    sources:
+    - hartselle
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_prodexpress:
+    dataset: prodexpress
+  sales_history_prodexpress:
+    dataset: prodexpress
+  tax_prodexpress_tax:
+    dataset: prodexpress
+  property_improvement_hartselle:
+    dataset: hartselle
+publications:
+  County:
+  - county_datasets_server
+  - county_prodexpress
+  Sales History:
+  - sales_history_datasets_server
+  - sales_history_prodexpress
+  Tax:
+  - tax_prodexpress_tax
+  Property Improvement:
+  - property_improvement_hartselle
