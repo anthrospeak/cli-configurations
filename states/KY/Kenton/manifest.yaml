@@ -1,0 +1,17 @@
+version: 1
+sources:
+  pva: {mode: direct, host: kcgis.kentoncountyky.gov}
+  finals: {mode: list, host: services2.arcgis.com}
+datasets:
+  parcel: {sources: [pva]}
+  development: {sources: [finals]}
+transforms:
+  county: {dataset: parcel}
+  tax: {dataset: parcel}
+  sales: {dataset: parcel}
+  permits: {dataset: development}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [permits]
