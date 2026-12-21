@@ -1,0 +1,39 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.arkansas.gov
+  maps:
+    mode: list
+    host: maps.littlerock.gov
+  arcountydata:
+    mode: direct
+    host: www.arcountydata.com
+datasets:
+  gis:
+    sources:
+    - gis
+  maps:
+    sources:
+    - maps
+  arcountydata:
+    sources:
+    - arcountydata
+transforms:
+  county_gis:
+    dataset: gis
+  property_improvement_maps:
+    dataset: maps
+  tax_arcountydata:
+    dataset: arcountydata
+  sales_history_arcountydata_sales_history:
+    dataset: arcountydata
+publications:
+  County:
+  - county_gis
+  Property Improvement:
+  - property_improvement_maps
+  Tax:
+  - tax_arcountydata
+  Sales History:
+  - sales_history_arcountydata_sales_history
