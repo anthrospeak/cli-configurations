@@ -1,0 +1,39 @@
+version: 1
+sources:
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  services1:
+    mode: list
+    host: services1.arcgis.com
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+datasets:
+  services2:
+    sources:
+    - services2
+  services1:
+    sources:
+    - services1
+  datasets_server:
+    sources:
+    - datasets_server
+transforms:
+  county_services2:
+    dataset: services2
+  tax_services2:
+    dataset: services2
+  property_improvement_services1:
+    dataset: services1
+  sales_history_datasets_server:
+    dataset: datasets_server
+publications:
+  County:
+  - county_services2
+  Tax:
+  - tax_services2
+  Property Improvement:
+  - property_improvement_services1
+  Sales History:
+  - sales_history_datasets_server
