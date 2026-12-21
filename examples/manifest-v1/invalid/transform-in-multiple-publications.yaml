@@ -1,0 +1,12 @@
+# expected-error: SEMANTIC_TRANSFORM_PUBLICATION_EXACT_ONCE
+# A single transform cannot feed more than one publication.
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
+  Tax: [property]

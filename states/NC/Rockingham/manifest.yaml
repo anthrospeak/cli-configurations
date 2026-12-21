@@ -1,0 +1,50 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.nconemap.gov
+  ustaxdata:
+    mode: direct
+    host: www.ustaxdata.com
+  webgis:
+    mode: direct
+    host: www.webgis.net
+datasets:
+  services:
+    sources:
+    - services
+  ustaxdata:
+    sources:
+    - ustaxdata
+  webgis:
+    sources:
+    - webgis
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  county_ustaxdata:
+    dataset: ustaxdata
+  sales_history_ustaxdata:
+    dataset: ustaxdata
+  tax_ustaxdata:
+    dataset: ustaxdata
+  county_webgis:
+    dataset: webgis
+  sales_history_webgis:
+    dataset: webgis
+  tax_webgis:
+    dataset: webgis
+publications:
+  County:
+  - county_services
+  - county_ustaxdata
+  - county_webgis
+  Sales History:
+  - sales_history_services
+  - sales_history_ustaxdata
+  - sales_history_webgis
+  Tax:
+  - tax_ustaxdata
+  - tax_webgis
