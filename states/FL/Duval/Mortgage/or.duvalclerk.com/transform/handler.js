@@ -2201,6 +2201,10 @@ function collateral(pages, fields, index) {
     throw new Error('No supported mortgage property address: ' + (parsed[0]?.reason ?? 'missing'))
   const { address } = site
   for (const p of parsed) {
+    // One OCR engine may read the address well ("2 SAMPLE WAY, JACKSONVILLE, Florida 32202") and
+    // another badly ("2 SAMPLE WAY, JACKSONVILLE, Florída 32202", or cut off before the city).
+    // A reading that is not a valid address is ignored when another one is valid.
+    if (!p.address) continue
     if (!p.address || Object.keys(address).some((k) => address[k] !== p.address[k]))
       throw new Error('Ambiguous mortgage property address or unit')
   }
