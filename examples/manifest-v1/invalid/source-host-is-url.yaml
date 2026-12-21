@@ -1,0 +1,11 @@
+# expected-error: SCHEMA_SOURCE_HOST
+# Host must be a bare DNS hostname, not a URL with scheme.
+version: 1
+sources:
+  assessor: {mode: direct, host: "https://assessor.example.org"}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

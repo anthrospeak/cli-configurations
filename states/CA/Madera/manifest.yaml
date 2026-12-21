@@ -1,0 +1,38 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.maderacounty.com
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  data:
+    mode: list
+    host: data.ca.gov
+datasets:
+  gis:
+    sources:
+    - gis
+  realestatedataset:
+    sources:
+    - realestatedataset
+  data:
+    sources:
+    - data
+transforms:
+  county_gis:
+    dataset: gis
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  property_improvement_data:
+    dataset: data
+publications:
+  County:
+  - county_gis
+  - county_realestatedataset
+  Sales History:
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_data
