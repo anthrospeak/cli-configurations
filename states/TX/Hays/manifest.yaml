@@ -1,0 +1,33 @@
+version: 1
+sources:
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+  services1:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  services6:
+    sources:
+    - services6
+  services1:
+    sources:
+    - services1
+transforms:
+  county_services6:
+    dataset: services6
+  sales_history_services6:
+    dataset: services6
+  tax_services6:
+    dataset: services6
+  property_improvement_services1:
+    dataset: services1
+publications:
+  County:
+  - county_services6
+  Sales History:
+  - sales_history_services6
+  Tax:
+  - tax_services6
+  Property Improvement:
+  - property_improvement_services1
