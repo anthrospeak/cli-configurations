@@ -1,0 +1,33 @@
+version: 1
+sources:
+  washcotax:
+    mode: direct
+    host: washcotax.co.washington.or.us
+  svr:
+    mode: list
+    host: svr.tigardmaps.com
+datasets:
+  washcotax:
+    sources:
+    - washcotax
+  svr:
+    sources:
+    - svr
+transforms:
+  county_washcotax:
+    dataset: washcotax
+  sales_history_washcotax:
+    dataset: washcotax
+  tax_washcotax:
+    dataset: washcotax
+  property_improvement_svr:
+    dataset: svr
+publications:
+  County:
+  - county_washcotax
+  Sales History:
+  - sales_history_washcotax
+  Tax:
+  - tax_washcotax
+  Property Improvement:
+  - property_improvement_svr
