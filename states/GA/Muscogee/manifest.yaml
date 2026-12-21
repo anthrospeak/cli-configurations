@@ -1,0 +1,19 @@
+version: 1
+sources:
+  sites: {mode: direct, host: ccggisprod.columbusga.org}
+  boundaries: {mode: direct, host: ccggisprod.columbusga.org}
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  permits: {mode: list, host: services2.arcgis.com}
+datasets:
+  parcels: {sources: [sites, boundaries], assemble: by_pin}
+  records: {sources: [snapshot]}
+  permits: {sources: [permits]}
+transforms:
+  gis: {dataset: parcels}
+  property: {dataset: records}
+  sales: {dataset: records}
+  improvements: {dataset: permits}
+publications:
+  County: [gis, property]
+  Sales History: [sales]
+  Property Improvement: [improvements]
