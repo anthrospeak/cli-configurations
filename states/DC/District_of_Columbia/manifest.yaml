@@ -1,0 +1,39 @@
+version: 1
+sources:
+  maps2:
+    mode: direct
+    host: maps2.dcgis.dc.gov
+  maps2_sales_history:
+    mode: direct
+    host: maps2.dcgis.dc.gov
+  maps2_property_improvement:
+    mode: list
+    host: maps2.dcgis.dc.gov
+datasets:
+  maps2:
+    sources:
+    - maps2
+  maps2_sales_history:
+    sources:
+    - maps2_sales_history
+  maps2_property_improvement:
+    sources:
+    - maps2_property_improvement
+transforms:
+  county_maps2:
+    dataset: maps2
+  tax_maps2:
+    dataset: maps2
+  sales_history_maps2_sales_history:
+    dataset: maps2_sales_history
+  property_improvement_maps2_property_improvement:
+    dataset: maps2_property_improvement
+publications:
+  County:
+  - county_maps2
+  Tax:
+  - tax_maps2
+  Sales History:
+  - sales_history_maps2_sales_history
+  Property Improvement:
+  - property_improvement_maps2_property_improvement
