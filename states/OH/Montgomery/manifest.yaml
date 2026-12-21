@@ -1,0 +1,50 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.mcohio.org
+  go:
+    mode: direct
+    host: go.mcohio.org
+  mcrealestate:
+    mode: direct
+    host: www.mcrealestate.org
+datasets:
+  gis:
+    sources:
+    - gis
+  go:
+    sources:
+    - go
+  mcrealestate:
+    sources:
+    - mcrealestate
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_go:
+    dataset: go
+  sales_history_go:
+    dataset: go
+  tax_go:
+    dataset: go
+  county_mcrealestate:
+    dataset: mcrealestate
+  sales_history_mcrealestate:
+    dataset: mcrealestate
+  tax_mcrealestate_tax:
+    dataset: mcrealestate
+publications:
+  County:
+  - county_gis
+  - county_go
+  - county_mcrealestate
+  Sales History:
+  - sales_history_gis
+  - sales_history_go
+  - sales_history_mcrealestate
+  Tax:
+  - tax_go
+  - tax_mcrealestate_tax
