@@ -1,0 +1,33 @@
+version: 1
+sources:
+  sccassessor:
+    mode: direct
+    host: www.sccassessor.org
+  geo:
+    mode: list
+    host: geo.sanjoseca.gov
+datasets:
+  sccassessor:
+    sources:
+    - sccassessor
+  geo:
+    sources:
+    - geo
+transforms:
+  county_sccassessor:
+    dataset: sccassessor
+  sales_history_sccassessor:
+    dataset: sccassessor
+  tax_sccassessor:
+    dataset: sccassessor
+  property_improvement_geo:
+    dataset: geo
+publications:
+  County:
+  - county_sccassessor
+  Sales History:
+  - sales_history_sccassessor
+  Tax:
+  - tax_sccassessor
+  Property Improvement:
+  - property_improvement_geo
