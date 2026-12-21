@@ -1,0 +1,54 @@
+version: 1
+sources:
+  maps:
+    mode: direct
+    host: maps.delco-gis.org
+  maps_sales_history:
+    mode: direct
+    host: maps.delco-gis.org
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  services2_property_improvement:
+    mode: list
+    host: services2.arcgis.com
+  co:
+    mode: direct
+    host: co.delaware.oh.us
+datasets:
+  maps:
+    sources:
+    - maps
+  maps_sales_history:
+    sources:
+    - maps_sales_history
+  services2:
+    sources:
+    - services2
+  services2_property_improvement:
+    sources:
+    - services2_property_improvement
+  co:
+    sources:
+    - co
+transforms:
+  county_maps:
+    dataset: maps
+  sales_history_maps_sales_history:
+    dataset: maps_sales_history
+  county_services2:
+    dataset: services2
+  property_improvement_services2_property_improvement:
+    dataset: services2_property_improvement
+  tax_co:
+    dataset: co
+publications:
+  County:
+  - county_maps
+  - county_services2
+  Sales History:
+  - sales_history_maps_sales_history
+  Property Improvement:
+  - property_improvement_services2_property_improvement
+  Tax:
+  - tax_co
