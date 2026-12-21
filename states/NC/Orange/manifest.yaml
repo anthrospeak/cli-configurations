@@ -1,0 +1,49 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.orangecountync.gov
+  rod:
+    mode: list
+    host: rod.orangecountync.gov
+  centralpermits:
+    mode: list
+    host: centralpermits.orangecountync.gov
+  bcpwa:
+    mode: direct
+    host: bcpwa.ncptscloud.com
+datasets:
+  gis:
+    sources:
+    - gis
+  rod:
+    sources:
+    - rod
+  centralpermits:
+    sources:
+    - centralpermits
+  bcpwa:
+    sources:
+    - bcpwa
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  mortgage_rod:
+    dataset: rod
+  property_improvement_centralpermits:
+    dataset: centralpermits
+  tax_bcpwa:
+    dataset: bcpwa
+publications:
+  County:
+  - county_gis
+  Sales History:
+  - sales_history_gis
+  Mortgage:
+  - mortgage_rod
+  Property Improvement:
+  - property_improvement_centralpermits
+  Tax:
+  - tax_bcpwa

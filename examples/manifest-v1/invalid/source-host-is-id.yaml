@@ -1,0 +1,11 @@
+# expected-error: SCHEMA_SOURCE_HOST
+# Host must be a DNS hostname, not a bare logical ID.
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
