@@ -1,0 +1,45 @@
+version: 1
+sources:
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  cotthosting:
+    mode: list
+    host: cotthosting.com
+  houstoncountyga_energovpub:
+    mode: list
+    host: houstoncountyga-energovpub.tylerhost.net
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+datasets:
+  services1:
+    sources:
+    - services1
+  cotthosting:
+    sources:
+    - cotthosting
+  houstoncountyga_energovpub:
+    sources:
+    - houstoncountyga_energovpub
+  datasets_server:
+    sources:
+    - datasets_server
+transforms:
+  county_services1:
+    dataset: services1
+  mortgage_cotthosting:
+    dataset: cotthosting
+  property_improvement_houstoncountyga_energovpub:
+    dataset: houstoncountyga_energovpub
+  sales_history_datasets_server:
+    dataset: datasets_server
+publications:
+  County:
+  - county_services1
+  Mortgage:
+  - mortgage_cotthosting
+  Property Improvement:
+  - property_improvement_houstoncountyga_energovpub
+  Sales History:
+  - sales_history_datasets_server
