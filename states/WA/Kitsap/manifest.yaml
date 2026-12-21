@@ -1,0 +1,42 @@
+version: 1
+sources:
+  psearch:
+    mode: direct
+    host: psearch.kitsap.gov
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services6:
+    mode: list
+    host: services6.arcgis.com
+datasets:
+  psearch:
+    sources:
+    - psearch
+  services:
+    sources:
+    - services
+  services6:
+    sources:
+    - services6
+transforms:
+  county_psearch:
+    dataset: psearch
+  tax_psearch_tax:
+    dataset: psearch
+  sales_history_psearch_sales_history:
+    dataset: psearch
+  county_services:
+    dataset: services
+  property_improvement_services6:
+    dataset: services6
+publications:
+  County:
+  - county_psearch
+  - county_services
+  Tax:
+  - tax_psearch_tax
+  Sales History:
+  - sales_history_psearch_sales_history
+  Property Improvement:
+  - property_improvement_services6
