@@ -1,0 +1,51 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.co.fairfield.oh.us
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  share:
+    mode: list
+    host: share.pivotpoint.us
+  share_tax:
+    mode: direct
+    host: share.pivotpoint.us
+datasets:
+  gis:
+    sources:
+    - gis
+  services2:
+    sources:
+    - services2
+  share:
+    sources:
+    - share
+  share_tax:
+    sources:
+    - share_tax
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_services2:
+    dataset: services2
+  property_improvement_share:
+    dataset: share
+  tax_share_tax:
+    dataset: share_tax
+  sales_history_share_sales_history:
+    dataset: share_tax
+publications:
+  County:
+  - county_gis
+  - county_services2
+  Sales History:
+  - sales_history_gis
+  - sales_history_share_sales_history
+  Property Improvement:
+  - property_improvement_share
+  Tax:
+  - tax_share_tax
