@@ -1,0 +1,43 @@
+version: 1
+sources:
+  ptcexpress:
+    mode: direct
+    host: ptcexpress.shelbyal.com
+  shelbycountyal_web:
+    mode: list
+    host: shelbycountyal-web.tylerhost.net
+  cityofpelhamal_energovweb:
+    mode: list
+    host: cityofpelhamal-energovweb.tylerhost.net
+datasets:
+  ptcexpress:
+    sources:
+    - ptcexpress
+  shelbycountyal_web:
+    sources:
+    - shelbycountyal_web
+  cityofpelhamal_energovweb:
+    sources:
+    - cityofpelhamal_energovweb
+transforms:
+  county_ptcexpress:
+    dataset: ptcexpress
+  sales_history_ptcexpress:
+    dataset: ptcexpress
+  tax_ptcexpress_tax:
+    dataset: ptcexpress
+  mortgage_shelbycountyal_web:
+    dataset: shelbycountyal_web
+  property_improvement_cityofpelhamal_energovweb:
+    dataset: cityofpelhamal_energovweb
+publications:
+  County:
+  - county_ptcexpress
+  Sales History:
+  - sales_history_ptcexpress
+  Tax:
+  - tax_ptcexpress_tax
+  Mortgage:
+  - mortgage_shelbycountyal_web
+  Property Improvement:
+  - property_improvement_cityofpelhamal_energovweb
