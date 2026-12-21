@@ -1,0 +1,18 @@
+version: 1
+sources:
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  gis: {mode: direct, host: services1.arcgis.com}
+  assurance: {mode: direct, host: jasperproperty.assurancegov.com}
+datasets:
+  property_record: {sources: [snapshot]}
+  parcel_map: {sources: [gis]}
+  tax_history: {sources: [assurance]}
+transforms:
+  property: {dataset: property_record}
+  sales: {dataset: property_record}
+  parcel: {dataset: parcel_map}
+  taxes: {dataset: tax_history}
+publications:
+  County: [property, parcel]
+  Sales History: [sales]
+  Tax: [taxes]
