@@ -1,0 +1,15 @@
+version: 1
+sources:
+  trustee: {mode: direct, host: tennesseetrustee.org}
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+datasets:
+  receipts: {sources: [trustee]}
+  records: {sources: [snapshot]}
+transforms:
+  tax: {dataset: receipts}
+  property: {dataset: records}
+  sales: {dataset: records}
+publications:
+  Tax: [tax]
+  County: [property]
+  Sales History: [sales]
