@@ -1,0 +1,21 @@
+# Shared direct-page pattern (e.g., AZ/Pinal):
+# County, Tax, and Sales History reuse one exact prepared assessor archive ('parcel-detail').
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.pinal.example.org
+datasets:
+  parcel_detail:
+    sources: [assessor]
+transforms:
+  county:
+    dataset: parcel_detail
+  tax:
+    dataset: parcel_detail
+  sales_history:
+    dataset: parcel_detail
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
