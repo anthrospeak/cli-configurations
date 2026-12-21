@@ -1,0 +1,49 @@
+version: 1
+sources:
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+  ori:
+    mode: list
+    host: ori.indian-river.org
+  ca:
+    mode: list
+    host: ca.dep.state.fl.us
+  gisportal:
+    mode: direct
+    host: gisportal.ircgov.com
+datasets:
+  services9:
+    sources:
+    - services9
+  ori:
+    sources:
+    - ori
+  ca:
+    sources:
+    - ca
+  gisportal:
+    sources:
+    - gisportal
+transforms:
+  county_services9:
+    dataset: services9
+  tax_services9:
+    dataset: services9
+  mortgage_ori:
+    dataset: ori
+  property_improvement_ca:
+    dataset: ca
+  sales_history_gisportal:
+    dataset: gisportal
+publications:
+  County:
+  - county_services9
+  Tax:
+  - tax_services9
+  Mortgage:
+  - mortgage_ori
+  Property Improvement:
+  - property_improvement_ca
+  Sales History:
+  - sales_history_gisportal
