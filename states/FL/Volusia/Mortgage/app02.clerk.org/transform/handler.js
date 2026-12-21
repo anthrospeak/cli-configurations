@@ -43,6 +43,8 @@ function parseDate(value) {
     : null
 }
 
+// A situs reading that is not a valid address. Index conflicts are not marked.
+var unreadable = (message) => Object.assign(Error(message), { unreadable: true })
 // Require one explicitly labelled collateral address. Preserve units and directionals.
 function situs(text, unit) {
   const addresses = new Map()
@@ -65,7 +67,12 @@ function situs(text, unit) {
       unit && unitMatch && unitMatch[1] === unit
         ? parsed.slice(0, unitMatch.index) + ' UNIT' + parsed.slice(unitMatch.index)
         : parsed
-    const address = toAddress(street)
+    let address
+    try {
+      address = toAddress(street)
+    } catch (rejected) {
+      throw Object.assign(rejected, { unreadable: true })
+    }
     if (unit && unit !== address.unit_identifier) throw Error('Clerk and mortgage unit mismatch')
     if (
       !address.street_name ||
@@ -80,7 +87,7 @@ function situs(text, unit) {
       /\b(?:UNKNOWN|UNASSIGNED|TBD|REDACTED|PO BOX|NO ADDRESS)\b/.test(address.street_name) ||
       (address.unit_identifier && !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(address.unit_identifier))
     )
-      throw Error('Incomplete or ambiguous Volusia mortgage situs')
+      throw unreadable('Incomplete or ambiguous Volusia mortgage situs')
     // A damaged suffix can silently become part of the street name. For
     // suffixless streets require a numbered route or a second occurrence
     // of the printed address in the document. Never guess the missing suffix.
@@ -96,12 +103,36 @@ function situs(text, unit) {
           .replace(/[^A-Z0-9-]+/g, ' ')
           .trim()
       if (words(text).split(words(value)).length < 3)
-        throw Error('Uncorroborated Volusia mortgage street without a readable suffix')
+        throw unreadable('Uncorroborated Volusia mortgage street without a readable suffix')
     }
     addresses.set(JSON.stringify(address), { address, value })
   }
-  if (addresses.size !== 1) throw Error('Expected one readable Volusia mortgage situs')
+  if (addresses.size !== 1)
+    throw (addresses.size ? Error : unreadable)('Expected one readable Volusia mortgage situs')
   return [...addresses.values()][0]
+}
+// Rule: when the situs is not a valid address in the text read first, say
+// `2 SAMPLE WAY, DELAND [Cily), FL 32720`, take the valid reading of another OCR
+// engine, say `2 SAMPLE WAY, DELAND, FL 32720`. With no valid reading, a conflict,
+// or two valid readings that differ, refuse with the first failure as before.
+function situsOf(pages, full, unit) {
+  try {
+    return situs(full, unit)
+  } catch (failure) {
+    if (!failure.unreadable) throw failure
+    const valid = new Map()
+    for (const engine of ['livetext', 'tesseract']) {
+      const text = pages.map((p) => p[engine] || '').join(' ')
+      try {
+        const reading = situs(text.replace(/\s+/g, ' '), unit)
+        valid.set(JSON.stringify(reading.address), reading)
+      } catch (other) {
+        if (!other.unreadable) throw failure
+      }
+    }
+    if (valid.size !== 1) throw failure
+    return [...valid.values()][0]
+  }
 }
 
 var PARCEL_LABELS = [
@@ -454,7 +485,7 @@ async function handler({
   const unit = /^\s*(?:UNIT|APT|APARTMENT)\s+(?:NO\.?\s*)?#?([A-Z0-9-]+)\b/i.exec(
     field('legal'),
   )?.[1]
-  const { address, value } = situs(full, unit)
+  const { address, value } = situsOf(pages, full, unit)
   const parcel = parcelId(opening)
   const indexed = field('parcel').toUpperCase().replace(/-/g, '')
   if (parcel && indexed && indexed !== parcel) throw Error('Conflicting printed and indexed parcel')
