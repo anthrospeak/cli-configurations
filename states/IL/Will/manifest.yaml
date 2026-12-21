@@ -1,0 +1,48 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gis:
+    mode: direct
+    host: gis.willcountyillinois.com
+  services1:
+    mode: list
+    host: services1.arcgis.com
+  d1ebsyxxbc7tep:
+    mode: direct
+    host: d1ebsyxxbc7tep.cloudfront.net
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gis:
+    sources:
+    - gis
+  services1:
+    sources:
+    - services1
+  d1ebsyxxbc7tep:
+    sources:
+    - d1ebsyxxbc7tep
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gis:
+    dataset: gis
+  property_improvement_services1:
+    dataset: services1
+  tax_d1ebsyxxbc7tep:
+    dataset: d1ebsyxxbc7tep
+publications:
+  County:
+  - county_datasets_server
+  - county_gis
+  Sales History:
+  - sales_history_datasets_server
+  Property Improvement:
+  - property_improvement_services1
+  Tax:
+  - tax_d1ebsyxxbc7tep
