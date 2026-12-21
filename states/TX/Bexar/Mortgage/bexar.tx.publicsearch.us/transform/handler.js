@@ -2252,11 +2252,26 @@ function resolveAddress(doc, addresses, fields) {
     ...indexedAddresses(doc).map((line) => ({ line, source: 'index' })),
   ]
   let address
+  let written
+  let unread
   const sources = new Set()
-  for (const { line, source } of candidates) {
+  for (const { line, source, written: printed } of candidates) {
+    if (source === 'index' && !address) break
     const result = normalizeAddress(line, 'TX', 'bexar')
-    if (!result.address) throw Error('Unverified property address: ' + result.reason)
-    if (!address) address = result.address
+    if (!result.address) {
+      // One engine may misread the address another engine read well ("2 SAMPLE WAY, TESTVILLE
+      // [Cily), TEXAS 78201" beside "2 SAMPLE WAY, TESTVILLE, TEXAS 78201"): a document reading
+      // that is not an address is passed over when another one is. An index address that is not
+      // one still refuses. With no valid reading the first failure refuses, as before.
+      const failure = Error('Unverified property address: ' + result.reason)
+      if (source !== 'document') throw unread ?? failure
+      unread ??= failure
+      continue
+    }
+    if (!address) {
+      address = result.address
+      written = printed
+    }
     for (const [key, value] of Object.entries(result.address)) {
       if (address[key] === value) continue
       if (['postal_code', 'plus_four_postal_code'].includes(key) && (!value || !address[key])) {
@@ -2267,6 +2282,7 @@ function resolveAddress(doc, addresses, fields) {
     }
     if (source === 'document') sources.add(source)
   }
+  if (!address) throw unread
   const location =
     /\b(?:in|situated in|located in) (?:the )?(?:county of ([A-Za-z]+)|([A-Za-z]+) county),? (?:state of )?(?:Texas|TX)\b/i.exec(
       fields.legal_description ?? '',
@@ -2284,7 +2300,7 @@ function resolveAddress(doc, addresses, fields) {
   )
     throw Error('Conflicting legal unit')
   if (fields.condominium_rider && !address.unit_identifier) throw Error('Missing condominium unit')
-  return { address, sources }
+  return { address, sources, written }
 }
 
 export async function handler(helpers) {
@@ -2312,7 +2328,7 @@ export async function handler(helpers) {
       throw Error('Conflicting recording date')
   }
   const { fields, addresses } = record(pages, loan.recordDate)
-  const { address, sources } = resolveAddress(loan.doc, addresses, fields)
-  fields.property_address = addresses[0].written
+  const { address, sources, written } = resolveAddress(loan.doc, addresses, fields)
+  fields.property_address = written
   await writeLoan(helpers, { ...loan, ...fields }, address, requests, sources, pages)
 }
