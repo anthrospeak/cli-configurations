@@ -1,0 +1,42 @@
+version: 1
+sources:
+  appr:
+    mode: direct
+    host: appr.wycokck.org
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  aca_prod:
+    mode: list
+    host: aca-prod.accela.com
+datasets:
+  appr:
+    sources:
+    - appr
+  datasets_server:
+    sources:
+    - datasets_server
+  aca_prod:
+    sources:
+    - aca_prod
+transforms:
+  county_appr:
+    dataset: appr
+  tax_appr:
+    dataset: appr
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  property_improvement_aca_prod:
+    dataset: aca_prod
+publications:
+  County:
+  - county_appr
+  - county_datasets_server
+  Tax:
+  - tax_appr
+  Sales History:
+  - sales_history_datasets_server
+  Property Improvement:
+  - property_improvement_aca_prod
