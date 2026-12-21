@@ -1,0 +1,13 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: services5.arcgis.com}
+  fiber: {mode: list, host: services5.arcgis.com}
+datasets:
+  parcels: {sources: [parcels]}
+  projects: {sources: [parcels, fiber], assemble: by_pin}
+transforms:
+  county: {dataset: parcels}
+  permits: {dataset: projects}
+publications:
+  County: [county]
+  Property Improvement: [permits]
