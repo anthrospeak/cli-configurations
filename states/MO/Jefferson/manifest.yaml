@@ -1,0 +1,47 @@
+version: 1
+sources:
+  jeffersonmo_assessor:
+    mode: direct
+    host: jeffersonmo-assessor.devnetwedge.com
+  jeffersonmo:
+    mode: direct
+    host: jeffersonmo.devnetwedge.com
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+datasets:
+  jeffersonmo_assessor:
+    sources:
+    - jeffersonmo_assessor
+  jeffersonmo:
+    sources:
+    - jeffersonmo
+  services1:
+    sources:
+    - services1
+transforms:
+  county_jeffersonmo_assessor:
+    dataset: jeffersonmo_assessor
+  sales_history_jeffersonmo_assessor:
+    dataset: jeffersonmo_assessor
+  tax_jeffersonmo_assessor:
+    dataset: jeffersonmo_assessor
+  county_jeffersonmo:
+    dataset: jeffersonmo
+  sales_history_jeffersonmo:
+    dataset: jeffersonmo
+  tax_jeffersonmo:
+    dataset: jeffersonmo
+  county_services1:
+    dataset: services1
+publications:
+  County:
+  - county_jeffersonmo_assessor
+  - county_jeffersonmo
+  - county_services1
+  Sales History:
+  - sales_history_jeffersonmo_assessor
+  - sales_history_jeffersonmo
+  Tax:
+  - tax_jeffersonmo_assessor
+  - tax_jeffersonmo

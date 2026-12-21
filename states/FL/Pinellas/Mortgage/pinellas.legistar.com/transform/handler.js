@@ -109,7 +109,11 @@ function collateral(pages) {
   const standard = front.match(/Borrower does hereby mortgage, grant and convey to Lender\b.{0,800}?which has (?:an|the following) address of (.{1,170}?),? located in (?:the )?County of Pinellas, State of Florida\b/i)
   const leasehold = front.match(/Borrower is the ground lessee\b.{0,340}?Pinellas County, Florida, having an address of (.{1,170}?), as more particularly described in Exhibit A.{0,160}?Borrower does hereby mortgage, grant and convey to Lender.{0,100}?leasehold interest in the Land\b/i)
   const grant = standard || leasehold
-  if (!grant || (standard && leasehold)) throw Error('Missing or conflicting Pinellas collateral address')
+  if (!grant || (standard && leasehold)) {
+    // The clause is there but no whole address could be cut out of it: an invalid reading.
+    const cut = !grant && /\b(?:which has (?:an|the following)|having an) address of\b/i.test(front)
+    throw (cut ? misread : Error)('Missing or conflicting Pinellas collateral address')
+  }
   const written = grant[1]
   const note = clean(pages.join(' ')).split(/Closing Date:/i)[1]
   const repeated = note?.match(/which has (?:an address|addresses|the following address) of (.{1,170}?),? located in (?:the )?County of Pinellas\b/i)
@@ -117,7 +121,7 @@ function collateral(pages) {
   if (repeated && compare(repeated[1]) !== compare(written)) throw Error('Mortgage and note collateral disagree')
   const match = /^([1-9]\d*[A-Z]?)\s+([A-Z0-9 .'-]+?)(?:,?\s+(?:UNIT|APT|#)\s*([A-Z0-9-]+))?,\s*([A-Z .'-]+),\s*(?:FL|FLORIDA)\s*(\d{5})(?:-(\d{4}))?$/i.exec(written)
   if (!match || match[5] === '00000' || /\b(?:UNKNOWN|TBD|UNASSIGNED|NONE|AKA|SUITE|UNIT|APT)\b/i.test(match[2])) {
-    throw Error('Unsupported or ambiguous mortgage property address')
+    throw misread('Unsupported or ambiguous mortgage property address')
   }
   const parts = streetKey(match[2]).split(' ')
   const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
@@ -125,9 +129,9 @@ function collateral(pages) {
   const pre = direction.test(parts[0]) ? parts.shift() : null
   const suffix = ['Ave','Blvd','Cir','Ct','Dr','Hwy','Ln','Pkwy','Pl','Rd','St','Ter','Trl','Way']
     .find(s => s.toUpperCase() === parts.at(-1))
-  if (!suffix || parts.length < 2) throw Error('Unresolved mortgage street')
+  if (!suffix || parts.length < 2) throw misread('Unresolved mortgage street')
   parts.pop()
-  if (!/[A-Z]/.test(parts.join(' '))) throw Error('Unresolved numeric street ordinal')
+  if (!/[A-Z]/.test(parts.join(' '))) throw misread('Unresolved numeric street ordinal')
   const address = {
     city_name: match[4].toUpperCase().replace(/\./g, ''), county_name: 'Pinellas', country_code: 'US', state_code: 'FL',
     postal_code: match[5], plus_four_postal_code: match[6] || null,
@@ -136,6 +140,26 @@ function collateral(pages) {
     unit_identifier: match[3]?.toUpperCase() || null, route_number: null
   }
   return { address, written }
+}
+
+// An address that one OCR engine's text does not yield as a whole, valid address.
+const misread = message => Object.assign(Error(message), { misread: true })
+
+// One engine can misread the address line, say `2 SAMPLE WAV` for `2 SAMPLE WAY`. When the address
+// in the usual reading is invalid, take the valid address another engine read. A conflict still
+// refuses, and so does a mortgage with no valid reading, with the first failure.
+function validCollateral(pages, engines) {
+  try {
+    return collateral(pages)
+  } catch (failure) {
+    if (!failure.misread) throw failure
+    const valid = []
+    for (const engine of ['vision', 'tesseract', 'livetext']) {
+      try { valid.push(collateral(engines.map(page => page[engine] || ''))) } catch {}
+    }
+    if (!valid.length || valid.some(other => JSON.stringify(other.address) !== JSON.stringify(valid[0].address))) throw failure
+    return valid[0]
+  }
 }
 
 export async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
@@ -160,10 +184,10 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
     return path === linkPrefix || path.startsWith(linkPrefix + '&')
   })
   if (query?.M?.[0] !== 'F' || !/^\d+$/.test(id) || !guid || id !== input.captures.request_identifier || attached.length !== 1) throw Error('Unmatched mortgage attachment')
-  const pages = ocr(readCaptureBytes('mortgage'), { engines: true, pages: 4 })
-    .map(page => page.vision || page.tesseract || page.livetext || '')
+  const engines = ocr(readCaptureBytes('mortgage'), { engines: true, pages: 4 })
+  const pages = engines.map(page => page.vision || page.tesseract || page.livetext || '')
   const { instrument, amount, recorded, book, page } = recordedLoan(pages)
-  const { address, written } = collateral(pages)
+  const { address, written } = validCollateral(pages, engines)
   const loan = {
     loan_identifier: '12103:' + instrument,
     loan_amount: amount, recording_date: recorded,
