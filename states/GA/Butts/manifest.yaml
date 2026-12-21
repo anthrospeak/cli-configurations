@@ -1,0 +1,29 @@
+version: 1
+sources:
+  qpublic:
+    mode: direct
+    host: www.qpublic.net
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+datasets:
+  qpublic:
+    sources:
+    - qpublic
+  datasets_server:
+    sources:
+    - datasets_server
+transforms:
+  county_qpublic:
+    dataset: qpublic
+  tax_qpublic:
+    dataset: qpublic
+  sales_history_datasets_server:
+    dataset: datasets_server
+publications:
+  County:
+  - county_qpublic
+  Tax:
+  - tax_qpublic
+  Sales History:
+  - sales_history_datasets_server
