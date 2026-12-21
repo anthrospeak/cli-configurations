@@ -1,0 +1,33 @@
+version: 1
+sources:
+  api:
+    mode: direct
+    host: api.paslc.gov
+  fortpiercefl_energovweb:
+    mode: list
+    host: fortpiercefl-energovweb.tylerhost.net
+datasets:
+  api:
+    sources:
+    - api
+  fortpiercefl_energovweb:
+    sources:
+    - fortpiercefl_energovweb
+transforms:
+  county_api:
+    dataset: api
+  sales_history_api:
+    dataset: api
+  tax_api_tax:
+    dataset: api
+  property_improvement_fortpiercefl_energovweb:
+    dataset: fortpiercefl_energovweb
+publications:
+  County:
+  - county_api
+  Sales History:
+  - sales_history_api
+  Tax:
+  - tax_api_tax
+  Property Improvement:
+  - property_improvement_fortpiercefl_energovweb
