@@ -1,0 +1,33 @@
+version: 1
+sources:
+  id_canyon:
+    mode: direct
+    host: id-canyon.publicaccessnow.com
+  maps:
+    mode: list
+    host: maps.canyonco.org
+datasets:
+  id_canyon:
+    sources:
+    - id_canyon
+  maps:
+    sources:
+    - maps
+transforms:
+  county_id_canyon:
+    dataset: id_canyon
+  sales_history_id_canyon:
+    dataset: id_canyon
+  tax_id_canyon_tax:
+    dataset: id_canyon
+  property_improvement_maps:
+    dataset: maps
+publications:
+  County:
+  - county_id_canyon
+  Sales History:
+  - sales_history_id_canyon
+  Tax:
+  - tax_id_canyon_tax
+  Property Improvement:
+  - property_improvement_maps
