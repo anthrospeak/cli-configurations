@@ -1,0 +1,54 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  clark:
+    mode: list
+    host: clark.wa.gov
+  gis:
+    mode: direct
+    host: gis.clark.wa.gov
+datasets:
+  services:
+    sources:
+    - services
+  services2:
+    sources:
+    - services2
+  clark:
+    sources:
+    - clark
+  gis:
+    sources:
+    - gis
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services2:
+    dataset: services2
+  tax_services2:
+    dataset: services2
+  county_services2:
+    dataset: services2
+  property_improvement_clark:
+    dataset: clark
+  sales_history_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+publications:
+  County:
+  - county_services
+  - county_services2
+  Sales History:
+  - sales_history_services2
+  - sales_history_gis
+  Tax:
+  - tax_services2
+  - tax_gis
+  Property Improvement:
+  - property_improvement_clark

@@ -1,0 +1,14 @@
+# expected-error: SCHEMA_NO_EXTRA_FIELDS
+# Fallback or alternate sources are forbidden.
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.example.org
+    fallback: backup.example.org
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
