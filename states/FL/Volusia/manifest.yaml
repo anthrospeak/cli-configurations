@@ -1,0 +1,13 @@
+version: 1
+sources:
+  clerk:
+    mode: list
+    host: app02.clerk.org
+datasets:
+  instruments:
+    sources: [clerk]
+transforms:
+  mortgage:
+    dataset: instruments
+publications:
+  Mortgage: [mortgage]
