@@ -1,0 +1,20 @@
+# Single-source bulk splitting pattern:
+# A single bulk source may declare an optional offline assembler to split a bulk file
+# into complete per-record archives for downstream single-archive transforms.
+version: 1
+sources:
+  county_roll:
+    mode: bulk
+    host: bulk.county.example.org
+datasets:
+  parcels:
+    sources: [county_roll]
+    assemble: split_parcels
+transforms:
+  property:
+    dataset: parcels
+  taxes:
+    dataset: parcels
+publications:
+  County: [property]
+  Tax: [taxes]

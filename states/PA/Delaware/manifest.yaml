@@ -1,0 +1,23 @@
+version: 1
+sources:
+  delcorealestate:
+    mode: direct
+    host: delcorealestate.co.delaware.pa.us
+datasets:
+  delcorealestate:
+    sources:
+    - delcorealestate
+transforms:
+  county_delcorealestate:
+    dataset: delcorealestate
+  sales_history_delcorealestate:
+    dataset: delcorealestate
+  tax_delcorealestate:
+    dataset: delcorealestate
+publications:
+  County:
+  - county_delcorealestate
+  Sales History:
+  - sales_history_delcorealestate
+  Tax:
+  - tax_delcorealestate

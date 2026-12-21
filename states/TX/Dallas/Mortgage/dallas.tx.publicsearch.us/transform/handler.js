@@ -1210,7 +1210,9 @@ export function record(pages, recordDate) {
   const all = textsOf(used.map((n) => pages[n - 1]))
   // Check all OCR pages and engines for competing addresses, including later clauses.
   const addresses = pages.flatMap((page) =>
-    engineOrder(page).flatMap((engine) => propertyCandidates(page[engine])),
+    engineOrder(page).flatMap((engine) =>
+      propertyCandidates(page[engine]).map((found) => ({ ...found, engine })),
+    ),
   )
   return { ...finish(reading, recordDate, all), pages: used, addresses }
 }
@@ -2066,8 +2068,14 @@ async function writeLoan(helpers, fips, loan, pdf) {
     }
   }
   if (!addresses.length) throw Error('Missing recorded property address')
-  const normalized = addresses.map(({ line }) => normalizeAddress(line, loan.state))
-  const { address } = normalized[0]
+  // Take the valid OCR reading. An engine that read an address clause as something that is not
+  // an address ("2 SAMPLE WAY, TESTVILLE [Cily), TX 75001") is left out when another engine
+  // read every clause it found as a valid address. With no such engine, or with valid readings
+  // that differ, the mortgage is refused.
+  const readings = addresses.map((a) => ({ ...a, ...normalizeAddress(a.line, loan.state) }))
+  const misread = new Set(readings.filter((r) => !r.address).map((r) => r.engine))
+  const normalized = readings.filter((r) => !misread.has(r.engine))
+  const address = normalized[0]?.address
   if (!address || normalized.some((r) => !sameValue(r.address, address)))
     throw Error('Ambiguous or unsupported recorded property address')
 
@@ -2095,7 +2103,7 @@ async function writeLoan(helpers, fips, loan, pdf) {
   if (checks.dates === 'fail' || checks.engines === 'fail')
     throw Error('Conflicting loan dates or OCR readings')
   if (checks.amount_words === 'fail') fields.loan_amount = fields.note_amount = null
-  const rec = { ...loan, ...fields, property_address: addresses[0].written }
+  const rec = { ...loan, ...fields, property_address: normalized[0].written }
   const { input } = helpers
   const link = async (type, from, to) =>
     writeRelationship({
