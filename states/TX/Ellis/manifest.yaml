@@ -1,0 +1,39 @@
+version: 1
+sources:
+  prod_container:
+    mode: direct
+    host: prod-container.trueprodigyapi.com
+  waxahachietx_energovpub:
+    mode: list
+    host: waxahachietx-energovpub.tylerhost.net
+  services7:
+    mode: direct
+    host: services7.arcgis.com
+datasets:
+  prod_container:
+    sources:
+    - prod_container
+  waxahachietx_energovpub:
+    sources:
+    - waxahachietx_energovpub
+  services7:
+    sources:
+    - services7
+transforms:
+  county_prod_container:
+    dataset: prod_container
+  sales_history_prod_container:
+    dataset: prod_container
+  property_improvement_waxahachietx_energovpub:
+    dataset: waxahachietx_energovpub
+  tax_services7:
+    dataset: services7
+publications:
+  County:
+  - county_prod_container
+  Sales History:
+  - sales_history_prod_container
+  Property Improvement:
+  - property_improvement_waxahachietx_energovpub
+  Tax:
+  - tax_services7
