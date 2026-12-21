@@ -1,0 +1,15 @@
+version: 1
+sources:
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  treasurer: {mode: direct, host: sumtercounty.qpaybill.com}
+datasets:
+  records: {sources: [snapshot]}
+  bills: {sources: [treasurer]}
+transforms:
+  property: {dataset: records}
+  sales: {dataset: records}
+  taxes: {dataset: bills}
+publications:
+  County: [property]
+  Sales History: [sales]
+  Tax: [taxes]
