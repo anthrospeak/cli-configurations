@@ -1,0 +1,34 @@
+version: 1
+sources:
+  appraiser_roll_current:
+    mode: bulk
+    host: www.jacksonville.gov
+  appraiser_roll_prior:
+    mode: bulk
+    host: www.jacksonville.gov
+  appraiser_sales:
+    mode: bulk
+    host: www.jacksonville.gov
+  clerk:
+    mode: list
+    host: or.duvalclerk.com
+datasets:
+  parcels:
+    sources: [appraiser_roll_current, appraiser_roll_prior, appraiser_sales]
+    assemble: by_parcel
+  instruments:
+    sources: [clerk]
+transforms:
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+  sales_history:
+    dataset: parcels
+  mortgage:
+    dataset: instruments
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
+  Mortgage: [mortgage]
