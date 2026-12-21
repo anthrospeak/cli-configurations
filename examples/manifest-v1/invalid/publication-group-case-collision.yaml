@@ -1,0 +1,13 @@
+# expected-error: SEMANTIC_PUBLICATION_GROUP_COLLISION
+# Ambiguous publication bindings differing only by case must be rejected.
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  sales_a: {dataset: parcels}
+  sales_b: {dataset: parcels}
+publications:
+  Sales History: [sales_a]
+  sales history: [sales_b]
