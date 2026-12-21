@@ -1,0 +1,43 @@
+version: 1
+sources:
+  pamartinfl:
+    mode: direct
+    host: www.pamartinfl.gov
+  or:
+    mode: list
+    host: or.martinclerk.com
+  aca_prod:
+    mode: list
+    host: aca-prod.accela.com
+datasets:
+  pamartinfl:
+    sources:
+    - pamartinfl
+  or:
+    sources:
+    - or
+  aca_prod:
+    sources:
+    - aca_prod
+transforms:
+  county_pamartinfl:
+    dataset: pamartinfl
+  sales_history_pamartinfl:
+    dataset: pamartinfl
+  tax_pamartinfl:
+    dataset: pamartinfl
+  mortgage_or:
+    dataset: or
+  property_improvement_aca_prod:
+    dataset: aca_prod
+publications:
+  County:
+  - county_pamartinfl
+  Sales History:
+  - sales_history_pamartinfl
+  Tax:
+  - tax_pamartinfl
+  Mortgage:
+  - mortgage_or
+  Property Improvement:
+  - property_improvement_aca_prod
