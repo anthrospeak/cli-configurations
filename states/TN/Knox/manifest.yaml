@@ -1,0 +1,48 @@
+version: 1
+sources:
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services1:
+    mode: list
+    host: services1.arcgis.com
+  services8:
+    mode: list
+    host: services8.arcgis.com
+  propertytax:
+    mode: direct
+    host: propertytax.knoxvilletn.gov
+datasets:
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services1:
+    sources:
+    - services1
+  services8:
+    sources:
+    - services8
+  propertytax:
+    sources:
+    - propertytax
+transforms:
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  property_improvement_services1:
+    dataset: services1
+  property_improvement_services8:
+    dataset: services8
+  tax_propertytax:
+    dataset: propertytax
+publications:
+  County:
+  - county_realestatedataset
+  Sales History:
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_services1
+  - property_improvement_services8
+  Tax:
+  - tax_propertytax
