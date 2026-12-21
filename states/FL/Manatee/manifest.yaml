@@ -1,0 +1,33 @@
+version: 1
+sources:
+  manateepao:
+    mode: direct
+    host: www.manateepao.gov
+  mymanatee:
+    mode: list
+    host: www.mymanatee.org
+datasets:
+  manateepao:
+    sources:
+    - manateepao
+  mymanatee:
+    sources:
+    - mymanatee
+transforms:
+  county_manateepao:
+    dataset: manateepao
+  sales_history_manateepao:
+    dataset: manateepao
+  tax_manateepao_tax:
+    dataset: manateepao
+  property_improvement_mymanatee:
+    dataset: mymanatee
+publications:
+  County:
+  - county_manateepao
+  Sales History:
+  - sales_history_manateepao
+  Tax:
+  - tax_manateepao_tax
+  Property Improvement:
+  - property_improvement_mymanatee
