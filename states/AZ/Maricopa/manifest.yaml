@@ -1,0 +1,13 @@
+version: 1
+sources:
+  recorder:
+    mode: list
+    host: publicapi.recorder.maricopa.gov
+datasets:
+  instruments:
+    sources: [recorder]
+transforms:
+  mortgage:
+    dataset: instruments
+publications:
+  Mortgage: [mortgage]
