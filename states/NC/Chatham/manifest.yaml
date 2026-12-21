@@ -1,0 +1,69 @@
+version: 1
+sources:
+  chathamnc:
+    mode: direct
+    host: chathamnc.devnetwedge.com
+  gisservices:
+    mode: direct
+    host: gisservices.chathamcountync.gov
+  gisservices_tax:
+    mode: direct
+    host: gisservices.chathamcountync.gov
+  gisservices_sales_history:
+    mode: direct
+    host: gisservices.chathamcountync.gov
+  services:
+    mode: direct
+    host: services.nconemap.gov
+  services3:
+    mode: list
+    host: services3.arcgis.com
+datasets:
+  chathamnc:
+    sources:
+    - chathamnc
+  gisservices:
+    sources:
+    - gisservices
+  gisservices_tax:
+    sources:
+    - gisservices_tax
+  gisservices_sales_history:
+    sources:
+    - gisservices_sales_history
+  services:
+    sources:
+    - services
+  services3:
+    sources:
+    - services3
+transforms:
+  county_chathamnc:
+    dataset: chathamnc
+  sales_history_chathamnc:
+    dataset: chathamnc
+  tax_chathamnc:
+    dataset: chathamnc
+  county_gisservices:
+    dataset: gisservices
+  tax_gisservices_tax:
+    dataset: gisservices_tax
+  sales_history_gisservices_sales_history:
+    dataset: gisservices_sales_history
+  county_services:
+    dataset: services
+  property_improvement_services3:
+    dataset: services3
+publications:
+  County:
+  - county_chathamnc
+  - county_gisservices
+  - county_services
+  Sales History:
+  - sales_history_chathamnc
+  - sales_history_gisservices_sales_history
+  Tax:
+  - tax_chathamnc
+  - tax_gisservices_tax
+  Property Improvement:
+  - property_improvement_services3
