@@ -1,0 +1,39 @@
+version: 1
+sources:
+  taxcama:
+    mode: direct
+    host: taxcama.dconc.gov
+  services2:
+    mode: list
+    host: services2.arcgis.com
+  property:
+    mode: direct
+    host: property.spatialest.com
+datasets:
+  taxcama:
+    sources:
+    - taxcama
+  services2:
+    sources:
+    - services2
+  property:
+    sources:
+    - property
+transforms:
+  county_taxcama:
+    dataset: taxcama
+  sales_history_taxcama:
+    dataset: taxcama
+  property_improvement_services2:
+    dataset: services2
+  tax_property:
+    dataset: property
+publications:
+  County:
+  - county_taxcama
+  Sales History:
+  - sales_history_taxcama
+  Property Improvement:
+  - property_improvement_services2
+  Tax:
+  - tax_property
