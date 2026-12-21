@@ -1,0 +1,45 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.nconemap.gov
+  taxdata:
+    mode: direct
+    host: taxdata.nashcountync.gov
+  cotthosting:
+    mode: list
+    host: cotthosting.com
+datasets:
+  services:
+    sources:
+    - services
+  taxdata:
+    sources:
+    - taxdata
+  cotthosting:
+    sources:
+    - cotthosting
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  county_taxdata:
+    dataset: taxdata
+  sales_history_taxdata:
+    dataset: taxdata
+  tax_taxdata:
+    dataset: taxdata
+  mortgage_cotthosting:
+    dataset: cotthosting
+publications:
+  County:
+  - county_services
+  - county_taxdata
+  Sales History:
+  - sales_history_services
+  - sales_history_taxdata
+  Tax:
+  - tax_taxdata
+  Mortgage:
+  - mortgage_cotthosting
