@@ -1,0 +1,23 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.columbiacountyga.gov
+datasets:
+  gis:
+    sources:
+    - gis
+transforms:
+  county_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  sales_history_gis_sales_history:
+    dataset: gis
+publications:
+  County:
+  - county_gis
+  Tax:
+  - tax_gis
+  Sales History:
+  - sales_history_gis_sales_history
