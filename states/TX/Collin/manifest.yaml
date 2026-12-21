@@ -1,0 +1,9 @@
+version: 1
+sources:
+  collin: {mode: list, host: collin.tx.publicsearch.us}
+datasets:
+  collin: {sources: [collin]}
+transforms:
+  mortgage_collin: {dataset: collin}
+publications:
+  Mortgage: [mortgage_collin]
