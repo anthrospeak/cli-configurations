@@ -1,0 +1,39 @@
+version: 1
+sources:
+  baldwinproperty:
+    mode: direct
+    host: baldwinproperty.countygovservices.com
+  cityofdaphneal_energovweb:
+    mode: list
+    host: cityofdaphneal-energovweb.tylerhost.net
+  web6:
+    mode: direct
+    host: web6.kcsgis.com
+datasets:
+  baldwinproperty:
+    sources:
+    - baldwinproperty
+  cityofdaphneal_energovweb:
+    sources:
+    - cityofdaphneal_energovweb
+  web6:
+    sources:
+    - web6
+transforms:
+  county_baldwinproperty:
+    dataset: baldwinproperty
+  tax_baldwinproperty:
+    dataset: baldwinproperty
+  property_improvement_cityofdaphneal_energovweb:
+    dataset: cityofdaphneal_energovweb
+  sales_history_web6:
+    dataset: web6
+publications:
+  County:
+  - county_baldwinproperty
+  Tax:
+  - tax_baldwinproperty
+  Property Improvement:
+  - property_improvement_cityofdaphneal_energovweb
+  Sales History:
+  - sales_history_web6
