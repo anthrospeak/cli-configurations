@@ -1,0 +1,35 @@
+version: 1
+sources:
+  gisservices:
+    mode: direct
+    host: gisservices.oakgov.com
+  apps:
+    mode: list
+    host: apps.troymi.gov
+  gis1:
+    mode: direct
+    host: gis1.troymi.gov
+datasets:
+  gisservices:
+    sources:
+    - gisservices
+  apps:
+    sources:
+    - apps
+  gis1:
+    sources:
+    - gis1
+transforms:
+  county_gisservices:
+    dataset: gisservices
+  property_improvement_apps:
+    dataset: apps
+  sales_history_gis1:
+    dataset: gis1
+publications:
+  County:
+  - county_gisservices
+  Property Improvement:
+  - property_improvement_apps
+  Sales History:
+  - sales_history_gis1
