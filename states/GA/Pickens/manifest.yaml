@@ -1,0 +1,29 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  pickensproperty:
+    mode: direct
+    host: pickensproperty.assurancegov.com
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  pickensproperty:
+    sources:
+    - pickensproperty
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  tax_pickensproperty:
+    dataset: pickensproperty
+publications:
+  County:
+  - county_datasets_server
+  Sales History:
+  - sales_history_datasets_server
+  Tax:
+  - tax_pickensproperty
