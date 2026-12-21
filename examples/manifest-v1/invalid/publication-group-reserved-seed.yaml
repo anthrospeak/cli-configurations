@@ -1,0 +1,11 @@
+# expected-error: SCHEMA_PUBLICATION_GROUP
+# Seed is reserved for CLI seed mode and is not a county publication group.
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  Seed: [property]

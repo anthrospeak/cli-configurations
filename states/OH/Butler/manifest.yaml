@@ -1,0 +1,32 @@
+version: 1
+sources:
+  gismaps:
+    mode: direct
+    host: gismaps.bceo.org
+  propertysearch:
+    mode: direct
+    host: propertysearch.bcohio.gov
+datasets:
+  gismaps:
+    sources:
+    - gismaps
+  propertysearch:
+    sources:
+    - propertysearch
+transforms:
+  county_gismaps:
+    dataset: gismaps
+  county_propertysearch:
+    dataset: propertysearch
+  sales_history_propertysearch:
+    dataset: propertysearch
+  tax_propertysearch:
+    dataset: propertysearch
+publications:
+  County:
+  - county_gismaps
+  - county_propertysearch
+  Sales History:
+  - sales_history_propertysearch
+  Tax:
+  - tax_propertysearch
