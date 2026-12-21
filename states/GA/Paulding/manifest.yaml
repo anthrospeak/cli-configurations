@@ -1,0 +1,39 @@
+version: 1
+sources:
+  services8:
+    mode: direct
+    host: services8.arcgis.com
+  dallasga_energovpub:
+    mode: list
+    host: dallasga-energovpub.tylerhost.net
+  paulding:
+    mode: direct
+    host: www.paulding.gov
+datasets:
+  services8:
+    sources:
+    - services8
+  dallasga_energovpub:
+    sources:
+    - dallasga_energovpub
+  paulding:
+    sources:
+    - paulding
+transforms:
+  county_services8:
+    dataset: services8
+  property_improvement_dallasga_energovpub:
+    dataset: dallasga_energovpub
+  sales_history_paulding:
+    dataset: paulding
+  tax_paulding:
+    dataset: paulding
+publications:
+  County:
+  - county_services8
+  Property Improvement:
+  - property_improvement_dallasga_energovpub
+  Sales History:
+  - sales_history_paulding
+  Tax:
+  - tax_paulding

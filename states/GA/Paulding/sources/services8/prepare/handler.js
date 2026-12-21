@@ -1,0 +1,192 @@
+const base =
+  'https://services8.arcgis.com/7YXQzPPGs9Uc4qKl/arcgis/rest/services/Paulding_Map_Auto_Updated_WFL3/FeatureServer/'
+const gpin = /^\d{3}\.\d\.\d\.\d{3}\.\d{4}$/
+const account = /^[1-9]\d{0,8}$/
+function selection(id) {
+  if (typeof id !== 'string' || !/[1-9]/.test(id))
+    throw Error('Expected Paulding parcel number as text')
+  if (gpin.test(id)) return "GPIN='" + id + "'"
+  if (account.test(id)) return 'APIN=' + id
+  throw Error('Invalid parcel number')
+}
+function one(data, type) {
+  if (
+    data.error ||
+    data.exceededTransferLimit ||
+    data.spatialReference?.wkid !== 4326 ||
+    data.geometryType !== 'esriGeometry' + type ||
+    !Array.isArray(data.features) ||
+    data.features.length !== 1
+  )
+    throw Error('Expected exactly one complete Paulding ' + type)
+  return data.features[0]
+}
+function parcel(data, id) {
+  const { attributes: p, geometry } = one(data, 'Polygon')
+  if (
+    !Number.isSafeInteger(p.APIN) ||
+    p.APIN <= 0 ||
+    typeof p.GPIN !== 'string' ||
+    !gpin.test(p.GPIN) ||
+    (gpin.test(id) ? p.GPIN : String(p.APIN)) !== id
+  )
+    throw Error('Parcel identity conflict')
+  const ring = geometry?.rings?.[0]
+  if (
+    geometry?.rings?.length !== 1 ||
+    ring.length < 4 ||
+    ring.some(
+      ([x, y]) =>
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        x < -85.2 ||
+        x > -84.4 ||
+        y < 33.6 ||
+        y > 34.3,
+    ) ||
+    ring[0].join() !== ring.at(-1).join()
+  )
+    throw Error('Expected one closed Paulding boundary')
+  return { p, ring }
+}
+// Query the county map's address points strictly within this parcel footprint.
+// No filtering by address type or status that might hide other candidates.
+function within(ring) {
+  return (
+    'outFields=*&returnGeometry=true&outSR=4326&inSR=4326&f=json&geometryType=esriGeometryPolygon&spatialRel=esriSpatialRelIntersects&geometry=' +
+    encodeURIComponent(JSON.stringify({ rings: [ring] }))
+  )
+}
+function inside(ring, x, y) {
+  let hit = false
+  for (let i = 1; i < ring.length; i++) {
+    const [u, v] = ring[i - 1],
+      [a, b] = ring[i]
+    const t = Math.max(
+      0,
+      Math.min(1, ((x - u) * (a - u) + (y - v) * (b - v)) / ((a - u) ** 2 + (b - v) ** 2 || 1)),
+    )
+    if (Math.hypot(x - u - t * (a - u), y - v - t * (b - v)) < 1e-7) return false
+    if (v > y !== b > y && x < u + ((a - u) * (y - v)) / (b - v)) hit = !hit
+  }
+  return hit
+}
+const clean = (v) =>
+  String(v ?? '')
+    .toUpperCase()
+    .trim()
+    .replace(/\s+/g, ' ')
+const missing =
+  /\b(?:UNASSIGNED|UNK|UNKNOWN|UNAVAILABLE|UNNAMED|UNDEFINED|PENDING|VACANT|NONE|TBD|NULL|REDACTED|NO ADDRESS|NO NAME|NOT ASSIGNED|NOT AVAILABLE|UNINCORPORATED|N\/A|NA|TEST|MULTIPLE|VARIOUS|PO BOX|P O BOX)\b/
+function site(data, ring) {
+  const { attributes: a, geometry } = one(data, 'Point')
+  const { x, y } = geometry
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !inside(ring, x, y) ||
+    !inside(ring, Number(a.Longitude), Number(a.Latitude)) ||
+    Math.abs(x - Number(a.Longitude)) > 0.00002 ||
+    Math.abs(y - Number(a.Latitude)) > 0.00002
+  )
+    throw Error('Address point outside parcel or conflicting coordinates')
+  const [num, pre, prefix, name, suffix, post, unitType, unit, city, zip] = [
+    a.StructureNumber,
+    a.DirectionalPrefix,
+    a.PrefixType,
+    a.StreetName,
+    a.StreetType,
+    a.DirectionalSuffix,
+    a.SubaddressType,
+    a.Subaddress,
+    a.City,
+    a.ZipCode,
+  ].map(clean)
+  const street = [pre, prefix, name, suffix, post].filter(Boolean).join(' ')
+  const dir = /^(?:N|S|E|W|NE|SE|NW|SW)?$/
+  if (
+    !a.AddressPointID ||
+    !a.AddressID ||
+    a.TemporaryAddress !== 'N' ||
+    !/^([1-9]\d{0,5})$/.test(num) ||
+    /^9{5,}$/.test(num) ||
+    !name ||
+    !/[A-Z]/.test(name) ||
+    !/[A-Z]/.test(city) ||
+    !/^[A-Z '-]+$/.test(city) ||
+    !/^3\d{4}$/.test(zip) ||
+    !dir.test(pre) ||
+    !dir.test(post) ||
+    !/^[A-Z0-9 .'-]+$/.test(street) ||
+    !/^([A-Z]{2,6})?$/.test(suffix) ||
+    missing.test([street, unit, city].join(' ')) ||
+    /\b(?:UNIT|APT|STE|SUITE|LOT|BLDG)\b/.test(street) ||
+    (unitType && !unit) ||
+    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
+    clean(a.ConcatenatedStreetName) !== street ||
+    clean(a.Address) !== [num, street, unitType, unit].filter(Boolean).join(' ') ||
+    (clean(a.E911Address) &&
+      clean(a.E911Address) !== [street, num, unitType, unit].filter(Boolean).join(' '))
+  )
+    throw Error('Ambiguous or missing Paulding situs')
+  const address = {
+    country_code: 'US',
+    state_code: 'GA',
+    county_name: 'Paulding',
+    city_name: city,
+    postal_code: zip,
+    plus_four_postal_code: null,
+    route_number: null,
+    street_number: num,
+    street_name: [prefix, name].filter(Boolean).join(' '),
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null,
+    street_suffix_type: suffix ? suffix[0] + suffix.slice(1).toLowerCase() : null,
+    unit_identifier: unit || null,
+  }
+  return { a, address, coords: { longitude: x, latitude: y } }
+}
+async function acquireParcel({ input, params, tools }) {
+  if (
+    !input ||
+    Array.isArray(input) ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    Object.keys(params ?? {}).length
+  )
+    throw Error('Supply only parcel_id')
+  const id = input.parcel_id
+  const polygon = await tools.http.request({
+    method: 'GET',
+    url: base + '25/query',
+    multiValueQueryString: {
+      where: [selection(id)],
+      outFields: ['*'],
+      returnGeometry: ['true'],
+      outSR: ['4326'],
+      f: ['json'],
+    },
+  })
+  if (polygon.status !== 200) throw Error('Parcel HTTP ' + polygon.status)
+  const { ring } = parcel(polygon.json(), id)
+  const point = await tools.http.request({
+    method: 'POST',
+    url: base + '2/query',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: within(ring),
+  })
+  if (point.status !== 200) throw Error('Address HTTP ' + point.status)
+  site(point.json(), ring)
+  await tools.capture.save('parcel', polygon)
+  await tools.capture.save('situs', point)
+}
+
+// Direct CSV selectors remain strings, including padding and leading zeroes.
+export async function fetch(context) {
+  const row = context.input
+  const keys = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row) : []
+  if (keys.length !== 1 || !['request_identifier', 'parcel_id'].includes(keys[0]) ||
+      typeof row[keys[0]] !== 'string' || !row[keys[0]].trim()) {
+    throw Error('INVALID_PARCEL_SELECTOR')
+  }
+  return acquireParcel({ ...context, input: { parcel_id: row[keys[0]] } })
+}
