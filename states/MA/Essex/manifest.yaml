@@ -1,0 +1,33 @@
+version: 1
+sources:
+  arcgisserver:
+    mode: direct
+    host: arcgisserver.digital.mass.gov
+  andoverma:
+    mode: list
+    host: andoverma.gov
+datasets:
+  arcgisserver:
+    sources:
+    - arcgisserver
+  andoverma:
+    sources:
+    - andoverma
+transforms:
+  county_arcgisserver:
+    dataset: arcgisserver
+  sales_history_arcgisserver:
+    dataset: arcgisserver
+  tax_arcgisserver:
+    dataset: arcgisserver
+  property_improvement_andoverma:
+    dataset: andoverma
+publications:
+  County:
+  - county_arcgisserver
+  Sales History:
+  - sales_history_arcgisserver
+  Tax:
+  - tax_arcgisserver
+  Property Improvement:
+  - property_improvement_andoverma
