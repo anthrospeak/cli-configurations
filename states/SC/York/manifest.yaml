@@ -1,0 +1,49 @@
+version: 1
+sources:
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  search:
+    mode: list
+    host: search.yorkdeeds.com
+  services1_property_improvement:
+    mode: list
+    host: services1.arcgis.com
+  secured_server:
+    mode: direct
+    host: www.secured-server.biz
+datasets:
+  services1:
+    sources:
+    - services1
+  search:
+    sources:
+    - search
+  services1_property_improvement:
+    sources:
+    - services1_property_improvement
+  secured_server:
+    sources:
+    - secured_server
+transforms:
+  county_services1:
+    dataset: services1
+  sales_history_services1:
+    dataset: services1
+  mortgage_search:
+    dataset: search
+  property_improvement_services1_property_improvement:
+    dataset: services1_property_improvement
+  tax_secured_server:
+    dataset: secured_server
+publications:
+  County:
+  - county_services1
+  Sales History:
+  - sales_history_services1
+  Mortgage:
+  - mortgage_search
+  Property Improvement:
+  - property_improvement_services1_property_improvement
+  Tax:
+  - tax_secured_server
