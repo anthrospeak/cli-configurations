@@ -1,0 +1,22 @@
+version: 1
+sources:
+  master: {mode: direct, host: maps.civ.quest}
+  buildings: {mode: direct, host: maps.civ.quest}
+  valuations: {mode: direct, host: maps.civ.quest}
+  transfers: {mode: direct, host: maps.civ.quest}
+  permits: {mode: list, host: services2.arcgis.com}
+datasets:
+  parcel: {sources: [master, buildings], assemble: by_gpin}
+  assessments: {sources: [master, valuations], assemble: by_gpin}
+  events: {sources: [master, transfers], assemble: by_gpin}
+  issued: {sources: [permits]}
+transforms:
+  property: {dataset: parcel}
+  tax: {dataset: assessments}
+  sales: {dataset: events}
+  permits: {dataset: issued}
+publications:
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [permits]
