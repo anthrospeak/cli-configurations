@@ -1,0 +1,28 @@
+version: 1
+sources:
+  gisweb:
+    mode: direct
+    host: gisweb.pwcva.gov
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+datasets:
+  gisweb:
+    sources:
+    - gisweb
+  realestatedataset:
+    sources:
+    - realestatedataset
+transforms:
+  county_gisweb:
+    dataset: gisweb
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+publications:
+  County:
+  - county_gisweb
+  - county_realestatedataset
+  Sales History:
+  - sales_history_realestatedataset
