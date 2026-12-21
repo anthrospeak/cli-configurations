@@ -1,0 +1,10 @@
+# expected-error: SCHEMA_UNIQUE_LISTS
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor, assessor], assemble: by_parcel}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

@@ -1,0 +1,35 @@
+version: 1
+sources:
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  taxrecords_nj:
+    mode: direct
+    host: taxrecords-nj.com
+datasets:
+  services2:
+    sources:
+    - services2
+  taxrecords_nj:
+    sources:
+    - taxrecords_nj
+transforms:
+  county_services2:
+    dataset: services2
+  sales_history_services2:
+    dataset: services2
+  county_taxrecords_nj:
+    dataset: taxrecords_nj
+  tax_taxrecords_nj:
+    dataset: taxrecords_nj
+  sales_history_taxrecords_nj:
+    dataset: taxrecords_nj
+publications:
+  County:
+  - county_services2
+  - county_taxrecords_nj
+  Sales History:
+  - sales_history_services2
+  - sales_history_taxrecords_nj
+  Tax:
+  - tax_taxrecords_nj
