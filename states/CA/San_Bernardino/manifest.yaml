@@ -1,0 +1,24 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: services.arcgis.com
+  govpims:
+    mode: direct
+    host: arcportal.sbcounty.gov
+datasets:
+  parcels:
+    sources: [gis]
+  reports:
+    sources: [govpims]
+transforms:
+  property:
+    dataset: parcels
+  taxes:
+    dataset: reports
+  sales:
+    dataset: reports
+publications:
+  County: [property]
+  Tax: [taxes]
+  Sales History: [sales]

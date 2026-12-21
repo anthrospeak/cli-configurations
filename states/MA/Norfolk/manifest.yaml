@@ -1,0 +1,33 @@
+version: 1
+sources:
+  arcgisserver:
+    mode: direct
+    host: arcgisserver.digital.mass.gov
+  norfolkresearch:
+    mode: list
+    host: www.norfolkresearch.org
+datasets:
+  arcgisserver:
+    sources:
+    - arcgisserver
+  norfolkresearch:
+    sources:
+    - norfolkresearch
+transforms:
+  county_arcgisserver:
+    dataset: arcgisserver
+  sales_history_arcgisserver:
+    dataset: arcgisserver
+  tax_arcgisserver:
+    dataset: arcgisserver
+  mortgage_norfolkresearch:
+    dataset: norfolkresearch
+publications:
+  County:
+  - county_arcgisserver
+  Sales History:
+  - sales_history_arcgisserver
+  Tax:
+  - tax_arcgisserver
+  Mortgage:
+  - mortgage_norfolkresearch
