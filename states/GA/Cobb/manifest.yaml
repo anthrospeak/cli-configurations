@@ -1,0 +1,13 @@
+version: 1
+sources:
+  clerk:
+    mode: list
+    host: superiorcourtclerk.cobbcounty.gov
+datasets:
+  instruments:
+    sources: [clerk]
+transforms:
+  mortgage:
+    dataset: instruments
+publications:
+  Mortgage: [mortgage]
