@@ -1,0 +1,47 @@
+version: 1
+sources:
+  services1:
+    mode: direct
+    host: services1.arcgis.com
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+  services7:
+    mode: direct
+    host: services7.arcgis.com
+  lickingcountyoh_energovweb:
+    mode: list
+    host: lickingcountyoh-energovweb.tylerhost.net
+datasets:
+  services1:
+    sources:
+    - services1
+  services2:
+    sources:
+    - services2
+  services7:
+    sources:
+    - services7
+  lickingcountyoh_energovweb:
+    sources:
+    - lickingcountyoh_energovweb
+transforms:
+  county_services1:
+    dataset: services1
+  sales_history_services1:
+    dataset: services1
+  county_services2:
+    dataset: services2
+  county_services7:
+    dataset: services7
+  property_improvement_lickingcountyoh_energovweb:
+    dataset: lickingcountyoh_energovweb
+publications:
+  County:
+  - county_services1
+  - county_services2
+  - county_services7
+  Sales History:
+  - sales_history_services1
+  Property Improvement:
+  - property_improvement_lickingcountyoh_energovweb
