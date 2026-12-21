@@ -1,0 +1,32 @@
+version: 1
+sources:
+  appsweb:
+    mode: direct
+    host: appsweb.mohave.gov
+  taxstatement:
+    mode: direct
+    host: taxstatement.mohave.gov
+datasets:
+  appsweb:
+    sources:
+    - appsweb
+  taxstatement:
+    sources:
+    - taxstatement
+transforms:
+  county_appsweb:
+    dataset: appsweb
+  sales_history_appsweb:
+    dataset: appsweb
+  tax_appsweb:
+    dataset: appsweb
+  tax_taxstatement:
+    dataset: taxstatement
+publications:
+  County:
+  - county_appsweb
+  Sales History:
+  - sales_history_appsweb
+  Tax:
+  - tax_appsweb
+  - tax_taxstatement
