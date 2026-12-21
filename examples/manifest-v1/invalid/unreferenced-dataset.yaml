@@ -1,0 +1,12 @@
+# expected-error: SEMANTIC_UNREFERENCED_DATASET
+# Every declared dataset must be referenced by at least one transform.
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+  unused_parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
