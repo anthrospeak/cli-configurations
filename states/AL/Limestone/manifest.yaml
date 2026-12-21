@@ -1,0 +1,44 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+  gis:
+    mode: direct
+    host: gis.limestonecounty-al.gov
+  isv:
+    mode: direct
+    host: isv.kcsgis.com
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+  gis:
+    sources:
+    - gis
+  isv:
+    sources:
+    - isv
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+  county_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  county_isv:
+    dataset: isv
+  tax_isv:
+    dataset: isv
+publications:
+  County:
+  - county_datasets_server
+  - county_gis
+  - county_isv
+  Sales History:
+  - sales_history_datasets_server
+  Tax:
+  - tax_gis
+  - tax_isv
