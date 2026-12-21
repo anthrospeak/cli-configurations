@@ -1,0 +1,39 @@
+version: 1
+sources:
+  tax:
+    mode: direct
+    host: tax.cabarruscounty.us
+  tax_tax:
+    mode: direct
+    host: tax.cabarruscounty.us
+  aca_prod:
+    mode: list
+    host: aca-prod.accela.com
+datasets:
+  tax:
+    sources:
+    - tax
+  tax_tax:
+    sources:
+    - tax_tax
+  aca_prod:
+    sources:
+    - aca_prod
+transforms:
+  county_tax:
+    dataset: tax
+  sales_history_tax:
+    dataset: tax
+  tax_tax_tax:
+    dataset: tax_tax
+  property_improvement_aca_prod:
+    dataset: aca_prod
+publications:
+  County:
+  - county_tax
+  Sales History:
+  - sales_history_tax
+  Tax:
+  - tax_tax_tax
+  Property Improvement:
+  - property_improvement_aca_prod
