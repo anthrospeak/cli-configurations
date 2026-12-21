@@ -1,0 +1,41 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: gis.register.shelby.tn.us
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  services2:
+    mode: list
+    host: services2.arcgis.com
+datasets:
+  gis:
+    sources:
+    - gis
+  realestatedataset:
+    sources:
+    - realestatedataset
+  services2:
+    sources:
+    - services2
+transforms:
+  county_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  property_improvement_services2:
+    dataset: services2
+publications:
+  County:
+  - county_gis
+  - county_realestatedataset
+  Sales History:
+  - sales_history_gis
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_services2

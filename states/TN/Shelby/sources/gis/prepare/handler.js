@@ -1,0 +1,216 @@
+// Shelby County Register of Deeds, parcel detail. The O-prefixed fields and ZIP1/2
+// belong to the owner. MUNI_JUR is a taxing jurisdiction, not a postal city.
+const url = 'https://gis.register.shelby.tn.us/api/property/complete'
+const valid = (id) =>
+  typeof id === 'string' && /^(?!0+$)(?:\d{6}[A-Z]?|[A-Z]\d{4}[A-Z]{0,2})\d{5}[A-Z]?$/.test(id)
+const clean = (x) =>
+  String(x ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+const invalid =
+  /\b(?:REDACTED|UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|T B D|T\.B\.D|TEST|MISSING|NOT PROVIDED|ADDRESS|NO SITE|NOT KNOWN|NO STREET|UNLOCATED|NOT APPLICABLE|NOT SET|UNLISTED|N\.A|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|NO ADDRESS|TBD|UNDEVELOPED|NOT LISTED|TBA|NONE|N A|NA|NULL|MULTIPLE|VARIOUS|PENDING|NONAME|X+)\b/
+const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/
+const types =
+  'Ave Blf Blvd Bnd Cir Crst Ct Cv Dr Fls Gln Grv Holw Hwy Knl Ln Lndg Loop Park Pike Pass Path Pkwy Pl Pt Rd Rdg Run Spur Sq St Ter Trce Trl Vis Vw Walk Way Xing'.split(
+    ' ',
+  )
+const suffix = (s) =>
+  ({
+    COVE: 'Cv',
+    ROAD: 'Rd',
+    DRIVE: 'Dr',
+    LANE: 'Ln',
+    STREET: 'St',
+    TRAIL: 'Trl',
+    TRACE: 'Trce',
+    COURT: 'Ct',
+    CIRCLE: 'Cir',
+    PARKWAY: 'Pkwy',
+    AVENUE: 'Ave',
+    HIGHWAY: 'Hwy',
+    PLACE: 'Pl',
+    BOULEVARD: 'Blvd',
+  })[s] || types.find((t) => t.toUpperCase() === s)
+function address(number, pre, name, type, post, unit, city, zip, state = 'TN') {
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5,}/.test(number) ||
+    !/[A-Z]/.test(name) ||
+    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
+    [name, unit, city].some((x) => invalid.test(x.replaceAll('.', ''))) ||
+    /\b(?:BOX|AND|P O BOX|PO BOX|PARCEL|LOT|APT|UNIT|SUITE|STE|BLDG|TRLR|N|E|S|W|NE|NW|SE|SW)\b/.test(
+      name,
+    ) ||
+    /\b(?:RD|ST|LN|DR|AVE|CT|ROAD|LANE|DRIVE|STREET) \d/.test(name) ||
+    (type && !suffix(type)) ||
+    (type && suffix(name.split(' ').at(-1)) === suffix(type)) ||
+    (!type && !/^(?:TN |US )?(?:HWY|HIGHWAY|ROUTE) \d+(?:-?[A-Z])?$/.test(name)) ||
+    (pre && !direction.test(pre)) ||
+    (post && !direction.test(post)) ||
+    /^(?:UNIT|APT|SUITE|STE|LOT|BLDG)$/.test(unit) ||
+    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
+    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
+    !/^[A-Z]{2}$/.test(state) ||
+    (zip && !/^\d{5}(-\d{4})?$/.test(zip))
+  )
+    throw Error('Missing, conflicting or unsupported address')
+  return {
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: pre || null,
+    street_post_directional_text: post || null,
+    street_suffix_type: suffix(type) || null,
+    unit_identifier: unit || null,
+    city_name: city || null,
+    state_code: state,
+    country_code: 'US',
+    postal_code: zip?.slice(0, 5) || null,
+    plus_four_postal_code: zip?.slice(6) || null,
+    route_number: /^(?:TN |US )?(?:HWY|HIGHWAY|ROUTE) (\d+(?:-?[A-Z])?)$/.exec(name)?.[1] ?? null,
+  }
+}
+
+function siteOf(a) {
+  // The street sometimes repeats the separate unit. Check both before splitting the street.
+  const line = clean(a.street).replace(/\.(?= |$)/g, '')
+  const marker = /(?:^| )(?:UNIT |SUITE |STE |APT |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)?)$/
+  const inline = marker.exec(line)
+  const separate = clean(a.unit)
+  const unit = marker.exec(separate)?.[1] || separate
+  if (inline && separate && inline[1] !== unit) throw Error('Conflicting site units')
+  if (separate && !/^(?:(?:UNIT |SUITE |STE |APT |# ?))?[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(separate))
+    throw Error('Ambiguous site unit')
+  if (a.property_type === 'condo' && !unit && !inline) throw Error('Condo unit missing')
+  const words = line.replace(marker, '').split(' '),
+    number = words.shift()
+  const pre = direction.test(words[0]) && words.length > 2 ? words.shift() : ''
+  const post = direction.test(words.at(-1)) && words.length > 2 ? words.pop() : ''
+  const type = suffix(words.at(-1)) ? words.pop() : ''
+  return {
+    ...address(
+      number,
+      pre,
+      words.join(' '),
+      type,
+      post,
+      unit || inline?.[1] || '',
+      clean(a.city),
+      a.zip,
+      a.state,
+    ),
+    county_name: 'Shelby',
+  }
+}
+
+function select(response, id) {
+  const { content: a, sales } = response.data ?? {}
+  const pin = (v) => (typeof v === 'string' ? v.replaceAll(' ', '') : '')
+  if (
+    !valid(id) ||
+    response.error ||
+    response.data?.error ||
+    pin(a?.PARID) !== id ||
+    !Array.isArray(sales)
+  )
+    throw Error('Missing or conflicting Shelby record')
+  const line = clean(a.PROPERTY_LOCATION),
+    name = clean(a.ADRSTR),
+    suf = clean(a.ADRSUF)
+  if (
+    !Number.isSafeInteger(a.ADRNO) ||
+    !name ||
+    !suf ||
+    !suffix(suf) ||
+    clean(a.ADRSUF2) ||
+    !Object.hasOwn(a, 'PUNITNO') ||
+    (clean(a.PUNITDESC) && !clean(a.PUNITNO))
+  )
+    throw Error('Incomplete situs')
+  const base = String(a.ADRNO) + ' ' + name
+  const pre = line.match(/^\d+ (N|E|S|W|NE|SE|NW|SW) /)?.[1]
+  if (
+    (line !== base && (!pre || line !== a.ADRNO + ' ' + pre + ' ' + name)) ||
+    (clean(a.ADRDIR) && clean(a.ADRDIR) !== pre)
+  )
+    throw Error('Conflicting property street')
+  const site = siteOf({ street: line + ' ' + suf, unit: a.PUNITNO })
+  if (/CONDO/.test(clean(a.LAND_USE)) && !site.unit_identifier) throw Error('Missing unit')
+  if (a.OFCARD !== 1) throw Error('Expected one property card')
+  const seen = new Set()
+  const rows = sales
+    .map((s) => {
+      const doc = s.TRANSNO?.trim(),
+        m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(s.SALEDATE)
+      const link = s.URL?.trim(),
+        book = /^(\d+)-(\d+)$/.exec(doc)
+      const reference =
+        'https://search.register.shelby.tn.us/search/?' +
+        (book ? 'book=' + book[1] + '&page=' + book[2] : 'instnum=' + doc)
+      const noImage = link === 'https://www.register.shelby.tn.us/records-with-no-images'
+      if (
+        pin(s.PARID) !== id ||
+        !m ||
+        typeof doc !== 'string' ||
+        !/^[A-Z0-9-]*$/.test(doc) ||
+        (doc && seen.has(doc)) ||
+        (!noImage && link !== reference)
+      )
+        throw Error('Conflicting sale identifiers')
+      seen.add(doc)
+      const date = m[3] + '-' + m[1] + '-' + m[2]
+      if (
+        date < '1800-01-01' ||
+        ['1899-12-30', '1900-01-01'].includes(date) ||
+        new Date(date).toISOString().slice(0, 10) !== date
+      )
+        throw Error('Invalid sale date')
+      const sale = { ownership_transfer_date: date }
+      // Omit nominal or unidentified transactions. New allocation or batch fields
+      // must be reviewed before treating the publisher's parcel price as individual.
+      if (s.PRICE != null && !/^\$(?:\d{1,3}(?:,\d{3})*|\d+)$/.test(s.PRICE))
+        throw Error('Invalid sale price')
+      const price = Number(s.PRICE?.replace(/[$,]/g, ''))
+      if (
+        doc &&
+        !noImage &&
+        price > 10 &&
+        Number.isSafeInteger(price) &&
+        !/MULTI|GROUP|BULK|PACKAGE/.test(clean(s.INSTRTYP)) &&
+        !Object.keys(s).some(
+          (k) => !['PARID', 'PRICE', 'TRANSNO', 'SALEDATE', 'INSTRTYP', 'URL'].includes(k),
+        )
+      )
+        sale.purchase_price_amount = price
+      return { doc, sale, book, link: doc && !noImage ? link : null, code: clean(s.INSTRTYP) }
+    })
+    .sort((a, b) => b.sale.ownership_transfer_date.localeCompare(a.sale.ownership_transfer_date))
+  return { a, site, rows }
+}
+
+async function acquireParcel({ input, params, tools }) {
+  const id = input?.parcel_id
+  if (
+    !valid(id) ||
+    Array.isArray(input) ||
+    Object.keys(input).join() !== 'parcel_id' ||
+    Object.keys(params ?? {}).length
+  )
+    throw Error('Expected Shelby parcel_id only')
+  const r = await tools.http.request({ url, method: 'POST', json: { parcelid: id } })
+  if (r.status !== 200) throw Error('Register HTTP ' + r.status)
+  const { rows } = select(r.json(), id)
+
+  await tools.capture.save('parcel', r)
+}
+
+// Direct CSV selectors remain strings, including padding and leading zeroes.
+export async function fetch(context) {
+  const row = context.input
+  const keys = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row) : []
+  if (keys.length !== 1 || !['request_identifier', 'parcel_id'].includes(keys[0]) ||
+      typeof row[keys[0]] !== 'string' || !row[keys[0]].trim()) {
+    throw Error('INVALID_PARCEL_SELECTOR')
+  }
+  return acquireParcel({ ...context, input: { parcel_id: row[keys[0]] } })
+}
