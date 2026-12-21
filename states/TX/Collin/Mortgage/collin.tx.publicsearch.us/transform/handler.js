@@ -2169,17 +2169,26 @@ function collateral(pages, fields, addresses, doc) {
     .map((m) => m[1].toUpperCase()))
   const needsUnit = fields.condominium_rider === true || /\bcondominium unit\b/i.test(text) ||
     /\bcondominium\b/i.test(legal) || units.size
-  let address
-  for (const { line } of addresses) {
-    const result = normalizeAddress(line, 'TX', situs ? 'collin' : null)
-    if (!result.address) throw Error('Invalid property address: ' + result.reason)
+  // One OCR engine may misread the address ("2 SAMPLE WAY, PLANO [Cily), TX 75000") where another
+  // reads it well: a reading the address rules reject is ignored when another reading is valid.
+  // With no valid reading the first rejection is the error. Two valid readings that differ are
+  // still refused.
+  let address, written, invalid
+  for (const reading of addresses) {
+    const result = normalizeAddress(reading.line, 'TX', situs ? 'collin' : null)
+    if (!result.address) {
+      invalid = invalid ?? result.reason
+      continue
+    }
     if (address && !sameValue(address, result.address)) throw Error('Conflicting property addresses')
     address = result.address
+    written = written ?? reading.written
   }
+  if (!address) throw Error('Invalid property address: ' + invalid)
   if ((needsUnit && !address.unit_identifier) || units.size > 1 ||
       (units.size && !units.has(address.unit_identifier)))
     throw Error('Missing or inconsistent property unit')
-  return address
+  return { address, written }
 }
 
 export async function handler({ input, readCapture, readCaptureBytes, ocr, writeJson, writeRelationship }) {
@@ -2189,10 +2198,10 @@ export async function handler({ input, readCapture, readCaptureBytes, ocr, write
   const pages = ocr(pdf, { engines: true, pages: 4 })
   if (pages.length !== source.pageCount) throw Error('Missing mortgage pages')
   const { fields, addresses, checks } = record(pages, source.recordDate)
-  const address = collateral(pages, fields, addresses, doc)
+  const { address, written } = collateral(pages, fields, addresses, doc)
   if (Object.values(checks).includes('fail')) throw Error('Conflicting mortgage evidence')
   const rec = { ...fields, instrumentNumber: source.instrumentNumber, recordDate: source.recordDate,
-    property_address: addresses[0].written }
+    property_address: written }
   const loan = toLoan(rec, '48085')
   if (validateLoan(loan).length) throw Error('Invalid Collin mortgage fields')
 
