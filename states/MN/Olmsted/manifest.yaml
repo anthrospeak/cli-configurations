@@ -1,0 +1,15 @@
+version: 1
+sources:
+  mngeo: {mode: direct, host: enterprise.gisdata.mn.gov}
+  planning: {mode: list, host: services7.arcgis.com}
+datasets:
+  parcels: {sources: [mngeo]}
+  permits: {sources: [planning]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  permits: {dataset: permits}
+publications:
+  County: [county]
+  Tax: [tax]
+  Property Improvement: [permits]
