@@ -1,0 +1,13 @@
+version: 1
+sources:
+  rodrecords:
+    mode: list
+    host: rodrecords.wake.gov
+datasets:
+  instruments:
+    sources: [rodrecords]
+transforms:
+  mortgage:
+    dataset: instruments
+publications:
+  Mortgage: [mortgage]
