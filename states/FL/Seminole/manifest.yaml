@@ -1,0 +1,33 @@
+version: 1
+sources:
+  utility:
+    mode: direct
+    host: utility.arcgis.com
+  aca_prod:
+    mode: list
+    host: aca-prod.accela.com
+datasets:
+  utility:
+    sources:
+    - utility
+  aca_prod:
+    sources:
+    - aca_prod
+transforms:
+  sales_history_utility:
+    dataset: utility
+  tax_utility:
+    dataset: utility
+  county_utility:
+    dataset: utility
+  property_improvement_aca_prod:
+    dataset: aca_prod
+publications:
+  Sales History:
+  - sales_history_utility
+  Tax:
+  - tax_utility
+  County:
+  - county_utility
+  Property Improvement:
+  - property_improvement_aca_prod
