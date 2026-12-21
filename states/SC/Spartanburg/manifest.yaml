@@ -1,0 +1,39 @@
+version: 1
+sources:
+  maps:
+    mode: direct
+    host: maps.spartanburgcounty.org
+  spartanburgcountysc_energovweb:
+    mode: list
+    host: spartanburgcountysc-energovweb.tylerhost.net
+  spartanburgcountytax:
+    mode: direct
+    host: spartanburgcountytax.qpaybill.com
+datasets:
+  maps:
+    sources:
+    - maps
+  spartanburgcountysc_energovweb:
+    sources:
+    - spartanburgcountysc_energovweb
+  spartanburgcountytax:
+    sources:
+    - spartanburgcountytax
+transforms:
+  county_maps:
+    dataset: maps
+  sales_history_maps:
+    dataset: maps
+  property_improvement_spartanburgcountysc_energovweb:
+    dataset: spartanburgcountysc_energovweb
+  tax_spartanburgcountytax:
+    dataset: spartanburgcountytax
+publications:
+  County:
+  - county_maps
+  Sales History:
+  - sales_history_maps
+  Property Improvement:
+  - property_improvement_spartanburgcountysc_energovweb
+  Tax:
+  - tax_spartanburgcountytax
