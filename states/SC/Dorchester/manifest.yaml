@@ -1,0 +1,39 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+  search:
+    mode: list
+    host: search.dorchesterdeeds.com
+  summervillesc:
+    mode: list
+    host: www.summervillesc.gov
+datasets:
+  services:
+    sources:
+    - services
+  search:
+    sources:
+    - search
+  summervillesc:
+    sources:
+    - summervillesc
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  mortgage_search:
+    dataset: search
+  property_improvement_summervillesc:
+    dataset: summervillesc
+publications:
+  County:
+  - county_services
+  Sales History:
+  - sales_history_services
+  Mortgage:
+  - mortgage_search
+  Property Improvement:
+  - property_improvement_summervillesc
