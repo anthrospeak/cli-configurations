@@ -4,6 +4,8 @@
 //
 // Both need a browser passed with --cdp-url: the site refuses plain HTTP clients. They only use the
 // free copy, never the basket, and stop for an operator when the site asks for anything else.
+import { createHash } from 'node:crypto'
+
 const root = 'https://meckrod.manatron.com'
 const entry = root + '/RealEstate/SearchEntry.aspx'
 const results = root + '/RealEstate/SearchResults.aspx'
@@ -60,10 +62,56 @@ function checkText(text, what) {
 
 const encode = (s) => encodeURIComponent(s).replace(/%20/g, '+')
 
-/** Runs one search, narrowed to one instrument number when given, and leaves its first results page open. */
-async function search(page, { from, to, codes, instrument = '' }) {
+// A new recorder session redirects the search to the public welcome page.
+// Pin its complete visible text, then recheck in the same browser turn as the click.
+async function openSearch(page, params) {
+  if (Object.keys(params ?? {}).some((key) => key !== 'disclaimerApproved'))
+    throw Error('Unexpected workflow parameters')
   check(await page.goto(entry), 'search form')
+  if (page.url() === root + '/') {
+    if (params?.disclaimerApproved !== true) stop('set params.disclaimerApproved only after review')
+    const notice = await page.evaluate(() => document.body.innerText.replace(/\s+/g, ' ').trim())
+    if (
+      createHash('sha256').update(notice).digest('hex') !==
+      'b5c9504b1bd6be4dd38c1518995c65cf64d99c83370ab9fd1bfe3f86e7b9fa40'
+    )
+      stop('welcome notice changed')
+    const clicked = await page.evaluate((home, expected) => {
+      const links = document.querySelectorAll('#cph1_pnlAccept a#cph1_lnkAccept')
+      if (
+        location.href !== home ||
+        document.body.innerText.replace(/\s+/g, ' ').trim() !== expected ||
+        document.querySelector('[id*=captcha i],iframe[src*=captcha i]') ||
+        links.length !== 1 ||
+        links[0].closest('form')?.action !== home ||
+        links[0].innerText.trim() !== 'Click here to acknowledge the disclaimer and enter the site.'
+      )
+        return false
+      links[0].click()
+      return true
+    }, root + '/', notice)
+    if (!clicked) stop('unexpected acknowledgment page or challenge')
+    // The URL changes before the date widgets and document types have loaded.
+    for (let i = 0; ; i++) {
+      if (i === 150) stop('search form did not load after acknowledgment')
+      try {
+        const url = new URL(page.url())
+        if (url.origin !== root || (url.pathname !== '/' && url.origin + url.pathname !== entry))
+          stop('unexpected acknowledgment destination')
+        if (url.pathname !== '/' && (await page.evaluate(() => document.readyState === 'complete'))) break
+      } catch (e) {
+        if (!/execution context|context with specified id|target navigated or closed/i.test(e.message))
+          throw e
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+  }
   checkText(await page.evaluate(() => document.body.innerText), 'search form')
+}
+
+/** Runs one search, narrowed to one instrument number when given, and leaves its first results page open. */
+async function search(page, { from, to, codes, instrument = '' }, params) {
+  await openSearch(page, params)
   // The date and number boxes are widgets that keep their own state, so set them through their API.
   const ready = await page.evaluate(
     (dates, wanted, number) => {
@@ -106,12 +154,11 @@ async function search(page, { from, to, codes, instrument = '' }) {
 
 /** Lists the mortgages filed from `from` to `to`, both included. */
 export async function list({ from, to, params, tools }) {
-  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   if (!validDay(from) || !validDay(to) || from > to) throw Error('Invalid Mecklenburg search dates')
   const page = browser(tools)
   const codes = ['D/T', 'MTG']
   if (codes.some((code) => !types.has(code))) throw Error('Invalid Mecklenburg document type')
-  await search(page, { from, to, codes })
+  await search(page, { from, to, codes }, params)
 
   const rows = []
   const seen = new Set()
@@ -210,7 +257,6 @@ function readPage($, { from, to, codes, n }) {
 /** Saves one listed record: its free unofficial copy and the register's detail page. */
 // Only the listed selectors are accepted. Never repackage caller-supplied HTML as evidence.
 export async function fetch({ input: row, tools, params }) {
-  if (Object.keys(params ?? {}).length) throw Error('Unexpected workflow parameters')
   const { globalId } = row?.source ?? {}
   if (
     row?.county !== 'mecklenburg' ||
@@ -248,7 +294,7 @@ export async function fetch({ input: row, tools, params }) {
 
   // Recheck the exact listing in this session before opening the detail page and viewer.
   const day = { from: row.recordDate, to: row.recordDate, codes: [row.docTypeCode] }
-  await search(page, { ...day, instrument: row.instrumentNumber })
+  await search(page, { ...day, instrument: row.instrumentNumber }, params)
   checkResults(page, 1)
   const { rows } = readPage(tools.cheerio.load(await page.content()), { ...day, n: 1 })
   if (
