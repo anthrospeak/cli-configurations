@@ -1,0 +1,48 @@
+version: 1
+sources:
+  arcgisserver:
+    mode: direct
+    host: arcgisserver.digital.mass.gov
+  data:
+    mode: direct
+    host: data.cambridgema.gov
+  data_property_improvement:
+    mode: list
+    host: data.cambridgema.gov
+datasets:
+  arcgisserver:
+    sources:
+    - arcgisserver
+  data:
+    sources:
+    - data
+  data_property_improvement:
+    sources:
+    - data_property_improvement
+transforms:
+  county_arcgisserver:
+    dataset: arcgisserver
+  sales_history_arcgisserver:
+    dataset: arcgisserver
+  tax_arcgisserver:
+    dataset: arcgisserver
+  county_data:
+    dataset: data
+  sales_history_data:
+    dataset: data
+  tax_data:
+    dataset: data
+  property_improvement_data_property_improvement:
+    dataset: data_property_improvement
+publications:
+  County:
+  - county_arcgisserver
+  - county_data
+  Sales History:
+  - sales_history_arcgisserver
+  - sales_history_data
+  Tax:
+  - tax_arcgisserver
+  - tax_data
+  Property Improvement:
+  - property_improvement_data_property_improvement
