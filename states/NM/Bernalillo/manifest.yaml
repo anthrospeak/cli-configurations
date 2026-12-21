@@ -1,0 +1,29 @@
+version: 1
+sources:
+  assessormap:
+    mode: direct
+    host: assessormap.bernco.gov
+  coageo:
+    mode: list
+    host: coageo.cabq.gov
+datasets:
+  assessormap:
+    sources:
+    - assessormap
+  coageo:
+    sources:
+    - coageo
+transforms:
+  county_assessormap:
+    dataset: assessormap
+  tax_assessormap:
+    dataset: assessormap
+  property_improvement_coageo:
+    dataset: coageo
+publications:
+  County:
+  - county_assessormap
+  Tax:
+  - tax_assessormap
+  Property Improvement:
+  - property_improvement_coageo
