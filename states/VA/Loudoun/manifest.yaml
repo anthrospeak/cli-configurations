@@ -1,0 +1,47 @@
+version: 1
+sources:
+  logis:
+    mode: direct
+    host: logis.loudoun.gov
+  logis_sales_history:
+    mode: direct
+    host: logis.loudoun.gov
+  realestatedataset:
+    mode: direct
+    host: realestatedataset.com
+  logis_property_improvement:
+    mode: list
+    host: logis.loudoun.gov
+datasets:
+  logis:
+    sources:
+    - logis
+  logis_sales_history:
+    sources:
+    - logis_sales_history
+  realestatedataset:
+    sources:
+    - realestatedataset
+  logis_property_improvement:
+    sources:
+    - logis_property_improvement
+transforms:
+  county_logis:
+    dataset: logis
+  sales_history_logis_sales_history:
+    dataset: logis_sales_history
+  county_realestatedataset:
+    dataset: realestatedataset
+  sales_history_realestatedataset:
+    dataset: realestatedataset
+  property_improvement_logis_property_improvement:
+    dataset: logis_property_improvement
+publications:
+  County:
+  - county_logis
+  - county_realestatedataset
+  Sales History:
+  - sales_history_logis_sales_history
+  - sales_history_realestatedataset
+  Property Improvement:
+  - property_improvement_logis_property_improvement

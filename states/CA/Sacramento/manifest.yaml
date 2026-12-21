@@ -1,0 +1,34 @@
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessorparcelviewer.saccounty.gov
+  permits_services1:
+    mode: list
+    host: services1.arcgis.com
+  permits_services5:
+    mode: list
+    host: services5.arcgis.com
+datasets:
+  parcels:
+    sources: [assessor]
+  permits_services1:
+    sources: [permits_services1]
+  permits_services5:
+    sources: [permits_services5]
+transforms:
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+  sales_history:
+    dataset: parcels
+  permits_services1:
+    dataset: permits_services1
+  permits_services5:
+    dataset: permits_services5
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
+  Property Improvement: [permits_services1, permits_services5]
