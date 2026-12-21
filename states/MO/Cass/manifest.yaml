@@ -1,0 +1,22 @@
+version: 1
+sources:
+  belton: {mode: direct, host: services6.arcgis.com}
+  harrisonville: {mode: direct, host: services7.arcgis.com}
+  kc_parcels: {mode: direct, host: data.kcmo.org}
+  kc_permits: {mode: list, host: data.kcmo.org}
+datasets:
+  belton: {sources: [belton]}
+  harrisonville: {sources: [harrisonville]}
+  kc_parcels: {sources: [kc_parcels]}
+  kc_permits: {sources: [kc_permits]}
+transforms:
+  county_belton: {dataset: belton}
+  county_harrisonville: {dataset: harrisonville}
+  county_kc: {dataset: kc_parcels}
+  sales_belton: {dataset: belton}
+  sales_harrisonville: {dataset: harrisonville}
+  permits: {dataset: kc_permits}
+publications:
+  County: [county_belton, county_harrisonville, county_kc]
+  Sales History: [sales_belton, sales_harrisonville]
+  Property Improvement: [permits]
