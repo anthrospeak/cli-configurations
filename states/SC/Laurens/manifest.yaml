@@ -1,0 +1,15 @@
+version: 1
+sources:
+  gis: {mode: direct, host: www.laurenscountygis.org}
+  treasurer: {mode: direct, host: laurenstreasurer.qpaybill.com}
+datasets:
+  parcel: {sources: [gis]}
+  bills: {sources: [treasurer]}
+transforms:
+  property: {dataset: parcel}
+  sales: {dataset: parcel}
+  taxes: {dataset: bills}
+publications:
+  County: [property]
+  Sales History: [sales]
+  Tax: [taxes]
