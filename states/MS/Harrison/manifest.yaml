@@ -1,0 +1,9 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: data.mmcp.ms.gov}
+datasets:
+  parcels: {sources: [parcels]}
+transforms:
+  parcel: {dataset: parcels}
+publications:
+  County: [parcel]
