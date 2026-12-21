@@ -1,0 +1,33 @@
+version: 1
+sources:
+  parcelview:
+    mode: direct
+    host: parcelview.srcpa.gov
+  acclaim:
+    mode: list
+    host: acclaim.srccol.com
+datasets:
+  parcelview:
+    sources:
+    - parcelview
+  acclaim:
+    sources:
+    - acclaim
+transforms:
+  county_parcelview:
+    dataset: parcelview
+  sales_history_parcelview:
+    dataset: parcelview
+  tax_parcelview:
+    dataset: parcelview
+  mortgage_acclaim:
+    dataset: acclaim
+publications:
+  County:
+  - county_parcelview
+  Sales History:
+  - sales_history_parcelview
+  Tax:
+  - tax_parcelview
+  Mortgage:
+  - mortgage_acclaim
