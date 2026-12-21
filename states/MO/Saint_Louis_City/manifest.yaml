@@ -1,0 +1,42 @@
+version: 1
+sources:
+  maps8:
+    mode: direct
+    host: maps8.stlouis-mo.gov
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+  maps8_property_improvement:
+    mode: list
+    host: maps8.stlouis-mo.gov
+datasets:
+  maps8:
+    sources:
+    - maps8
+  services6:
+    sources:
+    - services6
+  maps8_property_improvement:
+    sources:
+    - maps8_property_improvement
+transforms:
+  sales_history_maps8:
+    dataset: maps8
+  tax_maps8:
+    dataset: maps8
+  county_maps8:
+    dataset: maps8
+  county_services6:
+    dataset: services6
+  property_improvement_maps8_property_improvement:
+    dataset: maps8_property_improvement
+publications:
+  Sales History:
+  - sales_history_maps8
+  Tax:
+  - tax_maps8
+  County:
+  - county_maps8
+  - county_services6
+  Property Improvement:
+  - property_improvement_maps8_property_improvement
