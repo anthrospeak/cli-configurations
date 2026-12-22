@@ -1,48 +1,9 @@
 version: 1
 sources:
-  lrcpwa:
-    mode: direct
-    host: lrcpwa.ncptscloud.com
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  randolphcountync:
-    mode: list
-    host: www.randolphcountync.gov
-  bcpwa:
-    mode: direct
-    host: bcpwa.ncptscloud.com
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  lrcpwa:
-    sources:
-    - lrcpwa
-  services:
-    sources:
-    - services
-  randolphcountync:
-    sources:
-    - randolphcountync
-  bcpwa:
-    sources:
-    - bcpwa
+  services: {sources: [services]}
 transforms:
-  county_lrcpwa:
-    dataset: lrcpwa
-  sales_history_lrcpwa:
-    dataset: lrcpwa
-  county_services:
-    dataset: services
-  property_improvement_randolphcountync:
-    dataset: randolphcountync
-  tax_bcpwa:
-    dataset: bcpwa
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_lrcpwa
-  - county_services
-  Sales History:
-  - sales_history_lrcpwa
-  Property Improvement:
-  - property_improvement_randolphcountync
-  Tax:
-  - tax_bcpwa
+  County: [county_services]
