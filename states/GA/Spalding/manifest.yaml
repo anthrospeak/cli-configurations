@@ -1,0 +1,15 @@
+version: 1
+sources:
+  services5:
+    mode: direct
+    host: services5.arcgis.com
+datasets:
+  services5:
+    sources:
+    - services5
+transforms:
+  county_services5:
+    dataset: services5
+publications:
+  County:
+  - county_services5
