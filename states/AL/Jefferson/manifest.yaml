@@ -3,16 +3,10 @@ sources:
   jeffersonexpress:
     mode: direct
     host: jeffersonexpress.capturecama.com
-  landmarkweb:
-    mode: list
-    host: landmarkweb.jccal.org
 datasets:
   jeffersonexpress:
     sources:
     - jeffersonexpress
-  landmarkweb:
-    sources:
-    - landmarkweb
 transforms:
   county_jeffersonexpress:
     dataset: jeffersonexpress
@@ -20,8 +14,6 @@ transforms:
     dataset: jeffersonexpress
   tax_jeffersonexpress_tax:
     dataset: jeffersonexpress
-  mortgage_landmarkweb:
-    dataset: landmarkweb
 publications:
   County:
   - county_jeffersonexpress
@@ -29,5 +21,3 @@ publications:
   - sales_history_jeffersonexpress
   Tax:
   - tax_jeffersonexpress_tax
-  Mortgage:
-  - mortgage_landmarkweb

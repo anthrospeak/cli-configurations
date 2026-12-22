@@ -105,6 +105,7 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
   async function rows(name, method, year, building) {
     const request = req(name),
       body = request?.json
+    if (!request) throw invalidSourceRecord
     const records = JSON.parse(await readCapture(name))
     if (
       request?.url !== host + '/Get' + method ||
@@ -137,10 +138,10 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
     values.some((y) => !Number.isInteger(y) || y < 1900) ||
     new Set(values).size !== values.length
   )
-    throw Error('Missing or ambiguous assessment years')
+    throw invalidSourceRecord
   const year = Math.max(...values)
   const cards = await rows('current', 'ParcelDetail', year)
-  if (cards.length !== 1) throw Error('Missing or duplicate current parcel')
+  if (cards.length !== 1) throw invalidSourceRecord
   const current = cards[0],
     address = situs(current)
   const link = (type, from, to) =>
@@ -331,7 +332,7 @@ async function mapPreparedRecord(ctx) {
     Object.assign(entry(r.RecordYear, 'rolls'), assessmentValues(r))
   }
   const payments = await c.rows('payments', 'TaxPmts')
-  if (!payments.length) throw Error('Missing payment history')
+  if (!rolls.size || !payments.length) throw invalidSourceRecord
   for (const r of payments) {
     if (!Number.isFinite(r.TotalTax) || r.TotalTax < 0) throw Error('Missing annual tax')
     if (receipts.has(r.RecordYear)) throw Error('Ambiguous annual receipts')

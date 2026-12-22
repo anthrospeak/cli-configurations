@@ -105,6 +105,7 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
   async function rows(name, method, year, building) {
     const request = req(name),
       body = request?.json
+    if (!request) throw invalidSourceRecord
     const records = JSON.parse(await readCapture(name))
     if (
       request?.url !== host + '/Get' + method ||
@@ -137,10 +138,10 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
     values.some((y) => !Number.isInteger(y) || y < 1900) ||
     new Set(values).size !== values.length
   )
-    throw Error('Missing or ambiguous assessment years')
+    throw invalidSourceRecord
   const year = Math.max(...values)
   const cards = await rows('current', 'ParcelDetail', year)
-  if (cards.length !== 1) throw Error('Missing or duplicate current parcel')
+  if (cards.length !== 1) throw invalidSourceRecord
   const current = cards[0],
     address = situs(current)
   const link = (type, from, to) =>
@@ -202,7 +203,7 @@ async function assessment({ input, readCapture, writeJson, writeRelationship }) 
 }
 async function transfers(c) {
   const deeds = await c.rows('deeds', 'DeedDetail')
-  if (!deeds.length) throw Error('No sale history')
+  if (!deeds.length) throw noPublishedTransfer
   if (
     new Set(deeds.map((d) => d.Id)).size !== deeds.length ||
     deeds.some((d) => !Number.isSafeInteger(d.Id))
@@ -264,6 +265,7 @@ async function mapPreparedRecord(ctx) {
   await transfers(c)
 }
 
+const noPublishedTransfer = Symbol("noPublishedTransfer")
 const invalidSourceRecord = Symbol("invalidSourceRecord")
 
 
@@ -290,6 +292,7 @@ async function transformReport(context) {
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
     })
   } catch (error) {
+    if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')
     if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
     throw error
   }
