@@ -1,57 +1,9 @@
 version: 1
 sources:
-  bttaxpayerportal:
-    mode: direct
-    host: bttaxpayerportal.com
-  gis:
-    mode: direct
-    host: gis.moorecountync.gov
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  moorecountync:
-    mode: list
-    host: moorecountync.gov
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  bttaxpayerportal:
-    sources:
-    - bttaxpayerportal
-  gis:
-    sources:
-    - gis
-  services:
-    sources:
-    - services
-  moorecountync:
-    sources:
-    - moorecountync
+  services: {sources: [services]}
 transforms:
-  county_bttaxpayerportal:
-    dataset: bttaxpayerportal
-  sales_history_bttaxpayerportal:
-    dataset: bttaxpayerportal
-  tax_bttaxpayerportal:
-    dataset: bttaxpayerportal
-  sales_history_gis:
-    dataset: gis
-  tax_gis:
-    dataset: gis
-  county_gis:
-    dataset: gis
-  county_services:
-    dataset: services
-  property_improvement_moorecountync:
-    dataset: moorecountync
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_bttaxpayerportal
-  - county_gis
-  - county_services
-  Sales History:
-  - sales_history_bttaxpayerportal
-  - sales_history_gis
-  Tax:
-  - tax_bttaxpayerportal
-  - tax_gis
-  Property Improvement:
-  - property_improvement_moorecountync
+  County: [county_services]
