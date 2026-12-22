@@ -51,6 +51,7 @@ INVALID_DIR = REPO_ROOT / "examples" / "manifest-v1" / "invalid"
 
 STATE_SEGMENT_RE = re.compile(r"\A[A-Z]{2}\Z")
 COUNTY_SEGMENT_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9_-]*\Z")
+GROUP_SELECTOR_RE = re.compile(r"\A[A-Za-z][A-Za-z0-9]*(?:[ _][A-Za-z0-9]+)*\Z")
 UNSAFE_PORTABLE_REGEX_RE = re.compile(r"\(\?[=!<]|\\[1-9AZ]")
 
 
@@ -73,6 +74,15 @@ class StrictYaml12Loader(yaml.SafeLoader):
         event = self.peek_event()
         if event.anchor is not None or event.tag is not None:
             raise yaml.YAMLError(f"anchors, aliases and tags are unsupported at {event.start_mark}")
+        # Manifest lists contain strings. The CLI treats these plain scalars
+        # as YAML numbers, even though our version parser only resolves decimal integers.
+        if (
+            isinstance(parent, yaml.SequenceNode)
+            and isinstance(event, yaml.ScalarEvent)
+            and event.style is None
+            and re.fullmatch(r"0x[0-9A-Fa-f]+|0o[0-7]+|[0-9]+[eE][+-]?[0-9]+", event.value)
+        ):
+            raise yaml.YAMLError(f"quote numeric list items at {event.start_mark}")
         return super().compose_node(parent, index)
 
 
@@ -140,10 +150,12 @@ def classify_schema_error(err: JsonSchemaValidationError) -> str:
         return "SCHEMA_NO_EXTRA_FIELDS" if keyword == "additionalProperties" else "SCHEMA_REQUIRED_SECTIONS"
     if len(path) == 1:
         if "propertyNames" in err.absolute_schema_path:
-            return "SCHEMA_PUBLICATION_GROUP" if path[0] == "publications" else "SCHEMA_LOGICAL_ID"
+            return "SCHEMA_PUBLICATION_GROUP" if path[0] in {"publications", "publication_identities"} else "SCHEMA_LOGICAL_ID"
+        if path[0] == "publication_identities":
+            return "SCHEMA_PUBLICATION_IDENTITIES"
         return "SCHEMA_REQUIRED_SECTIONS"
     if len(path) == 2:
-        if path[0] == "publications":
+        if path[0] in {"publications", "publication_identities"}:
             return "SCHEMA_UNIQUE_LISTS"
         if keyword == "additionalProperties":
             return "SCHEMA_NO_EXTRA_FIELDS"
@@ -161,6 +173,8 @@ def classify_schema_error(err: JsonSchemaValidationError) -> str:
         return "SCHEMA_SOURCE_HOST"
     if path[0] == "datasets" and len(path) == 3 and path[2] == "sources":
         return "SCHEMA_UNIQUE_LISTS"
+    if path[0] == "publication_identities":
+        return "SCHEMA_IDENTITY_FIELD"
     return "SCHEMA_LOGICAL_ID"
 
 
@@ -224,6 +238,21 @@ def validate_semantics(manifest: dict[str, Any]) -> list[ValidationError]:
     for dataset_id in datasets:
         if dataset_id not in referenced_datasets:
             errors.append(ValidationError("SEMANTIC_UNREFERENCED_DATASET", f"$.datasets.{dataset_id}", f"unreferenced dataset '{dataset_id}'"))
+    for group_name in manifest.get("publication_identities", ()):
+        if group_name not in publications:
+            canonical = normalize_publication_group(group_name)
+            detail = (
+                f"publication_identities group '{group_name}' must match declared publication '{seen_groups[canonical]}' exactly"
+                if canonical in seen_groups
+                else f"unknown publication group '{group_name}'"
+            )
+            errors.append(
+                ValidationError(
+                    "SEMANTIC_UNKNOWN_PUBLICATION_GROUP",
+                    f"$.publication_identities.{group_name}",
+                    detail,
+                )
+            )
     return errors
 
 
@@ -339,20 +368,36 @@ def validate_county_layout(
 
 def prune_plan(manifest: dict[str, Any], selected_groups: list[str]) -> dict[str, Any]:
     """Compute a CLI --plan selected subgraph in exact Manifest v1 shape."""
-    selected_publications = {g: list(manifest["publications"][g]) for g in selected_groups}
+    canonical_map = {normalize_publication_group(g): g for g in manifest["publications"]}
+    selected_publications: dict[str, list[str]] = {}
+    for raw_group in selected_groups:
+        group_key = (
+            raw_group
+            if raw_group in manifest["publications"]
+            else canonical_map.get(normalize_publication_group(raw_group))
+            if GROUP_SELECTOR_RE.match(raw_group)
+            else None
+        )
+        if group_key is None:
+            raise KeyError(raw_group)
+        selected_publications[group_key] = list(manifest["publications"][group_key])
     needed_transforms = {tid for tids in selected_publications.values() for tid in tids}
     selected_transforms = {tid: dict(manifest["transforms"][tid]) for tid in manifest["transforms"] if tid in needed_transforms}
     needed_datasets = {t["dataset"] for t in selected_transforms.values()}
     selected_datasets = {did: dict(manifest["datasets"][did]) for did in manifest["datasets"] if did in needed_datasets}
     needed_sources = {sid for ds in selected_datasets.values() for sid in ds["sources"]}
     selected_sources = {sid: dict(manifest["sources"][sid]) for sid in manifest["sources"] if sid in needed_sources}
-    return {
+    plan: dict[str, Any] = {
         "version": manifest["version"],
         "sources": selected_sources,
         "datasets": selected_datasets,
         "transforms": selected_transforms,
         "publications": selected_publications,
     }
+    if identities := manifest.get("publication_identities"):
+        if selected_identities := {g: list(identities[g]) for g in identities if g in selected_publications}:
+            plan["publication_identities"] = selected_identities
+    return plan
 
 
 def check_schema_self(schema: dict[str, Any]) -> list[str]:
@@ -581,9 +626,32 @@ def main() -> int:
     )
     if indep_manifest and not indep_errs:
         for selection in (["Property Improvement"], ["County", "Tax"]):
-            _, sub_errs = validate_manifest_data(prune_plan(indep_manifest, selection), validator)
+            pruned = prune_plan(indep_manifest, selection)
+            if "publication_identities" in pruned:
+                failures.append(f"[plan-subgraph:{selection}] unexpected publication_identities in legacy plan")
+            _, sub_errs = validate_manifest_data(pruned, validator)
             if sub_errs:
                 failures.append(f"[plan-subgraph:{selection}] invalid pruned plan: {sub_errs}")
+
+    ident_manifest, ident_errs = validate_manifest_text(
+        (VALID_DIR / "publication-identities.yaml").read_text(encoding="utf-8"), validator
+    )
+    if ident_manifest and not ident_errs:
+        for selection, expected_identities in (
+            (["County", "Tax"], {"County": ["parcel_identifier"]}),
+            (["Tax"], None),
+            (["Sales History"], {"Sales History": ["parcel_identifier", "sale_date", "document_number"]}),
+        ):
+            pruned = prune_plan(ident_manifest, selection)
+            if pruned.get("publication_identities") != expected_identities or (
+                expected_identities is None and "publication_identities" in pruned
+            ):
+                failures.append(
+                    f"[plan-identities:{selection}] expected {expected_identities!r}, got {pruned.get('publication_identities')!r}"
+                )
+            _, sub_errs = validate_manifest_data(pruned, validator)
+            if sub_errs:
+                failures.append(f"[plan-identities:{selection}] invalid pruned plan: {sub_errs}")
 
     invalid_files = sorted(INVALID_DIR.glob("*.yaml"))
     if not invalid_files:
