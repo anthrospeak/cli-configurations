@@ -43,6 +43,17 @@ const suffix = {
   CROSSING: 'Xing',
   WALK: 'Walk',
   LOOP: 'Loop',
+  TRCE: 'Trce',
+  TRACE: 'Trce',
+  PASS: 'Pass',
+  ALY: 'Aly',
+  ALLEY: 'Aly',
+  RUN: 'Run',
+  RDG: 'Rdg',
+  RIDGE: 'Rdg',
+  PARK: 'Park',
+  GRV: 'Grv',
+  GROVE: 'Grv',
 }
 function address(street, city, state, zip, unit = null) {
   const placeholder =
@@ -56,13 +67,15 @@ function address(street, city, state, zip, unit = null) {
   const number = parts.shift()
   const direction = /^(?:N|NE|E|SE|S|SW|W|NW)$/
   const post = parts.length > 2 && direction.test(parts.at(-1)) ? parts.pop() : null
-  const type = suffix[parts.pop()]
+  // Broadway is the named street. It has no separate suffix.
+  const broadway = parts.length === 1 && parts[0] === 'BROADWAY'
+  const type = broadway ? null : suffix[parts.pop()]
   const pre = parts.length > 1 && direction.test(parts[0]) ? parts.shift() : null
   const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(clean(zip))
   if (
     !/^\d+[A-Z]?$/.test(number) ||
     !/[1-9]/.test(number) ||
-    !type ||
+    (!type && !broadway) ||
     !parts.length ||
     !postal ||
     /^(?:00000|99999)$/.test(postal[1]) ||
@@ -70,7 +83,7 @@ function address(street, city, state, zip, unit = null) {
     !/^[A-Z][A-Z '-]+$/.test(clean(city)) ||
     !/^[A-Z]{2}$/.test(clean(state))
   )
-    throw Error('Incomplete or ambiguous street address')
+    throw invalidSourceRecord
   return {
     country_code: 'US',
     state_code: clean(state),
@@ -178,6 +191,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     !/^(?:\d{5}[A-Z0-9]{6,10}|RIGHT-OF-WAY)$/.test(r.Parcel)
   )
     throw invalidSourceRecord;
+  if (!clean(r.Address) || !clean(r.City) || r.State !== 'TN' || !clean(trade ? r.Zip : r.ZIP))
+    throw invalidSourceRecord
   const situs = site(r, trade ? r.Zip : r.ZIP)
   const issued = localDate(r.Date_Issued)
   const applied = r.Date_Entered == null ? null : localDate(r.Date_Entered)

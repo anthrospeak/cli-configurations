@@ -134,12 +134,9 @@ export async function fetch({ input, params, tools }) {
   const r = checkRows(data, feed.oid)
   if (
     JSON.stringify(identity(feed, r)) !== JSON.stringify(row) ||
-    !(r.Date_Issued > 0) ||
-    !r.Address ||
-    !r.City ||
-    r.State !== 'TN' ||
-    !(feed === trade ? r.Zip : r.ZIP)
+    !(r.Date_Issued > 0)
   )
-    throw Error('Missing, ambiguous or conflicting issued permit or situs')
+    throw Error('Missing, ambiguous or conflicting issued permit')
+  // Missing situs is a record rejection in the offline transform, not a transient fetch failure.
   await tools.capture.save('permit', response)
 }
