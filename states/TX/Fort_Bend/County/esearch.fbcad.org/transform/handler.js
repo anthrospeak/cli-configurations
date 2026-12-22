@@ -170,9 +170,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (!year || ['GITitle', 'EETitle'].some(key => field(key).slice(0, 4) !== String(year)) ||
       numeric(field('PropertyValueHeader')) !== numeric(field('VITotalAssessedValueRP')))
     throw Error('Conflicting CAD roll year or assessed value')
+  // CAD opens the next roll year before it has values: the header and every value cell read "N/A".
+  // Such a year is not an assessment. Publish the earlier years from the history table only.
+  const unpublished = ['PropertyValueHeader', 'VITotalImprovementMV', 'VITotalLandMV', 'VITotalMV', 'VIAgUse',
+    'VITotalAppraisedValue', 'VIHomesteadCapLoss', 'VITotalAssessedValueRP'].every(key => field(key) === 'N/A')
   const values = [
-    [String(year), field('VITotalImprovementMV'), field('VITotalLandMV'), field('VITotalMV'),
-      '', field('VIAgUse'), '', '', field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')],
+    ...unpublished ? [] : [[String(year), field('VITotalImprovementMV'), field('VITotalLandMV'), field('VITotalMV'),
+      '', field('VIAgUse'), '', '', field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')]],
     ...rows('tblValueHistoryDataRP'),
   ]
   const districts = rows('divEntitiesAndExemptionsData').map(([label, code, exemption, taxable]) => {
@@ -186,6 +190,10 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if (new Set(districts.map(d => d.key)).size !== districts.length ||
       new Set(values.map(row => row[0])).size !== values.length)
     throw Error('Duplicate CAD jurisdiction or valuation year')
+  if (!values.length) throw Error('No published CAD valuation')
+  if (unpublished && (values.some(row => Number(row[0]) >= year) ||
+      districts.some(d => d.exemption != null || d.taxable != null)))
+    throw Error('Conflicting unpublished CAD roll year')
   for (const row of values) {
     if (!/^\d{4}$/.test(row[0]) || row.length !== 12 || [1, 2, 3, 11].some(i => numeric(row[i]) == null || numeric(row[i]) < 0)) throw Error('Incomplete valuation row')
     if (numeric(row[1]) + numeric(row[2]) !== numeric(row[3]))
@@ -211,7 +219,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const key = await entity('tax', item, 'tax_' + row[0])
     await link('property_has_tax', 'property', key)
   }
-  for (const [i, d] of districts.entries()) {
+  // Districts are listed for the page's roll year. Without that year's assessment they have nothing to attach to.
+  for (const [i, d] of (unpublished ? [] : districts).entries()) {
     const exemption = { tax_year: year }
     if (d.taxable != null) exemption.taxable_value_amount = d.taxable
     if (d.exemption != null) exemption.exemption_value = d.exemption
@@ -242,7 +251,8 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const types = {
     'Main Area': 'First Floor', 'Main Area 2nd Story': 'Second Floor', 'Additional MA': 'Living Area',
     'Main Area 3rd Story': 'Third Floor', 'Open Porch': 'Open Porch',
-    'Patio concrete slab': 'Patio', 'Carport': 'Carport',
+    'Patio concrete slab': 'Patio', 'Carport': 'Carport', 'Attached Carport RMS': 'Attached Carport',
+    'Wood Deck': 'Deck', 'Screen Porch': 'Screened Porch',
   }
   const header = cells($('.improvementTable').first().find('tr').last()[0])
   const total = numeric(header[4]?.split(' ')[0])
@@ -256,8 +266,14 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     // Layout requires a boolean finish status. A garage, storage room or
     // enclosed porch can be finished or unfinished. CAD gives no such flag.
     if (['Attached Garage', 'Detached Garage', 'Residential Storage', 'Enclosed Porch'].includes(s.type)) continue
-    if (!type || !s.year || !s.area) throw Error('Unsupported or incomplete CAD segment ' + s.type)
-    const exterior = /Porch|Patio|Carport/.test(type)
+    if (!type || !s.year || !s.area) {
+      // Living area must be complete. Other segments (pools, spas, storage, generators, wells...) are
+      // omitted when CAD doesn't say enough: a spa's "area" is a count, a pool may be indoors, and
+      // some have no year or size. The living area was reconciled with CAD's own total above.
+      if (mainParts.includes(s)) throw Error('Unsupported or incomplete CAD segment ' + s.type)
+      continue
+    }
+    const exterior = /Porch|Patio|Carport|Deck/.test(type)
     await layout(type, s.building, s.area, s.year, !exterior, exterior)
     const baths = (s.info.Baths || '').split(',').map(x => numeric(x.trim()))
     const rooms = ['Bedroom', 'Full Bathroom', 'Half Bathroom / Powder Room', 'Three-Quarter Bathroom']

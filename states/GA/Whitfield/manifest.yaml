@@ -1,0 +1,15 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: services7.arcgis.com
+datasets:
+  parcels:
+    sources:
+    - gis
+transforms:
+  parcel:
+    dataset: parcels
+publications:
+  County:
+  - parcel
