@@ -6,11 +6,13 @@ sources:
   govpims:
     mode: direct
     host: arcportal.sbcounty.gov
+  permits: {mode: list, host: services.arcgis.com}
 datasets:
   parcels:
     sources: [gis]
   reports:
     sources: [govpims]
+  issued_permits: {sources: [permits]}
 transforms:
   property:
     dataset: parcels
@@ -18,7 +20,9 @@ transforms:
     dataset: reports
   sales:
     dataset: reports
+  permit: {dataset: issued_permits}
 publications:
   County: [property]
   Tax: [taxes]
   Sales History: [sales]
+  Property Improvement: [permit]
