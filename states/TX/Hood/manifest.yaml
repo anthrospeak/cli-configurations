@@ -12,7 +12,11 @@ transforms:
     dataset: services
   sales_history_services:
     dataset: services
+  county_services:
+    dataset: services
 publications:
+  County:
+  - county_services
   Tax:
   - tax_services
   Sales History:
