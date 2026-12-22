@@ -1,14 +1,15 @@
 version: 1
 sources:
-  parcels: {mode: direct, host: services9.arcgis.com}
-  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  parcels:
+    mode: direct
+    host: services9.arcgis.com
 datasets:
-  boundaries: {sources: [parcels]}
-  records: {sources: [snapshot]}
+  boundaries:
+    sources:
+    - parcels
 transforms:
-  county: {dataset: boundaries}
-  property: {dataset: records}
-  sales: {dataset: records}
+  county:
+    dataset: boundaries
 publications:
-  County: [county, property]
-  Sales History: [sales]
+  County:
+  - county
