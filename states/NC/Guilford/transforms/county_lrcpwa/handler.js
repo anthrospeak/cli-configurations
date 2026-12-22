@@ -1,3 +1,11 @@
+// Split one leading compass token only when the source has no separate prefix.
+function streetParts(value, prefix) {
+  const street = clean(value)
+  const match = /^(N|S|E|W|NE|NW|SE|SW) (.+)$/.exec(street)
+  if (!prefix && match) return { street_name: match[2], street_pre_directional_text: match[1] }
+  return { street_name: street, street_pre_directional_text: prefix || null }
+}
+
 const clean = (s) =>
   String(s ?? '')
     .trim()
@@ -86,8 +94,7 @@ async function context({ input, readCapture, writeJson, writeRelationship }) {
     throw invalidSourceRecord;
   const address = {
     street_number: String(p.physicalAddressStreetNumber),
-    street_name: clean(p.physicalAddressStreetName),
-    street_pre_directional_text: p.physicalAddressDirectionPrefix || null,
+    ...streetParts(p.physicalAddressStreetName, p.physicalAddressDirectionPrefix),
     street_post_directional_text: p.physicalAddressDirectionSuffix || null,
     street_suffix_type: title(p.physicalAddressStreetType),
     route_number: null,

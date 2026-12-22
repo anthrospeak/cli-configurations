@@ -1,0 +1,13 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: services.arcgis.com}
+  transfers: {mode: direct, host: data.illinois.gov}
+datasets:
+  parcels: {sources: [parcels]}
+  declarations: {sources: [transfers]}
+transforms:
+  county: {dataset: parcels}
+  sales: {dataset: declarations}
+publications:
+  County: [county]
+  Sales History: [sales]

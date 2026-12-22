@@ -2,12 +2,14 @@ const endpoint =
   'https://gcgis.guilfordcountync.gov/arcgis/rest/services/Deveolpment_Tracking/Building_Permits/MapServer/0/query'
 
 function situs(p) {
+  const clean = (value) => typeof value === 'string'
+    ? value.toUpperCase().trim().replace(/\s+/g, ' ').replace(/ +,/g, ',') : ''
   const street =
-    /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9' -]+?) (DR|RD|AVE|LN|CT|ST|WAY|PL|CIR|TRL|BLVD|PKWY|TER|LOOP|HWY)(?: (N|S|E|W|NE|NW|SE|SW))?(?:,? (?:UNIT |APT |#)([A-Z0-9-]+))?$/.exec(
-      p.PERMITADDRESS1?.trim().toUpperCase(),
+    /^([1-9]\d*[A-Z]?) (?:(N|S|E|W|NE|NW|SE|SW) )?([A-Z0-9' -]+?) (DR|RD|AVE|LN|CT|ST|WAY|PL|CIR|TRL|BLVD|PKWY|TER|LOOP|HWY|XING|RUN|GRV|PT|CV|RDG|PLZ|SQ|TRCE|WALK|PASS|ALY|PARK|PIKE|PATH|EXT|GLN|VW|BND|HOLW|MDWS)(?: (N|S|E|W|NE|NW|SE|SW))?(?:,? (?:UNIT |APT |STE |SUITE |# ?)([A-Z0-9-]+))?$/.exec(
+      clean(p.PERMITADDRESS1),
     )
   const locality = /^([A-Z][A-Z .'-]+),? NC ((?!00000)\d{5})(?:-(\d{4}))?$/.exec(
-    p.PERMITADDRESS2?.trim().toUpperCase(),
+    clean(p.PERMITADDRESS2).replace(/,\s*(?=NC )/, ' '),
   )
   if (
     !street ||

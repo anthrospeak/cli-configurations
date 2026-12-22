@@ -64,8 +64,13 @@ async function daily(tools, date, rows) {
   if (seen !== Number(total[1])) throw Error('Incomplete registry index ' + seen + '/' + total[1])
 }
 
+function requireApproval(params) {
+  if (params?.accept_disclaimer !== true || Object.keys(params).length !== 1)
+    throw Error('Review https://rdlxweb.guilfordcountync.gov/ and explicitly approve the disclaimer')
+}
+
 export async function list({ from, to, tools, params }) {
-  if (Object.keys(params || {}).length) throw Error('Only dates are supported')
+  requireApproval(params)
   checkDate(from)
   checkDate(to)
   if (from > to) throw Error('Reversed date range')
@@ -79,7 +84,8 @@ export async function list({ from, to, tools, params }) {
 }
 
 export async function fetch({ input, tools, params }) {
-  if (Object.keys(params || {}).length || Object.keys(input || {}).sort().join() !== 'book,date,page,request_identifier')
+  requireApproval(params)
+  if (Object.keys(input || {}).sort().join() !== 'book,date,page,request_identifier')
     throw Error('Expected just one Guilford register row')
   const { book, page, date, request_identifier: id } = input
   checkDate(date)
