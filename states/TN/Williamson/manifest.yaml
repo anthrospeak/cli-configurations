@@ -3,27 +3,17 @@ sources:
   services8:
     mode: direct
     host: services8.arcgis.com
-  publicmaps:
-    mode: list
-    host: publicmaps.franklintn.gov
 datasets:
   services8:
     sources:
     - services8
-  publicmaps:
-    sources:
-    - publicmaps
 transforms:
   county_services8:
     dataset: services8
   sales_history_services8:
     dataset: services8
-  property_improvement_publicmaps:
-    dataset: publicmaps
 publications:
   County:
   - county_services8
   Sales History:
   - sales_history_services8
-  Property Improvement:
-  - property_improvement_publicmaps
