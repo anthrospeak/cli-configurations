@@ -1,52 +1,9 @@
 version: 1
 sources:
-  realestate:
-    mode: direct
-    host: realestate.waynegov.com
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  rod:
-    mode: list
-    host: rod.waynegov.com
-  energovweb:
-    mode: list
-    host: energovweb.waynegov.com
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  realestate:
-    sources:
-    - realestate
-  services:
-    sources:
-    - services
-  rod:
-    sources:
-    - rod
-  energovweb:
-    sources:
-    - energovweb
+  services: {sources: [services]}
 transforms:
-  county_realestate:
-    dataset: realestate
-  sales_history_realestate:
-    dataset: realestate
-  tax_realestate:
-    dataset: realestate
-  county_services:
-    dataset: services
-  mortgage_rod:
-    dataset: rod
-  property_improvement_energovweb:
-    dataset: energovweb
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_realestate
-  - county_services
-  Sales History:
-  - sales_history_realestate
-  Tax:
-  - tax_realestate
-  Mortgage:
-  - mortgage_rod
-  Property Improvement:
-  - property_improvement_energovweb
+  County: [county_services]
