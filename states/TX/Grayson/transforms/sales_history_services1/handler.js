@@ -3,9 +3,23 @@ const validId = id => typeof id === 'string' && /^[1-9]\d{0,9}$/.test(id)
 const text = value => (value ?? '').trim().replace(/\s+/g, ' ')
 const upper = value => text(value).toUpperCase()
 
+// Request public parcel evidence without internal owner keys or editor metadata.
+const fields = [
+  'GeoId,OwnerName,LegalDescription,TractOrLot,AbsSubdvCode',
+  'DeedDate,DeedVolume,DeedPage,DeedNumber,LegalAcreage',
+  'NeighborhoodCode,School,City,County,NextAppraisalDate',
+  'LandValue,ImprovementValue,MarketValue,Block,MapId',
+  'SitusNumber,SitusStreetPrefix,SitusStreet,SitusStreetSufix',
+  'SitusCity,SitusState,SitusZip,SitusDisplay,PercentOwnership',
+  'IsWebSuppressed,IsConfidential,AddressLine1,AddressLine2,AddressLine3',
+  'AddressCity,AddressState,AddressZip,DeedSequence,Year',
+  'PropertyId,PropertyNumber,prop_id_text,ObjectID_1,GlobalID,Shape__Area,Shape__Length',
+].join(',')
+
 function query(id) {
   return {
-    where: ['PropertyId=' + id], outFields: ['*'], returnGeometry: ['true'],
+    where: ['PropertyId=' + id + ' AND IsConfidential=0 AND IsWebSuppressed=0'],
+    outFields: [fields], returnGeometry: ['true'],
     returnCentroid: ['true'], outSR: ['4326'], f: ['json'],
   }
 }
@@ -15,7 +29,8 @@ function parcel(data, id) {
   if (!validId(id) || data.error || data.exceededTransferLimit || !Array.isArray(data.features) ||
       data.features.length !== 1 || !Number.isSafeInteger(a?.PropertyId) ||
       String(a.PropertyId) !== id || a.prop_id_text !== id || a.PropertyNumber !== id || text(a.County) !== 'GRA' ||
-      a.IsConfidential !== 0 || a.IsWebSuppressed !== 0)
+      a.IsConfidential !== 0 || a.IsWebSuppressed !== 0 ||
+      Object.keys(a).some(key => !fields.split(',').includes(key)))
     throw invalidSourceRecord;
   return a
 }
@@ -73,7 +88,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   const a = parcel(data, id)
   const q = request.multiValueQueryString
   const expected = query(id)
-  const queryString = Object.entries(expected).map(([key, [value]]) => key + '=' + encodeURIComponent(value)).join('&')
+  const queryString = Object.entries(expected).map(([key, [value]]) => key + '=' + encodeURIComponent(value).replaceAll('%20', '+')).join('&')
   if (input.captures.sourceUrl !== endpoint + '?' + queryString) throw invalidSourceRecord;
   if (request.method !== 'GET' || request.url !== endpoint || Object.keys(q).length !== Object.keys(expected).length ||
       Object.entries(expected).some(([k, v]) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== v[0]))
@@ -111,7 +126,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   await emit('location', { township: null, range: null, section: null, block: block || null, lot: lot || null,
       latitude: coords?.y, longitude: coords?.x })
   await link('property_has_location', 'property', 'location')
-  await emit('file', { name: 'Grayson CAD parcel ' + id, original_url: input.captures.sourceUrl.replaceAll('*', '%2A') })
+  await emit('file', { name: 'Grayson CAD parcel ' + id, original_url: input.captures.sourceUrl })
   await link('property_has_file', 'property', 'file')
 
   // DeedDate is local midnight in Texas, encoded as epoch milliseconds.
