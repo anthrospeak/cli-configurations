@@ -1,13 +1,16 @@
 export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
   const request = input.captures.captures.find(c => c.name === 'parcel')?.request
-  const whereParcel = request?.multiValueQueryString?.where
+  const assembly = input.captures.assembly
   const parcel = JSON.parse(await readCapture('parcel'))
   if (parcel?.error || parcel?.exceededTransferLimit || !Array.isArray(parcel?.features) || parcel.features.length !== 1)
     return reject('INVALID_PARCEL_RESULT')
   const row = parcel.features[0]?.attributes
   const id = row?.PARCELID
   if (typeof id !== 'string' || /^0+$/.test(id) || !/^\d{18}$/.test(id) ||
-      !Array.isArray(whereParcel) || whereParcel.length !== 1 || whereParcel[0] !== "PARCELID = '" + id + "'")
+      assembly?.dataset !== 'parcel_history' || assembly.assembler !== 'group_parcels' ||
+      assembly.record_key !== id || input.captures.request_identifier !== id ||
+      request?.url !== 'https://map.polkflpa.gov/proxy.ashx' ||
+      request.multiValueQueryString?.['https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/0/query?f']?.[0] !== 'json')
     return reject('PARCEL_IDENTIFIER_MISMATCH')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
   const site = /^(.+?)\s{2,}(.+?)\s+(\d{5})$/.exec(row.PROP_LOCATION?.trim())
@@ -17,26 +20,29 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||
       (row.DOR_USECD != null && typeof row.DOR_USECD !== 'string')) return reject('INVALID_PARCEL_DETAILS')
   const legal = row.SHORT_DESC?.replace(/\s+/g, ' ').trim() || null
-  const salesRequest = input.captures.captures.find(c => c.name === 'sales')?.request
-  const where = salesRequest?.multiValueQueryString?.where
-  const result = JSON.parse(await readCapture('sales'))
-  if (result?.error || result?.exceededTransferLimit || !Array.isArray(result?.features) ||
-      !Array.isArray(where) || where.length !== 1 || where[0] !== "PARCEL_ID = '" + id + "'")
-    return reject('INVALID_SALES_RESULT')
+  const pages = input.captures.captures.filter(c => /^sales(?:_\d+)?$/.test(c.name))
+  if (!pages.length) return reject('INVALID_SALES_RESULT')
   const deeds = []
-  for (const feature of result.features) {
-    const sale = feature?.attributes
-    if (sale?.PARCEL_ID !== id) return reject('SALES_PARCEL_MISMATCH')
-    if (typeof sale.TRNS_DSCR !== 'string' || !sale.TRNS_DSCR.trim()) return reject('MISSING_TRANSFER_TYPE')
-    // A life estate, lien or miscellaneous instrument need not convey ownership.
-    if (!/^(?:[A-Z ]*\bDEED|QUIT CLAIM)$/i.test(sale.TRNS_DSCR.trim())) continue
-    if (!Number.isFinite(sale.PRICE) || sale.PRICE < 0) return reject('INVALID_SALE_PRICE')
-    if (sale.PRICE === 0) continue
-    if (!Number.isInteger(sale.SALEDT)) return reject('INVALID_SALE_DATE')
-    const date = new Date(sale.SALEDT)
-    if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 1800 || date.getUTCFullYear() > 2100)
-      return reject('INVALID_SALE_DATE')
-    deeds.push(sale)
+  for (const { name, request } of pages) {
+    const result = JSON.parse(await readCapture(name))
+    if (request?.url !== 'https://map.polkflpa.gov/proxy.ashx' ||
+        request.multiValueQueryString?.['https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/3/query?f']?.[0] !== 'json' ||
+        result?.error || result?.exceededTransferLimit || !Array.isArray(result?.features))
+      return reject('INVALID_SALES_RESULT')
+    for (const feature of result.features) {
+      const sale = feature?.attributes
+      if (sale?.PARCEL_ID !== id) return reject('SALES_PARCEL_MISMATCH')
+      if (typeof sale.TRNS_DSCR !== 'string' || !sale.TRNS_DSCR.trim()) return reject('MISSING_TRANSFER_TYPE')
+      // A life estate, lien or miscellaneous instrument need not convey ownership.
+      if (!/^(?:[A-Z ]*\bDEED|QUIT CLAIM)$/i.test(sale.TRNS_DSCR.trim())) continue
+      if (!Number.isFinite(sale.PRICE) || sale.PRICE < 0) return reject('INVALID_SALE_PRICE')
+      if (sale.PRICE === 0) continue
+      if (!Number.isInteger(sale.SALEDT)) return reject('INVALID_SALE_DATE')
+      const date = new Date(sale.SALEDT)
+      if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 1800 || date.getUTCFullYear() > 2100)
+        return reject('INVALID_SALE_DATE')
+      deeds.push({ ...sale, source: 'source_http_request_' + name })
+    }
   }
   if (!deeds.length) return skip('NO_QUALIFYING_SALE')
   deeds.sort((a,b) => b.SALEDT - a.SALEDT)
@@ -64,11 +70,18 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await link('property_has_address', 'property', 'address')
   await link('property_has_location', 'property', 'location')
-  await writeJson('file', { name: 'Polk Property Appraiser GIS parcel', original_url: input.captures.sourceUrl })
+  const query = request.multiValueQueryString
+  const url = request.url + '?https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/0/query?f=json' +
+    '&where=' + encodeURIComponent(query.where[0]).replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29') + '&returnGeometry=false&outFields=' +
+    query.outFields[0] + '&orderByFields=OBJECTID%20ASC&resultRecordCount=5000'
+  await writeJson('file', { name: 'Polk Property Appraiser GIS parcel', original_url: url })
   await link('property_has_file', 'property', 'file')
   await link('file_has_source_http_request', 'file', 'source_http_request')
-  await writeJson('source_http_request_sales', salesRequest)
-  await link('source_http_request_has_source_document', 'source_http_request_sales', input.capture_documents.sales)
+  for (const { name, request } of pages) {
+    const source = 'source_http_request_' + name
+    await writeJson(source, request)
+    await link('source_http_request_has_source_document', source, input.capture_documents[name])
+  }
   const seen = new Set()
   for (const transfer of deeds) {
     const date = new Date(transfer.SALEDT).toISOString().slice(0, 10)
@@ -79,7 +92,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     const sale = seen.size ? 'sales_history_' + (seen.size + 1) : 'sales_history'
     seen.add(key)
     await writeJson(sale, { ownership_transfer_date: date, purchase_price_amount: transfer.PRICE })
-    await link('sales_history_has_source_http_request', sale, 'source_http_request_sales')
+    await link('sales_history_has_source_http_request', sale, transfer.source)
   }
   await link('property_has_sales_history', 'property', 'sales_history')
   await link('sales_history_has_file', 'sales_history', 'file')

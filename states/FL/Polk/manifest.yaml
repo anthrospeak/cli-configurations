@@ -1,21 +1,21 @@
 version: 1
 sources:
-  gis: {mode: direct, host: map.polkflpa.gov}
+  gis_pages: {mode: bulk, host: map.polkflpa.gov}
   clerk: {mode: list, host: apps.polkcountyclerk.net}
   permits: {mode: list, host: services1.arcgis.com}
 datasets:
-  parcels: {sources: [gis]}
+  parcel_history: {sources: [gis_pages], assemble: group_parcels}
   instruments: {sources: [clerk]}
   issued_permits: {sources: [permits]}
 transforms:
-  county: {dataset: parcels}
-  tax: {dataset: parcels}
-  sales_history: {dataset: parcels}
+  county_bulk: {dataset: parcel_history}
+  tax_bulk: {dataset: parcel_history}
+  sales_history_bulk: {dataset: parcel_history}
   mortgage: {dataset: instruments}
   permit: {dataset: issued_permits}
 publications:
-  County: [county]
-  Tax: [tax]
-  Sales History: [sales_history]
+  County: [county_bulk]
+  Tax: [tax_bulk]
+  Sales History: [sales_history_bulk]
   Mortgage: [mortgage]
   Property Improvement: [permit]

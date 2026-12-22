@@ -1,13 +1,16 @@
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
   const request = input.captures.captures.find(c => c.name === 'parcel')?.request
-  const whereParcel = request?.multiValueQueryString?.where
+  const assembly = input.captures.assembly
   const parcel = JSON.parse(await readCapture('parcel'))
   if (parcel?.error || parcel?.exceededTransferLimit || !Array.isArray(parcel?.features) || parcel.features.length !== 1)
     return reject('INVALID_PARCEL_RESULT')
   const row = parcel.features[0]?.attributes
   const id = row?.PARCELID
   if (typeof id !== 'string' || /^0+$/.test(id) || !/^\d{18}$/.test(id) ||
-      !Array.isArray(whereParcel) || whereParcel.length !== 1 || whereParcel[0] !== "PARCELID = '" + id + "'")
+      assembly?.dataset !== 'parcel_history' || assembly.assembler !== 'group_parcels' ||
+      assembly.record_key !== id || input.captures.request_identifier !== id ||
+      request?.url !== 'https://map.polkflpa.gov/proxy.ashx' ||
+      request.multiValueQueryString?.['https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/0/query?f']?.[0] !== 'json')
     return reject('PARCEL_IDENTIFIER_MISMATCH')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
   const site = /^(.+?)\s{2,}(.+?)\s+(\d{5})$/.exec(row.PROP_LOCATION?.trim())
@@ -17,11 +20,6 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||
       (row.DOR_USECD != null && typeof row.DOR_USECD !== 'string')) return reject('INVALID_PARCEL_DETAILS')
   const legal = row.SHORT_DESC?.replace(/\s+/g, ' ').trim() || null
-  if (typeof row.VLS_FRMTXRLL !== 'string') return reject('MISSING_TAX_ROLL')
-  const year = /^(\d{4}) Final$/i.exec(row.VLS_FRMTXRLL?.trim())
-  if (!year || +year[1] < 1800 || !Number.isFinite(row.ASSESSVAL) ||
-      [row.ASSESSVAL,row.TOT_BLD_VAL,row.TOT_LND_VAL,row.TOTALVAL,row.EX_VAL,row.TAXVAL]
-        .some(v => v != null && (!Number.isFinite(v) || v < 0))) return reject('INVALID_FINAL_ASSESSMENT')
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.parcel)
@@ -45,22 +43,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await link('property_has_address', 'property', 'address')
   await link('property_has_location', 'property', 'location')
-  await writeJson('file', { name: 'Polk Property Appraiser GIS parcel', original_url: input.captures.sourceUrl })
-  await link('property_has_file', 'property', 'file')
-  await link('file_has_source_http_request', 'file', 'source_http_request')
-  await writeJson('tax', {
-    tax_year: Number(year[1]),
-    property_assessed_value_amount: row.ASSESSVAL,
-    property_building_amount: row.TOT_BLD_VAL,
-    property_land_amount: row.TOT_LND_VAL,
-    property_market_value_amount: row.TOTALVAL,
-    property_exemption_amount: row.EX_VAL,
-    property_taxable_value_amount: row.TAXVAL,
-    monthly_tax_amount: null, period_start_date: null, period_end_date: null,
-  })
-  await link('property_has_tax', 'property', 'tax')
-  await link('tax_has_source_http_request', 'tax', 'source_http_request')
-  await link('tax_has_file', 'tax', 'file')
+  await writeJson('parcel', { parcel_identifier: id })
+  await link('property_has_parcel', 'property', 'parcel')
+  await link('parcel_has_source_http_request', 'parcel', 'source_http_request')
 }
 
 // Each handler is shipped alone. Preserve street directionals and explicit unit identifiers.
