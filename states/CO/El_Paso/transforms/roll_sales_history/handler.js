@@ -7,16 +7,9 @@ function parseJson(text) {
   }
 }
 
-function situs(card) {
-  // The assessor's "adr" field can be a mailing address. Use the situs header only.
-  const header = card.parcel.header.header_address;
-  if (header != null && typeof header !== 'string' && !Array.isArray(header))
-    return { reason: 'INVALID_SITUS_ADDRESS' };
-  const addresses = Array.isArray(header)
-    ? header
-    : header?.trim().startsWith('[')
-      ? parseJson(header)
-      : [header || ''];
+// LOCATION is the assessor's physical address. LOCATIONZIP is GIS-derived,
+// not a postal assertion. Preserve the card's street and unit identity.
+function situs(value) {
   const address = {
     country_code: 'US',
     state_code: 'CO',
@@ -32,19 +25,7 @@ function situs(card) {
     unit_identifier: null,
     route_number: null,
   };
-  const details = card.parcel.sections[0][0];
-  if (!Array.isArray(details) || details.length !== 1 || details[0]?.id !== card.id || card.active !== true)
-    return { reason: 'AMBIGUOUS_SCHEDULE' };
-  const clean = (v) => v.trim().toUpperCase().replace(/\s+/g, ' ');
-  if (!Array.isArray(addresses) || addresses.length !== 1 || typeof addresses[0] !== 'string')
-    return { reason: 'INVALID_SITUS_ADDRESS' };
-  let street = clean(addresses[0]);
-  const listed = details[0].address_list;
-  if (listed != null) {
-    const sites = Array.isArray(listed) ? listed : parseJson(listed);
-    if (!Array.isArray(sites) || sites.length !== 1 || typeof sites[0] !== 'string' || clean(sites[0]) !== street)
-      return { reason: 'CONFLICTING_SITUS_ADDRESS' };
-  }
+  let street = value.trim().toUpperCase().replace(/\s+/g, ' ');
   const unit = street.match(/ (?:#\s*|(?:UNIT|APT|STE|SUITE)\s+#?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/);
   if (unit) {
     address.unit_identifier = unit[1];
@@ -72,33 +53,43 @@ function situs(card) {
   return address;
 }
 
-function location(card, legal) {
-  const location = {
+function location(legal) {
+  return {
     lot: legal?.match(/^LOT\s+([\w-]+)\b/i)?.[1] ?? null,
     block: legal?.match(/\bBL(?:OC)?K\s+([\w-]+)\b/i)?.[1] ?? null,
     township: null,
     range: null,
     section: null,
   };
-  // Use the assessor center only when both coordinates agree with the parcel
-  // extent. An extent midpoint need not lie within a parcel.
-  const points = Array.from((card.parcel.bounds || '').matchAll(/(-\d+\.\d+)\s+(\d+\.\d+)/g));
-  if (points.length) {
-    const extent = (i) => {
-      const values = points.map((p) => Number(p[i]));
-      return [Math.min(...values), Math.max(...values)];
-    };
-    const [west, east] = extent(1);
-    const [south, north] = extent(2);
-    const x = Number(card.ctx);
-    const y = Number(card.cty);
-    const inside = x >= west && x <= east && y >= south && y <= north;
-    if (inside) {
-      location.longitude = x;
-      location.latitude = y;
+}
+
+function parcelProperty(row) {
+  // The export labels this text as partial. Do not reconstruct extra lines.
+  const legal = row.PARTIALLEGAL.trim() || null;
+  const property = {
+    parcel_identifier: row.PARCEL,
+    property_type: 'LandParcel',
+    property_legal_description_text: legal,
+  };
+  // Only parse a platted description with an explicit subdivision or filing marker.
+  const plat = legal
+    ?.replace(/\s+/g, ' ')
+    .match(
+      /^(?:LOT|TRACT) [\w-]+ (?:BL(?:OC)?K [\w-]+ )?(.+?) (?:SUB(?:DIVISION)?|FIL(?:ING)?)\b/i,
+    );
+  if (plat) property.subdivision = plat[1];
+  if (row.ZONING.trim()) property.zoning = row.ZONING.trim();
+  if (row.IMPCOUNT.trim() === '1') {
+    if (/^[1-9]\d{3}$/.test(row.YearBlt.trim())) {
+      property.property_structure_built_year = Number(row.YearBlt);
+      property.build_status = 'Improved';
     }
+    if (/^[1-9]\d*$/.test(row.UNITS.trim())) property.number_of_units = Number(row.UNITS);
+    if (row.RESSTYLE.trim() === 'MODULAR') property.structure_form = 'Modular';
   }
-  return location;
+  if (/^(SINGLE FAMILY RESIDENTIAL|VACANT RESIDENTIAL LOTS)$/.test(row.LANDCODEDESCR.trim()))
+    property.property_usage_type = 'Residential';
+  return property;
 }
 
 function sales(table, id) {
@@ -133,69 +124,28 @@ function sales(table, id) {
   return { rows: rows.sort((a, b) => b.date.localeCompare(a.date) || b.key.localeCompare(a.key)) };
 }
 
-function parcelProperty(card) {
-  const {
-    id,
-    parcel: { sections },
-  } = card;
-  const details = sections[0][0][0];
-  const legal = details.legalText?.trim() || null;
-  const property = {
-    parcel_identifier: id,
-    property_type: 'LandParcel',
-    property_legal_description_text: legal,
-  };
-  // Only parse a platted description with an explicit subdivision or filing marker.
-  const plat = legal
-    ?.replace(/\s+/g, ' ')
-    .match(
-      /^(?:LOT|TRACT) [\w-]+ (?:BL(?:OC)?K [\w-]+ )?(.+?) (?:SUB(?:DIVISION)?|FIL(?:ING)?)\b/i,
-    );
-  if (plat) property.subdivision = plat[1];
-  if (details.zone?.trim()) property.zoning = details.zone.trim();
-  const buildings = sections[2]?.[0] ?? [];
-  if (!Array.isArray(buildings) || buildings.some((b) => b.id != null && b.id !== id)) return { reason: 'BUILDING_SCHEDULE_MISMATCH' };
-  if (buildings.length === 1) {
-    const { YearBlt, UnitCount, ResStyle } = buildings[0];
-    if (Number.isInteger(YearBlt) && YearBlt >= 1000) {
-      property.property_structure_built_year = YearBlt;
-      property.build_status = 'Improved';
-    }
-    if (Number.isInteger(UnitCount) && UnitCount > 0) property.number_of_units = UnitCount;
-    if (ResStyle === 'MODULAR') property.structure_form = 'Modular';
-  }
-  const uses = sections[1]?.[0] ?? [];
-  if (!Array.isArray(uses) || uses.some((u) => u.id != null && u.id !== id)) return { reason: 'LAND_SCHEDULE_MISMATCH' };
-  if (
-    uses.length &&
-    uses.every((u) =>
-      /^(SINGLE FAMILY RESIDENTIAL|VACANT RESIDENTIAL LOTS)$/.test(u.CountyUseDescription),
-    )
-  )
-    property.property_usage_type = 'Residential';
-  return property;
-}
-
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject, skip }) {
   const captures = input.captures.captures;
-  const request = captures.find((c) => c.name === 'card')?.request;
-  if (captures.length !== 2 || request?.method !== 'GET')
-    throw Error('Expected assessor card request');
-  const card = parseJson(await readCapture('card'));
-  const id = card?.id;
-  if (
-    typeof id !== 'string' || !/^\d{10}$/.test(id) ||
-    card.parcel?.header?.par !== id || !Array.isArray(card.parcel.sections?.[0]) ||
-    request.url !== 'https://property.spatialest.com/co/elpaso/api/v1/recordcard/' + id ||
-    (input.captures.request_identifier != null && input.captures.request_identifier !== id) ||
-    (input.parcel && input.parcel.parcel_identifier !== id)
-  )
-    return reject('INVALID_ASSESSOR_CARD');
-  if (card.active !== true) return reject('INACTIVE_PARCEL');
-  const site = situs(card);
+  const roll = captures.find((c) => c.name === 'roll');
+  const request = roll?.request;
+  const date = request?.url?.match(/^https:\/\/epc-assets\.elpasoco\.com\/wp-content\/uploads\/sites\/4\/Data\/EPC-Parcel-Data-(\d{8})\.zip$/)?.[1];
+  if (captures.length !== 2 || request?.method !== 'GET' || !date ||
+      roll.provenance?.member !== 'EPC Parcel Data.txt' || roll.provenance.source_id !== 'epc_roll')
+    return reject('INVALID_ROLL_SOURCE');
+  const row = parseJson(await readCapture('roll'));
+  const id = row?.PARCEL;
+  const fields = ['LastUpdate', 'LOCATION', 'PARTIALLEGAL', 'ZONING', 'LANDCODEDESCR', 'Acreage',
+    'IMPCOUNT', 'IMPLOCALDESCR', 'YearBlt', 'UNITS', 'RESSTYLE', 'TotalBSMT', 'FinishedBSMT',
+    'MARKETVALUE', 'ASSESSEDVALUE_NONSCHOOL'];
+  if (typeof id !== 'string' || !/^\d{10}$/.test(id) || input.parcel?.parcel_identifier !== id ||
+      input.captures.request_identifier !== id || !fields.every((k) => typeof row[k] === 'string'))
+    return reject('INVALID_ROLL_ROW');
+  const stamp = row.LastUpdate.match(/^(\d\d?)\/(\d\d?)\/(\d{4})$/);
+  if (!stamp || stamp[3] + stamp[1].padStart(2, '0') + stamp[2].padStart(2, '0') !== date)
+    return reject('INCONSISTENT_ROLL_DATE');
+  const site = situs(row.LOCATION);
   if (site.reason) return reject(site.reason);
-  const property = parcelProperty(card);
-  if (property.reason) return reject(property.reason);
+  const property = parcelProperty(row);
   const capture = captures.find((c) => c.name === 'sales');
   if (capture?.request?.method !== 'GET') throw Error('Expected sales request');
   if (capture.request.url !== 'https://api.spatialest.com/v1/co/elpaso/sales-history/' + id)
@@ -275,7 +225,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     to: 'source_http_request_sales',
   });
   await writeJson('normalized_address', site);
-  await writeJson('location', location(card, property.property_legal_description_text));
+  await writeJson('location', location(property.property_legal_description_text));
   for (const [key, to] of [
     ['address', 'normalized_address'],
     ['location', 'location'],
