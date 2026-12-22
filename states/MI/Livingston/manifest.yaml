@@ -1,0 +1,11 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: services2.arcgis.com}
+datasets:
+  parcel: {sources: [parcels]}
+transforms:
+  county: {dataset: parcel}
+  tax: {dataset: parcel}
+publications:
+  County: [county]
+  Tax: [tax]

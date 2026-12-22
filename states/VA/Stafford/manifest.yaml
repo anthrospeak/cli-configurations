@@ -1,37 +1,15 @@
 version: 1
 sources:
-  cmap22:
-    mode: direct
-    host: cmap22.vims.edu
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
   services1:
     mode: direct
     host: services1.arcgis.com
 datasets:
-  cmap22:
-    sources:
-    - cmap22
-  realestatedataset:
-    sources:
-    - realestatedataset
   services1:
     sources:
     - services1
 transforms:
-  county_cmap22:
-    dataset: cmap22
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
   county_services1:
     dataset: services1
 publications:
   County:
-  - county_cmap22
-  - county_realestatedataset
   - county_services1
-  Sales History:
-  - sales_history_realestatedataset
