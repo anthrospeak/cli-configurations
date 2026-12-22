@@ -1,0 +1,15 @@
+version: 1
+sources:
+  permits:
+    mode: list
+    host: services7.arcgis.com
+datasets:
+  ledger:
+    sources:
+    - permits
+transforms:
+  permits:
+    dataset: ledger
+publications:
+  Property Improvement:
+  - permits

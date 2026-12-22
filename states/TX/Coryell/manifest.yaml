@@ -1,35 +1,13 @@
 version: 1
 sources:
-  esearch:
-    mode: direct
-    host: esearch.coryellcad.org
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
   services3:
     mode: direct
     host: services3.arcgis.com
 datasets:
-  esearch:
-    sources:
-    - esearch
-  realestatedataset:
-    sources:
-    - realestatedataset
   services3:
     sources:
     - services3
 transforms:
-  county_esearch:
-    dataset: esearch
-  sales_history_esearch:
-    dataset: esearch
-  tax_esearch:
-    dataset: esearch
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
   county_services3:
     dataset: services3
   sales_history_services3:
@@ -38,13 +16,8 @@ transforms:
     dataset: services3
 publications:
   County:
-  - county_esearch
-  - county_realestatedataset
   - county_services3
   Sales History:
-  - sales_history_esearch
-  - sales_history_realestatedataset
   - sales_history_services3
   Tax:
-  - tax_esearch
   - tax_services3
