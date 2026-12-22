@@ -1,5 +1,6 @@
 version: 1
 sources:
+  coastal: {mode: list, host: ca.dep.state.fl.us}
   clerk:
     mode: list
     host: app02.clerk.org
@@ -10,6 +11,7 @@ sources:
     mode: direct
     host: vcpa.vcgov.org
 datasets:
+  coastal_permits: {sources: [coastal]}
   parcels:
     sources: [ownership]
   working_roll:
@@ -17,6 +19,7 @@ datasets:
   instruments:
     sources: [clerk]
 transforms:
+  permit: {dataset: coastal_permits}
   mortgage:
     dataset: instruments
   county:
@@ -26,6 +29,7 @@ transforms:
   tax:
     dataset: working_roll
 publications:
+  Property Improvement: [permit]
   County: [county]
   Sales History: [sales]
   Tax: [tax]
