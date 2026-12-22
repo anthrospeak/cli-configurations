@@ -16,6 +16,9 @@ function parcel(data, id) {
     p = feature.attributes
   if (p.PIN !== id || p.ParcelID !== id)
     throw invalidSourceRecord;
+  const restricted = /\b(?:CONFIDENTIAL(?:ITY)?|PROTECTED|REDACTED|RESTRICTED|SUPPRESS(?:ED|ION)?|WITHHELD|MASKED|UNDISCLOSED|EXEMPT|DO NOT (?:DISPLAY|PUBLISH|RELEASE)|PRIVATE|PRIVACY|SEALED|HIDDEN|XXX+)\b|\*{3,}/i
+  if (Object.values(p).some((value) => typeof value === 'string' && restricted.test(value)))
+    throw invalidSourceRecord
   return feature
 }
 const norm = (s) =>
