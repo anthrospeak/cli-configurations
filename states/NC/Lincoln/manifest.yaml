@@ -1,45 +1,11 @@
 version: 1
 sources:
-  gis:
-    mode: direct
-    host: gis.lincolncountync.gov
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  services8:
-    mode: list
-    host: services8.arcgis.com
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  gis:
-    sources:
-    - gis
-  services:
-    sources:
-    - services
-  services8:
-    sources:
-    - services8
+  services: {sources: [services]}
 transforms:
-  county_gis:
-    dataset: gis
-  sales_history_gis:
-    dataset: gis
-  tax_gis:
-    dataset: gis
-  county_services:
-    dataset: services
-  sales_history_services:
-    dataset: services
-  property_improvement_services8:
-    dataset: services8
+  county_services: {dataset: services}
+  sales_history_services: {dataset: services}
 publications:
-  County:
-  - county_gis
-  - county_services
-  Sales History:
-  - sales_history_gis
-  - sales_history_services
-  Tax:
-  - tax_gis
-  Property Improvement:
-  - property_improvement_services8
+  County: [county_services]
+  Sales History: [sales_history_services]
