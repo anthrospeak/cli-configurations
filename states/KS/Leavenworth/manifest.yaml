@@ -1,0 +1,15 @@
+version: 1
+sources:
+  parcels:
+    mode: direct
+    host: services9.arcgis.com
+datasets:
+  boundaries:
+    sources:
+    - parcels
+transforms:
+  county:
+    dataset: boundaries
+publications:
+  County:
+  - county
