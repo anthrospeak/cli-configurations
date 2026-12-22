@@ -1,0 +1,13 @@
+version: 1
+sources:
+  gis: {mode: direct, host: services6.arcgis.com}
+datasets:
+  parcel: {sources: [gis]}
+transforms:
+  county: {dataset: parcel}
+  tax: {dataset: parcel}
+  sales: {dataset: parcel}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]

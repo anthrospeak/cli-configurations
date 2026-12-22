@@ -1,0 +1,23 @@
+version: 1
+sources:
+  services:
+    mode: direct
+    host: services.arcgis.com
+datasets:
+  services:
+    sources:
+    - services
+transforms:
+  county_services:
+    dataset: services
+  sales_history_services:
+    dataset: services
+  tax_services:
+    dataset: services
+publications:
+  County:
+  - county_services
+  Sales History:
+  - sales_history_services
+  Tax:
+  - tax_services
