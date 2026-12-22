@@ -34,10 +34,11 @@ async function parties(writeJson, link, cite, owner) {
     if (org) await writeJson(name, { name: raw, sunbiz_document_number: null })
     else {
       const parts = raw.toUpperCase().replace(/[.,]/g, '').split(' ')
-      if (parts.some(p => !/^[A-Z]+(?:['-][A-Z]+)*$/.test(p))) throw Error('Ambiguous party')
+      // Omit only the uncertain owner. Its original spelling remains in the capture.
+      if (parts.some(p => !/^[A-Z]+(?:['-][A-Z]+)*$/.test(p))) continue
       const title = p => p.toLowerCase().replace(/(^|[-'])[a-z]/g, m => m.toUpperCase())
       const suffix = /^(JR|SR|II|III|IV)$/.test(parts.at(-1)) ? parts.pop() : null
-      if (parts.length < 2) throw Error('Incomplete party name')
+      if (parts.length < 2) continue
       const surname = parts.shift()
       await writeJson(name, {
         first_name: title(parts.shift()), middle_name: parts.map(title).join(' ') || null, last_name: title(surname),
