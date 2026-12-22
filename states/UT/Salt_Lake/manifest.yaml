@@ -1,66 +1,11 @@
 version: 1
 sources:
-  apps:
-    mode: direct
-    host: apps.saltlakecounty.gov
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
-  services1:
-    mode: direct
-    host: services1.arcgis.com
-  services7:
-    mode: direct
-    host: services7.arcgis.com
-  services5:
-    mode: list
-    host: services5.arcgis.com
+  services1: {mode: direct, host: services1.arcgis.com}
 datasets:
-  apps:
-    sources:
-    - apps
-  realestatedataset:
-    sources:
-    - realestatedataset
-  services1:
-    sources:
-    - services1
-  services7:
-    sources:
-    - services7
-  services5:
-    sources:
-    - services5
+  services1: {sources: [services1]}
 transforms:
-  county_apps:
-    dataset: apps
-  tax_apps:
-    dataset: apps
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
-  county_services1:
-    dataset: services1
-  tax_services1:
-    dataset: services1
-  county_services7:
-    dataset: services7
-  tax_services7:
-    dataset: services7
-  property_improvement_services5:
-    dataset: services5
+  county_services1: {dataset: services1}
+  tax_services1: {dataset: services1}
 publications:
-  County:
-  - county_apps
-  - county_realestatedataset
-  - county_services1
-  - county_services7
-  Tax:
-  - tax_apps
-  - tax_services1
-  - tax_services7
-  Sales History:
-  - sales_history_realestatedataset
-  Property Improvement:
-  - property_improvement_services5
+  County: [county_services1]
+  Tax: [tax_services1]

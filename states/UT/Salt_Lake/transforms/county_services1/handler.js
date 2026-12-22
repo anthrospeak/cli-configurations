@@ -1,532 +1,385 @@
-// UGRC Salt Lake County LIR 2026 (CC BY 4.0). Select one parcel and normalize its situs and roll values.
+// Utah UGRC SGID, Salt Lake County LIR via Esri, item 6f900727e16d4ce1a83f2a1ec1d82e60.
+// https://gis.utah.gov/documentation/policy/license/ (CC BY 4.0). Selected fields only.
 const url =
-  'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_SaltLake_LIR/FeatureServer/0/query';
-const title = 'UGRC Salt Lake County LIR 2026 (CC BY 4.0)';
-const valid = (id) => typeof id === 'string' && /^(?!0{14})\d{14}$/.test(id);
+  'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_SaltLake_LIR/FeatureServer/0/query'
+const fields =
+  'COUNTY_NAME,COUNTY_ID,PARCEL_ID,PARCEL_ADD,PARCEL_CITY,PARCEL_ACRES,PROP_CLASS,HOUSE_CNT,SUBDIV_NAME,BUILT_YR,EFFBUILT_YR,CURRENT_ASOF,TOTAL_MKT_VALUE,LAND_MKT_VALUE'
+const valid = (id) =>
+  typeof id === 'string' && /^\d{14}$/.test(id) && /[1-9]/.test(id)
 const query = (id) => ({
-  where: ["PARCEL_ID='" + id + "'"],
-  outFields: ['*'],
+  where: ["PARCEL_ID = '" + id + "'"],
+  outFields: [fields],
   returnGeometry: ['true'],
   returnCentroid: ['true'],
   outSR: ['4326'],
+  resultRecordCount: ['2'],
   f: ['json'],
-});
-const places = {
-  'MAGNA CITY': true,
-  'SALT LAKE CITY': true,
-  SANDY: true,
-  MAGNA: true,
-  MURRAY: true,
-  TAYLORSVILLE: true,
-  MILLCREEK: true,
-  BLUFFDALE: true,
-  DRAPER: true,
-  'COTTONWOOD HEIGHTS': true,
-  HOLLADAY: true,
-  'SOUTH SALT LAKE': true,
-  'SOUTH JORDAN': true,
-  'WEST JORDAN': true,
-  RIVERTON: true,
-  'WEST VALLEY CITY': true,
-  'WEST VALLEY': true,
-  KEARNS: true,
-  HERRIMAN: true,
-  MIDVALE: true,
-  'WHITE CITY': true,
-  ALTA: true,
-  BRIGHTON: true,
-  'EMIGRATION CANYON': true,
-  COPPERTON: true,
-  'BINGHAM CANYON': true,
-  GRANITE: true,
-  'LITTLE COTTONWOOD CANYON': true,
-  'BIG COTTONWOOD CANYON': true,
-  'MOUNT OLYMPUS': true,
-  'SALT LAKE': true,
-};
-const clean = (x) =>
-  String(x ?? '')
-    .trim()
-    .toUpperCase()
-    .replace(/\s+/g, ' ');
-const invalid =
-  /\b(?:REDACTED|UNASSIGNED|UNAVAILABLE|UNADDRESSED|UNNAMED|UNKNOWN|T B D|T\.B\.D|TEST|MISSING|NOT PROVIDED|ADDRESS|NO SITE|NOT KNOWN|NO STREET|UNLOCATED|NOT APPLICABLE|NOT SET|UNLISTED|N\.A|UNDETERMINED|UNDEFINED|UNK|VACANT|NO NAME|NOT ASSIGNED|NOT AVAILABLE|NO ADDRESS|TBD|UNDEVELOPED|NOT LISTED|TBA|NONE|N A|NA|NULL|MULTIPLE|VARIOUS|PENDING|NONAME|X+)\b/;
-const direction = /^(?:N|S|E|W|NE|NW|SE|SW)$/;
-const types =
-  'Ave Blf Blvd Bnd Cir Crst Ct Cv Dr Fls Gln Grv Holw Hwy Knl Ln Lndg Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Spur Sq St Ter Trce Trl Vis Vw Walk Way Xing'.split(
-    ' ',
-  );
-const suffix = (s) =>
-  ({
-    WAY: 'Way',
-    TERRACE: 'Ter',
-    COVE: 'Cv',
-    ROAD: 'Rd',
-    DRIVE: 'Dr',
-    LANE: 'Ln',
-    STREET: 'St',
-    TRAIL: 'Trl',
-    TRACE: 'Trce',
-    COURT: 'Ct',
-    CIRCLE: 'Cir',
-    PARKWAY: 'Pkwy',
-    AVENUE: 'Ave',
-    HIGHWAY: 'Hwy',
-    PLACE: 'Pl',
-    BOULEVARD: 'Blvd',
-  })[s] || types.find((t) => t.toUpperCase() === s);
-function address(number, pre, name, type, post, unit, city, zip, state = 'UT') {
-  const grid = /^[1-9]\d{0,4}$/.test(name) && /^[NSEW]$/.test(post) && !type;
+})
+// One APN may have multiple features with different buildings. Never choose the first.
+function parcel(data, id) {
   if (
-    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
-    /^9{5,}/.test(number) ||
-    (!/[A-Z]/.test(name) && !grid) ||
-    !/^[A-Z0-9][A-Z0-9 '.-]*$/.test(name) ||
-    [name, unit, city].some((x) => invalid.test(x.replaceAll('.', ''))) ||
-    /\b(?:BOX|AND|P O BOX|PO BOX|PARCEL|LOT|APT|UNIT|SUITE|STE|BLDG|TRLR|N|E|S|W|NE|NW|SE|SW)\b/.test(
-      name,
-    ) ||
-    /\b(?:RD|ST|LN|DR|AVE|CT|ROAD|LANE|DRIVE|STREET) \d/.test(name) ||
-    (type && !suffix(type)) ||
-    (!type &&
-      !grid &&
-      !/^(?:UT |US )?(?:HWY|HIGHWAY|ROUTE) \d+[A-Z]?$/.test(name)) ||
-    (pre && !direction.test(pre)) ||
-    (post && !direction.test(post)) ||
-    /^(?:UNIT|APT|SUITE|STE|LOT|BLDG)$/.test(unit) ||
-    (unit && (!/^[A-Z0-9][A-Z0-9-]*$/.test(unit) || /^0+$/.test(unit))) ||
-    (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
-    !/^[A-Z]{2}$/.test(state) ||
-    (zip && !/^\d{5}(-\d{4})?$/.test(zip))
+    data?.error ||
+    data?.exceededTransferLimit ||
+    !Array.isArray(data?.features) ||
+    data.features.length !== 1
   )
-    throw invalidSourceRecord;
-  return {
-    street_number: number,
-    street_name: name,
-    street_pre_directional_text: pre || null,
-    street_post_directional_text: post || null,
-    street_suffix_type: suffix(type) || null,
-    unit_identifier: unit || null,
-    city_name: city || null,
-    state_code: state,
-    country_code: 'US',
-    postal_code: zip?.slice(0, 5) || null,
-    plus_four_postal_code: zip?.slice(6) || null,
-    route_number:
-      /^(?:UT |US )?(?:HWY|HIGHWAY|ROUTE) (\d+[A-Z]?)$/.exec(name)?.[1] ?? null,
-  };
-}
-
-function siteOf(a) {
-  // The street sometimes repeats the separate unit. Check both before splitting the street.
+    return null
+  const p = data.features[0]?.attributes
+  const keys = fields.split(',')
   if (
-    typeof a.street !== 'string' ||
-    typeof a.city !== 'string' ||
-    !Object.hasOwn(places, clean(a.city))
+    !Array.isArray(data.fields) ||
+    data.fields.length !== keys.length ||
+    !keys.every((k) => data.fields.some((f) => f?.name === k)) ||
+    Object.keys(data.fieldAliases ?? {}).some((k) => !keys.includes(k)) ||
+    !p ||
+    Object.keys(p).length !== keys.length ||
+    !keys.every((k) => Object.hasOwn(p, k)) ||
+    p.PARCEL_ID !== id ||
+    p.COUNTY_NAME !== 'Salt Lake County' ||
+    p.COUNTY_ID !== '18'
   )
-    throw invalidSourceRecord;
-  if (/[,;&/]|[\r\n]/.test(a.street))
-    throw invalidSourceRecord;
-  const line = clean(a.street).replace(/\.(?= |$)/g, '');
-  const marker =
-    /(?:^| )(?:UNIT |SUITE |STE |APT |# ?)([A-Z0-9]+(?:-[A-Z0-9]+)?)$/;
-  const inline = marker.exec(line);
-  const separate = clean(a.unit);
-  const unit = marker.exec(separate)?.[1] || separate;
-  if (inline && separate && inline[1] !== unit)
-    throw invalidSourceRecord;
+    return null
+  return p
+}
+class InvalidEvidence extends Error {
+  constructor(code) {
+    super(code)
+    this.code = code
+  }
+}
+function text(v) {
+  if (v != null && typeof v !== 'string') throw new InvalidEvidence('INVALID_TEXT_FIELD')
+  return (v ?? '').trim().replace(/\s+/g, ' ')
+}
+const upper = (v) => text(v).toUpperCase()
+function read(ctx) {
+  const { captures, request_identifier, sourceUrl } = ctx.input.captures ?? {}
   if (
-    separate &&
-    !/^(?:(?:UNIT |SUITE |STE |APT |# ?))?[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(
-      separate,
-    )
+    !Array.isArray(captures) ||
+    captures.length !== 1 ||
+    captures[0]?.name !== 'parcel' ||
+    captures[0].path !== 'captures/parcel.json' ||
+    captures[0].type !== 'json'
   )
-    throw invalidSourceRecord;
-
-  const words = line.replace(marker, '').split(' '),
-    number = words.shift();
-  const pre = direction.test(words[0]) && words.length > 2 ? words.shift() : '';
-  const post =
-    direction.test(words.at(-1)) && words.length >= 2 ? words.pop() : '';
-  const type = suffix(words.at(-1)) ? words.pop() : '';
-  return {
-    ...address(
-      number,
-      pre,
-      words.join(' '),
-      type,
-      post,
-      unit || inline?.[1] || '',
-      clean(a.city),
-      a.zip,
-      a.state,
-    ),
-    county_name: 'Salt Lake',
-  };
-}
-
-function point(x, y) {
-  return (
-    Number.isFinite(x) &&
-    Number.isFinite(y) &&
-    x > -112.31 &&
-    x < -111.54 &&
-    y > 40.4 &&
-    y < 40.93
-  );
-}
-function unpack(data, id) {
+    return { outcome: ctx.reject('INVALID_CAPTURE_SET') }
+  const request = captures[0].request
+  const q = request?.multiValueQueryString
+  const id = /^PARCEL_ID = '([^']+)'$/.exec(q?.where?.[0])?.[1]
   if (
     !valid(id) ||
-    data.error ||
-    data.exceededTransferLimit ||
-    !Array.isArray(data.features) ||
-    !data.features.length ||
-    data.spatialReference?.wkid !== 4326 ||
-    data.geometryType !== 'esriGeometryPolygon'
+    (ctx.input.parcel?.parcel_identifier != null && ctx.input.parcel.parcel_identifier !== id) ||
+    (request_identifier != null && request_identifier !== id)
   )
-    throw invalidSourceRecord;
-  const first = data.features[0],
-    a = first.attributes;
-  if (!point(first.centroid?.x, first.centroid?.y))
-    throw Error('Invalid parcel centroid');
-
-  // A parcel may repeat for each polygon. All non-geometric attributes
-  // must agree. Do not add the same valuation or acreage twice.
-  const spatialFields = new Set(['OBJECTID', 'Shape__Length', 'Shape__Area']);
-  const centers = new Set();
-  const objectIds = new Set();
-  for (const row of data.features) {
-    const b = row.attributes;
-    if (
-      !Number.isSafeInteger(b.OBJECTID) ||
-      objectIds.has(b.OBJECTID) ||
-      Object.keys(a).length !== Object.keys(b).length ||
-      Object.keys(a).some(
-        (k) => !Object.hasOwn(b, k) || (!spatialFields.has(k) && b[k] !== a[k]),
-      ) ||
-      !point(row.centroid?.x, row.centroid?.y) ||
-      !Number.isFinite(b.Shape__Area) ||
-      b.Shape__Area <= 0 ||
-      !Number.isFinite(b.Shape__Length) ||
-      b.Shape__Length <= 0
-    )
-      throw invalidSourceRecord;
-    objectIds.add(b.OBJECTID);
-    centers.add(JSON.stringify([row.centroid.x, row.centroid.y]));
-  }
-  if (
-    a.COUNTY_NAME !== 'Salt Lake County' ||
-    a.COUNTY_ID !== '18' ||
-    a.PARCEL_ID !== id
-  )
-    throw invalidSourceRecord;
-  const site = siteOf({ street: a.PARCEL_ADD, city: a.PARCEL_CITY });
-  // UGRC publishes year-end tax rolls. Pin the specific Salt Lake 2026 release
-  // listed at https://gis.utah.gov/products/sgid/cadastre/parcels/ .
-  // An arbitrary CURRENT_ASOF is not sufficient to date a new assessment.
-  if (a.CURRENT_ASOF !== 1790661600000)
-    throw Error('Unverified Salt Lake LIR release');
-  const values = [[2026, a.TOTAL_MKT_VALUE, a.LAND_MKT_VALUE]];
-  const year = a.BUILT_YR,
-    area = a.BLDG_SQFT,
-    usage = a.PROP_CLASS,
-    acres = a.PARCEL_ACRES,
-    county = a.COUNTY_NAME;
-
-  const property = {
-    parcel_identifier: id,
-    property_type: 'LandParcel',
-    property_legal_description_text: null,
-  };
-  if (
-    ['Residential', 'Industrial', 'Commercial', 'Agricultural'].includes(usage)
-  )
-    property.property_usage_type = usage;
-  if (year != null && year !== 0) {
-    if (!Number.isInteger(year) || year < 1800 || year > values[0][0])
-      throw invalidSourceRecord;
-    property.property_structure_built_year = year;
-  }
-  if (Number.isSafeInteger(area) && area >= 10)
-    property.total_area = String(area);
-
-  if (a.EFFBUILT_YR != null && a.EFFBUILT_YR !== 0) {
-    if (
-      !Number.isInteger(a.EFFBUILT_YR) ||
-      a.EFFBUILT_YR < 1800 ||
-      a.EFFBUILT_YR > 2026
-    )
-      throw Error('Invalid effective year');
-    property.property_effective_built_year = a.EFFBUILT_YR;
-  }
-  if (/^[1-9]\d{0,5}$/.test(a.HOUSE_CNT))
-    property.number_of_units = Number(a.HOUSE_CNT);
-  if (clean(a.SUBDIV_NAME) && !invalid.test(clean(a.SUBDIV_NAME)))
-    property.subdivision = a.SUBDIV_NAME.trim();
-
-  for (const [, market, land] of values)
-    if (
-      !Number.isFinite(market) ||
-      market < 0 ||
-      (land != null && (!Number.isFinite(land) || land < 0 || land > market))
-    )
-      throw Error('Missing or conflicting valuation');
-  // A polygon centroid is not a parcel centroid for a split parcel.
-  const center = centers.size === 1 ? first.centroid : null;
-  return {
-    features: data.features,
-    center,
-    property,
-    site,
-    values,
-    acres,
-    county,
-  };
-}
-
-async function mapPreparedRecord(ctx) {
-  const [c, ...extra] = ctx.input.captures.captures;
-  const req = c?.request,
-    q = req?.multiValueQueryString;
-  const id = /'(\d{14})'$/.exec(q?.where?.[0])?.[1];
-  const expected = query(id);
-  if (
-    extra.length ||
-    !valid(id) ||
-    c.name !== 'parcel' ||
-    c.type !== 'json' ||
-    c.path !== 'captures/parcel.json' ||
-    req.method !== 'GET' ||
-    req.url !== url ||
-    Object.keys(req).length !== 3 ||
-    Object.keys(q).length !== Object.keys(expected).length ||
-    Object.keys(expected).some(
-      (k) =>
-        !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== expected[k][0],
-    )
-  )
-    throw invalidSourceRecord;
-  const { features, center, property, site, values, acres, county } = unpack(
-    JSON.parse(await ctx.readCapture(c.name)),
-    id,
-  );
-  const source = 'source_http_request';
-  const link = (type, from, to) =>
-    ctx.writeRelationship({ type, from, to, name: [type, from, to].join('_') });
-  async function entity(type, value, index = '') {
-    const name = type + index;
-    await ctx.writeJson(name, value);
-    await link(type + '_has_source_http_request', name, source);
-    return name;
-  }
-  await ctx.writeJson(source, req);
-  const doc = ctx.input.capture_documents?.[c.name];
-  if (!doc) throw Error('Missing embedded GIS document');
-  await link('source_http_request_has_source_document', source, doc);
-  await entity('property', property);
-  await link(
-    'property_has_address',
-    'property',
-    await entity('normalized_address', site),
-  );
-  await link(
-    'property_has_location',
-    'property',
-    await entity('location', {
-      longitude: center?.x ?? null,
-      latitude: center?.y ?? null,
-      lot: null,
-      block: null,
-      section: null,
-      range: null,
-      township: null,
-    }),
-  );
-  const original_url =
+    return { outcome: ctx.reject('INVALID_PARCEL_SELECTOR') }
+  const expected = query(id)
+  const href =
     url +
     '?' +
-    Object.entries(q)
+    Object.entries(expected)
       .map(
-        ([k, v]) =>
-          k +
-          '=' +
-          encodeURIComponent(v[0])
-            .replaceAll("'", '%27')
-            .replaceAll('*', '%2A'),
+        ([k, [v]]) => k + '=' + encodeURIComponent(v).replaceAll("'", '%27').replaceAll('%20', '+'),
       )
-      .join('&');
-  await link(
-    'property_has_file',
-    'property',
-    await entity('file', { name: title + ' ' + id, original_url }),
-  );
-
-  await link(
-    'property_has_parcel',
-    'property',
-    await entity('parcel', { parcel_identifier: id }),
-  );
-  const polygons = new Set();
-  for (const feature of features) {
-    const rings = feature.geometry?.rings;
-    if (
-      !Array.isArray(rings) ||
-      !rings.length ||
-      rings.some(
-        (r) =>
-          !Array.isArray(r) ||
-          r.length < 4 ||
-          r.some((p) => !Array.isArray(p) || !point(...p)) ||
-          r[0].join() !== r.at(-1).join() ||
-          new Set(r.map((p) => p.join())).size < 3,
-      )
+      .join('&')
+  if (
+    request?.method !== 'GET' ||
+    request.url !== url ||
+    Object.keys(request).sort().join() !== 'method,multiValueQueryString,url' ||
+    sourceUrl !== href ||
+    !q ||
+    Object.keys(q).length !== Object.keys(expected).length ||
+    Object.entries(expected).some(
+      ([k, [v]]) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== v,
     )
-      throw invalidSourceRecord;
-    // Multiple rings cannot be represented as one polygon without losing topology.
-    if (rings.length === 1 && !polygons.has(JSON.stringify(rings))) {
-      polygons.add(JSON.stringify(rings));
-      await link(
-        'parcel_has_geometry',
-        'parcel',
-        await entity(
-          'geometry',
-          {
-            polygon: rings[0].map(([longitude, latitude]) => ({
-              longitude,
-              latitude,
-            })),
-          },
-          '_' + polygons.size,
-        ),
-      );
-    }
+  )
+    return { outcome: ctx.reject('INVALID_ASSESSOR_REQUEST') }
+  const doc = ctx.input.capture_documents?.parcel
+  if (!doc) return { outcome: ctx.block('EMBED_CAPTURES_REQUIRED') }
+  const raw = ctx.readCaptureBytes('parcel').toString()
+  let d
+  try {
+    d = JSON.parse(raw)
+  } catch {
+    return { outcome: ctx.reject('INVALID_ASSESSOR_JSON') }
   }
-  if (Number.isFinite(acres) && acres > 0)
-    await link(
-      'property_has_lot',
-      'property',
-      await entity('lot', {
-        ...{
-          lot_type: null,
-          lot_length_feet: null,
-          lot_width_feet: null,
-          lot_area_sqft: null,
-          landscaping_features: null,
-          view: null,
-          fencing_type: null,
-          fence_height: null,
-          fence_length: null,
-          driveway_material: null,
-          driveway_condition: null,
-          lot_condition_issues: null,
-        },
-        lot_size_acre: acres,
-      }),
-    );
-  await entity('tax_jurisdiction', {
-    jurisdiction_name: county,
-    jurisdiction_type: 'County',
-  });
-
-  const floors = features[0].attributes.FLOORS_CNT;
-  if (Number.isFinite(floors) && floors > 0)
-    await link(
-      'property_has_structure',
-      'property',
-      await entity('structure', {
-        ...{
-          architectural_style_type: null,
-          attachment_type: null,
-          exterior_wall_material_primary: null,
-          exterior_wall_material_secondary: null,
-          exterior_wall_condition: null,
-          exterior_wall_insulation_type: null,
-          flooring_material_primary: null,
-          flooring_material_secondary: null,
-          subfloor_material: null,
-          flooring_condition: null,
-          interior_wall_structure_material: null,
-          interior_wall_surface_material_primary: null,
-          interior_wall_surface_material_secondary: null,
-          interior_wall_finish_primary: null,
-          interior_wall_finish_secondary: null,
-          interior_wall_condition: null,
-          roof_covering_material: null,
-          roof_underlayment_type: null,
-          roof_structure_material: null,
-          roof_design_type: null,
-          roof_condition: null,
-          roof_age_years: null,
-          gutters_material: null,
-          gutters_condition: null,
-          roof_material_type: null,
-          foundation_type: null,
-          foundation_material: null,
-          foundation_waterproofing: null,
-          foundation_condition: null,
-          ceiling_structure_material: null,
-          ceiling_surface_material: null,
-          ceiling_insulation_type: null,
-          ceiling_height_average: null,
-          ceiling_condition: null,
-          exterior_door_material: null,
-          interior_door_material: null,
-          window_frame_material: null,
-          window_glazing_type: null,
-          window_operation_type: null,
-          window_screen_material: null,
-          primary_framing_material: null,
-          secondary_framing_material: null,
-          structural_damage_indicators: null,
-        },
-        number_of_stories: floors,
-      }),
-    );
-
-  for (const [tax_year, market, land] of values) {
-    const tax = await entity(
-      'tax',
-      {
-        tax_year,
-        property_market_value_amount: market,
-        property_land_amount: land,
-        property_building_amount: null,
-        monthly_tax_amount: null,
-        period_start_date: null,
-        period_end_date: null,
-      },
-      '_' + tax_year,
-    );
-    await link('property_has_tax', 'property', tax);
-    await link('tax_has_tax_jurisdiction', tax, 'tax_jurisdiction');
+  if ([429, 502, 503, 504].includes(d?.error?.code))
+    return { outcome: ctx.retry('ASSESSOR_UNAVAILABLE') }
+  const p = parcel(d, id)
+  if (!p) return { outcome: ctx.reject('INVALID_ASSESSOR_PARCEL') }
+  return { p, id, data: d, doc, request, original_url: href }
+}
+function address(p) {
+  const city = upper(p.PARCEL_CITY)
+  const street = upper(p.PARCEL_ADD)
+  if (!city || !street) return null
+  if (/[\r\n]/.test(p.PARCEL_ADD) || /[\r\n]/.test(p.PARCEL_CITY))
+    throw new InvalidEvidence('AMBIGUOUS_SITUS')
+  const invalid =
+    /\b(?:NONE|NULL|UNKNOWN|UNK|UNASSIGNED|UNNAMED|REDACTED|CONFIDENTIAL|NA|N A|NO ADDRESS|TBD|VACANT|MULTIPLE|VARIOUS|UNAVAILABLE|NOT AVAILABLE|NOT APPLICABLE|UNDEFINED|NO NAME|NO STREET|NONAME|NOT FOUND|TBA|PENDING|TEST|NO CITY|NOT ASSIGNED|UNINCORPORATED|UNDETERMINED|NO SITUS|NOT PROVIDED|X{2,})\b/
+  if (!/^[A-Z][A-Z '-]+$/.test(city) || invalid.test(city) || invalid.test(street))
+    throw new InvalidEvidence('INVALID_SITUS')
+  const unit = / (?:#\s*|(?:APT|UNIT|STE|SUITE) #?)([A-Z0-9]+(?:-[A-Z0-9]+)*)$/.exec(street)
+  const parts = (unit ? street.slice(0, unit.index) : street).split(' ')
+  const number = parts.shift()
+  const dir = /^(?:[NS][EW]?|[EW])$/
+  const pre = dir.test(parts[0]) ? parts.shift() : null
+  const post = dir.test(parts.at(-1)) ? parts.pop() : null
+  const names = {
+    STREET: 'ST',
+    ROAD: 'RD',
+    COURT: 'CT',
+    DRIVE: 'DR',
+    AVENUE: 'AVE',
+    LANE: 'LN',
+    CIRCLE: 'CIR',
+    BOULEVARD: 'BLVD',
+    TRAIL: 'TRL',
+    PARKWAY: 'PKWY',
+    COVE: 'CV',
+    PLACE: 'PL',
+  }
+  const last = parts.at(-1)
+  const ending = Object.hasOwn(names, last) ? names[last] : last
+  const suffix =
+    /^(ST|AVE|RD|LN|CT|CV|WAY|BLVD|CIR|TRL|LOOP|DR|PKWY|PL|RUN|TER|PT|VW|RDG|PASS|XING|WALK|BND|PATH)$/
+  const type = parts.length > 1 && suffix.test(ending) ? ending : null
+  if (type) parts.pop()
+  const name = parts.join(' ')
+  // A Utah grid street can be numeric with a trailing compass direction.
+  const grid = /^\d{1,5}$/.test(name) && post && !type
+  if (
+    !/^[1-9]\d{0,5}[A-Z]?$/.test(number) ||
+    /^9{5}/.test(number) ||
+    (!grid && (!type || !/^[A-Z0-9][A-Z0-9 '-]*$/.test(name) || !/[A-Z]/.test(name))) ||
+    (!grid && parts.some((s) => /^\d+$/.test(s))) ||
+    (parts.length > 1 && suffix.test(parts.at(-1))) ||
+    parts.some(
+      (s) =>
+        dir.test(s) ||
+        /^(?:AND|OR|BOX|PO|LOT|APT|UNIT|STE|SUITE|TRLR|BLDG|HWY|HIGHWAY|AT|RR|ROUTE|SPACE|NO)$/.test(
+          s,
+        ),
+    ) ||
+    (unit && /^0+$/.test(unit[1]))
+  )
+    throw new InvalidEvidence('AMBIGUOUS_SITUS')
+  return {
+    country_code: 'US',
+    state_code: 'UT',
+    county_name: 'Salt Lake',
+    city_name: city,
+    street_number: number,
+    street_pre_directional_text: pre,
+    street_name: name,
+    street_suffix_type: type ? type[0] + type.slice(1).toLowerCase() : null,
+    street_post_directional_text: post,
+    unit_identifier: unit?.[1] ?? null,
+    postal_code: null,
+    plus_four_postal_code: null,
+    route_number: null,
   }
 }
-
-const invalidSourceRecord = Symbol("invalidSourceRecord")
-
-
-export async function handler(context) {
-  const archive = context.input?.captures
-  if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT')
-  if (!archive.captures.length) return context.reject('MISSING_CAPTURE')
-  if (archive.captures.some(c => !c?.name || !c.request) ||
-      new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
-    return context.reject('INVALID_CAPTURE_METADATA')
+function point(x, y) {
+  return (
+    Number.isFinite(x) && Number.isFinite(y) && x > -112.31 && x < -111.54 && y > 40.4 && y < 40.93
+  )
+}
+function propertyFacts(p, year) {
+  const property = {
+    parcel_identifier: p.PARCEL_ID,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
   }
-  const input = context.input
-
-  // Validate the complete record before any host writes. Host failures propagate.
-  const pending = []
+  const usage = text(p.PROP_CLASS)
+  if (['Residential', 'Commercial', 'Industrial', 'Agricultural'].includes(usage))
+    property.property_usage_type = usage
+  const subdivision = text(p.SUBDIV_NAME)
+  if (
+    subdivision &&
+    !/^(?:\(?NONE\)?|N\/?A|UNASSIGNED|UNKNOWN|NULL|NO SUBDIVISION|-+)$/i.test(subdivision)
+  )
+    property.subdivision = subdivision
+  // Only emit housing units and effective year with evidence of a building.
+  const built = p.BUILT_YR
+  if (built != null && built !== 0) {
+    if (!Number.isInteger(built) || built < 1700 || built > year || usage === 'Vacant')
+      throw new InvalidEvidence('INVALID_BUILD_YEAR')
+    property.property_structure_built_year = built
+    const effective = p.EFFBUILT_YR
+    if (effective != null && effective !== 0) {
+      if (!Number.isInteger(effective) || effective < 1700 || effective > year)
+        throw new InvalidEvidence('INVALID_EFFECTIVE_YEAR')
+      property.property_effective_built_year = effective
+    }
+    const count = text(p.HOUSE_CNT)
+    if (usage === 'Residential' && /^[1-9]\d{0,4}$/.test(count))
+      property.number_of_units = Number(count)
+  }
+  return property
+}
+function appraisal(p, year) {
+  const market = p.TOTAL_MKT_VALUE,
+    land = p.LAND_MKT_VALUE
+  for (const amount of [market, land])
+    if (
+      amount != null &&
+      (!Number.isFinite(amount) || amount < 0 || amount > Number.MAX_SAFE_INTEGER)
+    )
+      throw new InvalidEvidence('INVALID_APPRAISAL')
+  if (market == null || market === 0) return null
+  if (land > market) throw new InvalidEvidence('CONFLICTING_APPRAISAL')
+  return {
+    tax_year: year,
+    property_market_value_amount: market,
+    property_land_amount: land,
+    property_building_amount: null,
+    period_start_date: null,
+    period_end_date: null,
+    monthly_tax_amount: null,
+  }
+}
+function boundary(feature, acres) {
+  const rings = feature.geometry?.rings
+  if (acres !== null && (!Number.isFinite(acres) || acres < 0))
+    throw new InvalidEvidence('INVALID_ACREAGE')
+  if (!Array.isArray(rings) || !rings.length) throw new InvalidEvidence('MISSING_GEOMETRY')
+  for (const ring of rings) {
+    if (
+      !Array.isArray(ring) ||
+      ring.length < 4 ||
+      ring.some((pt) => !Array.isArray(pt) || !point(pt[0], pt[1])) ||
+      ring[0][0] !== ring.at(-1)[0] ||
+      ring[0][1] !== ring.at(-1)[1] ||
+      new Set(ring.map((pt) => pt.join())).size < 3
+    )
+      throw new InvalidEvidence('INVALID_BOUNDARY')
+  }
+  // The schema cannot represent holes or multiple polygons as one ring.
+  return rings.length === 1
+    ? rings[0].map(([longitude, latitude]) => ({ longitude, latitude }))
+    : null
+}
+export async function handler(ctx) {
+  const evidence = read(ctx)
+  if ('outcome' in evidence) return evidence.outcome
+  const { p, id, data, doc, request, original_url } = evidence
+  // https://gis.utah.gov/products/sgid/cadastre/parcels/ lists Salt Lake LIR as 2026.
+  // CURRENT_ASOF is a snapshot date. Stop for review when this roll changes.
+  if (!Number.isSafeInteger(p.CURRENT_ASOF)) return ctx.reject('INVALID_ROLL_DATE')
+  if (p.CURRENT_ASOF !== 1790661600000) return ctx.block('UNVERIFIED_ROLL_VINTAGE')
+  const year = 2026
+  const pt = data.features[0].centroid
+  if (
+    data.geometryType !== 'esriGeometryPolygon' ||
+    data.spatialReference?.wkid !== 4326 ||
+    !point(pt?.x, pt?.y)
+  )
+    return ctx.reject('INVALID_LOCATION')
+  const location = {
+    longitude: pt.x,
+    latitude: pt.y,
+    township: null,
+    range: null,
+    section: null,
+    block: null,
+    lot: null,
+  }
+  let site, property, tax, polygon
   try {
-    await mapPreparedRecord({
-      ...context, input,
-      writeJson: (...args) => { pending.push(['writeJson', args]) },
-      writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
-    })
-  } catch (error) {
-    if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
-    throw error
+    site = address(p)
+    if (!site) return ctx.skip('NO_SITUS')
+    property = propertyFacts(p, year)
+    tax = appraisal(p, year)
+    polygon = boundary(data.features[0], p.PARCEL_ACRES)
+  } catch (e) {
+    if (e instanceof InvalidEvidence) return ctx.reject(e.code)
+    throw e
   }
-  for (const [method, args] of pending) await context[method](...args)
+  const trace = (k, entity, field) =>
+    ctx.map('parcel', ['features', 0, 'attributes', k], { entity, field })
+  const link = (type, from, to) =>
+    ctx.writeRelationship({ name: [type, from, to].join('_'), type, from, to })
+  async function emit(type, value) {
+    await ctx.writeJson(type, value)
+    await link(type + '_has_source_http_request', type, 'source_http_request')
+  }
+  for (const [k, f] of [
+    ['PARCEL_ID', 'parcel_identifier'],
+    ['PARCEL_ID', 'property_type'],
+    ['PROP_CLASS', 'property_usage_type'],
+    ['SUBDIV_NAME', 'subdivision'],
+    ['HOUSE_CNT', 'number_of_units'],
+    ['BUILT_YR', 'property_structure_built_year'],
+    ['EFFBUILT_YR', 'property_effective_built_year'],
+  ])
+    if (property[f] != null) trace(k, 'property', f)
+  for (const [k, f] of [
+    ['x', 'longitude'],
+    ['y', 'latitude'],
+  ])
+    ctx.map('parcel', ['features', 0, 'centroid', k], { entity: 'location', field: f })
+  for (const f of [
+    'street_number',
+    'street_name',
+    'street_suffix_type',
+    'street_pre_directional_text',
+    'street_post_directional_text',
+    'unit_identifier',
+  ])
+    if (site[f]) trace('PARCEL_ADD', 'normalized_address', f)
+  trace('PARCEL_CITY', 'normalized_address', 'city_name')
+  trace('COUNTY_NAME', 'normalized_address', 'county_name')
+  await ctx.writeJson('source_http_request', request)
+  await link('source_http_request_has_source_document', 'source_http_request', doc)
+  await emit('property', property)
+  await emit('normalized_address', site)
+  await link('property_has_address', 'property', 'normalized_address')
+  await emit('location', location)
+  await link('property_has_location', 'property', 'location')
+  await emit('file', {
+    name: 'Utah UGRC SGID, Salt Lake County Assessor and Recorder, LIR 2026 via Esri, selected and normalized under https://creativecommons.org/licenses/by/4.0/',
+    original_url,
+    file_format: null,
+  })
+  await link('property_has_file', 'property', 'file')
+  if (tax) {
+    for (const [k, f] of [
+      ['CURRENT_ASOF', 'tax_year'],
+      ['TOTAL_MKT_VALUE', 'property_market_value_amount'],
+      ['LAND_MKT_VALUE', 'property_land_amount'],
+    ])
+      if (tax[f] != null) trace(k, 'tax', f)
+    await emit('tax', tax)
+    await link('property_has_tax', 'property', 'tax')
+  }
+  trace('PARCEL_ID', 'parcel', 'parcel_identifier')
+  await emit('parcel', { parcel_identifier: id })
+  await link('property_has_parcel', 'property', 'parcel')
+  if (polygon) {
+    ctx.map('parcel', ['features', 0, 'geometry', 'rings', 0], {
+      entity: 'geometry',
+      field: 'polygon',
+    })
+    await emit('geometry', { polygon })
+    await link('parcel_has_geometry', 'parcel', 'geometry')
+  }
+  const acres = p.PARCEL_ACRES
+  if (acres > 0) {
+    for (const field of ['lot_size_acre', 'lot_type']) trace('PARCEL_ACRES', 'lot', field)
+    await emit('lot', {
+      lot_size_acre: acres,
+      lot_area_sqft: null,
+      lot_type: acres > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
+      lot_width_feet: null,
+      lot_length_feet: null,
+      landscaping_features: null,
+      view: null,
+      fencing_type: null,
+      fence_height: null,
+      fence_length: null,
+      driveway_material: null,
+      driveway_condition: null,
+      lot_condition_issues: null,
+    })
+    await link('property_has_lot', 'property', 'lot')
+  }
 }
