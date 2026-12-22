@@ -1,0 +1,44 @@
+version: 1
+sources:
+  wcad:
+    mode: bulk
+    host: data.wcad.org
+  permits:
+    mode: list
+    host: data.wcad.org
+  clerk:
+    mode: list
+    host: williamsoncountytx-web.tylerhost.net
+datasets:
+  wcad:
+    sources:
+    - wcad
+    assemble: by_account
+  permits:
+    sources:
+    - permits
+  clerk:
+    sources:
+    - clerk
+transforms:
+  county_wcad:
+    dataset: wcad
+  tax_wcad:
+    dataset: wcad
+  sales_history_wcad:
+    dataset: wcad
+  property_improvement_permits:
+    dataset: permits
+  mortgage_clerk:
+    dataset: clerk
+publications:
+  County:
+  - county_wcad
+  Tax:
+  - tax_wcad
+  Sales History:
+  - sales_history_wcad
+  Property Improvement:
+  - property_improvement_permits
+  Mortgage:
+  - mortgage_clerk

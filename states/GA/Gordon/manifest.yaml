@@ -3,33 +3,13 @@ sources:
   services3:
     mode: direct
     host: services3.arcgis.com
-  datasets_server:
-    mode: direct
-    host: datasets-server.huggingface.co
-  gordonproperty:
-    mode: direct
-    host: gordonproperty.assurancegov.com
 datasets:
   services3:
     sources:
     - services3
-  datasets_server:
-    sources:
-    - datasets_server
-  gordonproperty:
-    sources:
-    - gordonproperty
 transforms:
   county_services3:
     dataset: services3
-  sales_history_datasets_server:
-    dataset: datasets_server
-  tax_gordonproperty:
-    dataset: gordonproperty
 publications:
   County:
   - county_services3
-  Sales History:
-  - sales_history_datasets_server
-  Tax:
-  - tax_gordonproperty
