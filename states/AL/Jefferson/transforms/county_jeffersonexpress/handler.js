@@ -755,12 +755,14 @@ async function mapPreparedRecord(ctx) {
   const size = land.length === 1 ? tidy(land[0].LotSize) : ''
   const dimensions = /^([1-9]\d*) X ([1-9]\d*)$/.exec(size)
   const acres = positive(current.AppraisedAcreage) || positive(Number(current.Acreage))
-  if (dimensions || acres || positive(current.Sqft)) {
+  // The lot schema accepts whole square feet only. Preserve the reported acreage independently.
+  const squareFeet = Number.isSafeInteger(current.Sqft) ? positive(current.Sqft) : null
+  if (dimensions || acres || squareFeet) {
     const lot = {
       lot_type: null,
       lot_length_feet: null,
       lot_width_feet: null,
-      lot_area_sqft: positive(current.Sqft),
+      lot_area_sqft: squareFeet,
       landscaping_features: null,
       view: null,
       fencing_type: null,
