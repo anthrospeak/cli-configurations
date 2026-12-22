@@ -1,4 +1,27 @@
 const url = 'https://services.arcgis.com/Tbke9ca9DhtF4VIx/arcgis/rest/services/Rockdale_County_Parcels/FeatureServer/38/query'
+
+// The layer also contains utility customer and location IDs. Request only parcel evidence.
+const fields = `
+  OBJECTID_1 OBJECTID PARCEL_NO Ma3 Ad1 Se2 Pa4 Map realkey GlobalID
+  Address Road_name St_Type BOA_Addres ZiipCode Parcel_Cit subdiv CensusTrac
+  Acreage Calc_Ac Yr_Built Valuation Fair_Marke tax_Dist tax_DESCR Tax_Year
+  County_Zon City_Zonin County_Lan City_Land_ County_Z_1 City_Zon_1 City_Zon_2
+  Composite_ Composite1 Sec_Cnty_Z Sec_Cnty_L Tert_Cnty_ Quat_Cnty_ Tert_Cnty1
+  Sec_City_Z Sec_City_L Sec_Compos Tert_Compo Quat_Cnty1 Tert_City_ Tert_City1
+  Municipal Annexation CdeEnfZone RC_Owned Conservati Agricultur FLUM_Chang
+  Vacant Imps IBCC_Occ_C Urban_Vill Moratorium Streetligh StreetLi_1
+  Point_X Point_Y Longitude Latitude Shape__Area Shape__Length
+`.trim().split(/\s+/)
+
+function publicParcel(data) {
+  const attributes = data.features?.[0]?.attributes
+  const restricted = /\b(?:confidential|suppress(?:ed)?|withheld|redacted|protected|restricted|exempt from disclosure|do not (?:publish|display|disclose)|non[- ]?public|masked)\b/i
+  const names = new Set(data.fields?.map(field => field.name))
+  return attributes && Object.keys(attributes).length === fields.length &&
+    data.fields?.length === fields.length && fields.every(key =>
+      names.has(key) && Object.hasOwn(attributes, key) && !restricted.test(attributes[key]))
+}
+
 const clean = v => String(v ?? '').trim().replace(/\s+/g, ' ').toUpperCase()
 const placeholder = /\b(?:UNKNOWN|UNAVAILABLE|UNASSIGNED|UNADDRESSED|UNNAMED|UNDEFINED|TBD|UNK|N A|NA|NULL|NONE|VACANT|VARIOUS|MULTIPLE|NO ADDRESS|NOT ASSIGNED|NOT AVAILABLE|NO SITUS|UNINCORPORATED)\b/
 
@@ -60,6 +83,7 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   if (data.error || data.exceededTransferLimit || data.features?.length !== 1 ||
       data.spatialReference?.wkid !== 4326 || data.geometryType !== 'esriGeometryPolygon' ||
       typeof id !== 'string' || !/^[0-9A-Z]{10}$/.test(id) ||
+      !publicParcel(data) || q?.outFields?.length !== 1 || q.outFields[0] !== fields.join(',') ||
       q?.where?.length !== 1 || q.where[0] !== "PARCEL_NO='" + id + "'" ||
       [a.Ma3, a.Ad1, a.Se2, a.Pa4].join('') !== id)
     throw invalidSourceRecord;
@@ -102,7 +126,8 @@ async function mapPreparedRecord({ input, readCaptureBytes, writeJson, writeRela
   // Acreage is the reported lot size. Calc_Ac is a separate cartographic measurement.
   if (Number.isFinite(a.Acreage) && a.Acreage > 0) {
     await entity('lot', {
-      lot_type: null, lot_size_acre: a.Acreage, lot_area_sqft: Math.round(a.Acreage * 43560),
+      lot_type: a.Acreage > 0.25 ? 'GreaterThanOneQuarterAcre' : 'LessThanOrEqualToOneQuarterAcre',
+      lot_size_acre: a.Acreage, lot_area_sqft: Math.round(a.Acreage * 43560),
       lot_length_feet: null, lot_width_feet: null, landscaping_features: null, view: null,
       fencing_type: null, fence_height: null, fence_length: null, driveway_material: null,
       driveway_condition: null, lot_condition_issues: null,
