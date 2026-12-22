@@ -1,42 +1,9 @@
 version: 1
 sources:
-  gis:
-    mode: direct
-    host: gis.catawbacountync.gov
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  co_catawba_nc:
-    mode: list
-    host: co-catawba-nc.smartgovcommunity.com
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  gis:
-    sources:
-    - gis
-  services:
-    sources:
-    - services
-  co_catawba_nc:
-    sources:
-    - co_catawba_nc
+  services: {sources: [services]}
 transforms:
-  county_gis:
-    dataset: gis
-  sales_history_gis:
-    dataset: gis
-  tax_gis:
-    dataset: gis
-  county_services:
-    dataset: services
-  property_improvement_co_catawba_nc:
-    dataset: co_catawba_nc
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_gis
-  - county_services
-  Sales History:
-  - sales_history_gis
-  Tax:
-  - tax_gis
-  Property Improvement:
-  - property_improvement_co_catawba_nc
+  County: [county_services]
