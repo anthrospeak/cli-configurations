@@ -1,54 +1,15 @@
 version: 1
 sources:
-  collector:
-    mode: direct
-    host: collector.claycountymo.gov
-  gisweb:
-    mode: direct
-    host: gisweb.claycountymo.gov
   services7:
     mode: direct
     host: services7.arcgis.com
-  data:
-    mode: list
-    host: data.kcmo.org
 datasets:
-  collector:
-    sources:
-    - collector
-  gisweb:
-    sources:
-    - gisweb
   services7:
     sources:
     - services7
-  data:
-    sources:
-    - data
 transforms:
-  county_collector:
-    dataset: collector
-  tax_collector:
-    dataset: collector
-  county_gisweb:
-    dataset: gisweb
-  sales_history_gisweb:
-    dataset: gisweb
-  tax_gisweb:
-    dataset: gisweb
   county_services7:
     dataset: services7
-  property_improvement_data:
-    dataset: data
 publications:
   County:
-  - county_collector
-  - county_gisweb
   - county_services7
-  Tax:
-  - tax_collector
-  - tax_gisweb
-  Sales History:
-  - sales_history_gisweb
-  Property Improvement:
-  - property_improvement_data
