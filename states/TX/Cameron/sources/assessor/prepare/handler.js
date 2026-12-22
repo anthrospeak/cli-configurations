@@ -1,9 +1,9 @@
 // Cameron Appraisal District via City of Brownsville GIS, Esri ArcGIS item 222551651b654cbf90d348b8ac8cd3be.
-// https://www.esri.com/en-us/legal/overview. Provisional roll. Exclude all owner and mailing columns.
+// https://www.esri.com/en-us/legal/overview. Provisional roll. Exclude owner, mailing and secondary geographic identifiers.
 const url =
   'https://services2.arcgis.com/6oaLMZEZlktbQpyi/arcgis/rest/services/CameronCAD_Parcels_05142025/FeatureServer/0/query'
 const fields =
-  'PROP_ID,pID,GEO_ID,geoID,propType,pYear,situsNo,sitPfx,sitStr,sitSfx,sitCity,sitZip,situsDispl,subDesc,lvgArea,yrBuilt,acres,sqFt,legal1,deedRecDt,deedDt,deedType,volume,page,docNum,lndHS,lndNHS,agMkt,impHS,impNHS,market,agUse,agLoss,appraised,capLoss,assessed,exportDt'
+  'PROP_ID,pID,propType,pYear,situsNo,sitPfx,sitStr,sitSfx,sitCity,sitZip,situsDispl,subDesc,lvgArea,yrBuilt,acres,sqFt,legal1,deedRecDt,deedDt,deedType,volume,page,docNum,lndHS,lndNHS,agMkt,impHS,impNHS,market,agUse,agLoss,appraised,capLoss,assessed,exportDt'
 const valid = (id) => typeof id === 'string' && /^[1-9]\d{0,9}$/.test(id)
 const query = (id) => ({
   where: ['PROP_ID=' + id],
@@ -31,10 +31,7 @@ function parcel(data, id) {
     !keys.every((k) => Object.hasOwn(p, k)) ||
     !Number.isSafeInteger(p.PROP_ID) ||
     String(p.PROP_ID) !== id ||
-    p.pID !== p.PROP_ID ||
-    typeof p.GEO_ID !== 'string' ||
-    !p.GEO_ID.trim() ||
-    p.geoID !== p.GEO_ID
+    p.pID !== p.PROP_ID
   )
     return null
   return p
