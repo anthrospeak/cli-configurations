@@ -1,16 +1,19 @@
 version: 1
 sources:
-  parcels: {mode: direct, host: services1.arcgis.com}
-  land_2023: {mode: direct, host: services1.arcgis.com}
+  parcels:
+    mode: direct
+    host: services1.arcgis.com
 datasets:
-  equalization: {sources: [parcels]}
-  land_values: {sources: [land_2023]}
+  equalization:
+    sources:
+    - parcels
 transforms:
-  county: {dataset: equalization}
-  tax: {dataset: equalization}
-  tax_2023: {dataset: land_values}
-  sales: {dataset: land_values}
+  county:
+    dataset: equalization
+  tax:
+    dataset: equalization
 publications:
-  County: [county]
-  Tax: [tax, tax_2023]
-  Sales History: [sales]
+  County:
+  - county
+  Tax:
+  - tax
