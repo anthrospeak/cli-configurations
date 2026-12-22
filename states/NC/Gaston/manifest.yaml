@@ -1,15 +1,34 @@
 version: 1
 sources:
+  gis:
+    mode: bulk
+    host: gis.gastoncountync.gov
   services6:
     mode: list
     host: services6.arcgis.com
 datasets:
+  gis:
+    sources:
+    - gis
+    assemble: by_parcel
   services6:
     sources:
     - services6
 transforms:
+  county_gis:
+    dataset: gis
+  tax_gis:
+    dataset: gis
+  sales_history_gis:
+    dataset: gis
   property_improvement_services6:
     dataset: services6
 publications:
+  County:
+  - county_gis
+  Tax:
+  - tax_gis
+  Sales History:
+  - sales_history_gis
   Property Improvement:
   - property_improvement_services6
