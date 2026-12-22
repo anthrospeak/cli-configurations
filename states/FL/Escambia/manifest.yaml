@@ -3,16 +3,10 @@ sources:
   services9:
     mode: direct
     host: services9.arcgis.com
-  maps:
-    mode: list
-    host: maps.cityofpensacola.com
 datasets:
   services9:
     sources:
     - services9
-  maps:
-    sources:
-    - maps
 transforms:
   sales_history_services9:
     dataset: services9
@@ -20,8 +14,6 @@ transforms:
     dataset: services9
   county_services9:
     dataset: services9
-  property_improvement_maps:
-    dataset: maps
 publications:
   Sales History:
   - sales_history_services9
@@ -29,5 +21,3 @@ publications:
   - tax_services9
   County:
   - county_services9
-  Property Improvement:
-  - property_improvement_maps
