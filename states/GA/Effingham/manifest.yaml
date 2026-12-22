@@ -1,31 +1,19 @@
 version: 1
 sources:
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
   services:
     mode: direct
     host: services.arcgis.com
 datasets:
-  realestatedataset:
-    sources:
-    - realestatedataset
   services:
     sources:
     - services
 transforms:
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
   county_services:
     dataset: services
   sales_history_services:
     dataset: services
 publications:
   County:
-  - county_realestatedataset
   - county_services
   Sales History:
-  - sales_history_realestatedataset
   - sales_history_services
