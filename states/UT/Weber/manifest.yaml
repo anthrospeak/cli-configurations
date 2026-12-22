@@ -1,0 +1,11 @@
+version: 1
+sources:
+  lir: {mode: direct, host: services1.arcgis.com}
+datasets:
+  parcel: {sources: [lir]}
+transforms:
+  property: {dataset: parcel}
+  tax: {dataset: parcel}
+publications:
+  County: [property]
+  Tax: [tax]
