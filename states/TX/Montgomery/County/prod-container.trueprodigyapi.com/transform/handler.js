@@ -4,15 +4,15 @@ function clean(value) {
     .replace(/\s+/g, ' ')
     .toUpperCase()
 }
+const suffixes =
+  'Ave Blvd Bnd Br Cir Ct Cv Dr Fwy Grn Hwy Ln Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Sq St Ter Trce Trl Way Xing'.split(
+    ' ',
+  )
 function address(line, mail = false) {
   if (!clean(line)) throw Error('No situs available')
   const m =
     /^(\d+[A-Z]?) (?:([NS][EW]?|[EW]) )?([A-Z0-9 .'-]+?) ([A-Z]+)(?: ([NS][EW]?|[EW]))?(?: ((?:APT|UNIT|STE|PMB|#) ?[A-Z0-9-]+))?, ([A-Z '-]+) ([A-Z]{2}) (\d{5})(?:-(\d{4}))?$/.exec(
       clean(line),
-    )
-  const suffixes =
-    'Ave Blvd Bnd Br Cir Ct Cv Dr Fwy Grn Hwy Ln Loop Park Pass Path Pkwy Pl Pt Rd Rdg Run Sq St Ter Trce Trl Way Xing'.split(
-      ' ',
     )
   const suffix = suffixes.find((x) => x.toUpperCase() === m?.[4])
   if (
@@ -140,7 +140,17 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       .join(' ')
     const line = [street, clean(x.streetSecondary)].filter(Boolean).join(' ')
     const locality = [x.city, x.state, x.zip].map(clean)
-    const situs = address(line + ', ' + locality.join(' '))
+    // Some streets have no suffix ("301 SHERMAN"). The roll says so in its own field, so parse with
+    // a stand-in and report none. A suffix word left inside the name stays ambiguous.
+    const bare = !clean(x.streetSuffix)
+    if (bare && suffixes.some((s) => clean(x.streetName).split(' ').pop() === s.toUpperCase()))
+      throw Error('Ambiguous street suffix')
+    const situs = address(
+      [bare ? street + ' ST' : street, clean(x.streetSecondary)].filter(Boolean).join(' ') +
+        ', ' +
+        locality.join(' '),
+    )
+    if (bare) situs.street_suffix_type = null
     if (
       !clean(x.streetName) ||
       /^(?:PMB|P[.]?O[.]? BOX)\b/.test(clean(x.streetSecondary)) ||
@@ -164,16 +174,40 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return situs
   }
   const situs = situsOf(current)
-  const plat = (x) => clean(x.legalDescription).replace(/^S\d+ - /, '')
+  // Older rolls abbreviate the same plat ("BK 4 LT 25" for "BLOCK 4, Lot 25"). A mobile home's
+  // serial and label describe the home, which can be replaced, not the land.
+  const plat = (x) =>
+    clean(x.legalDescription)
+      .replace(/^S\d+ - /, '')
+      .replace(/,? *\b(?:SERIAL|LABEL)\b.*$/, '')
+      .replace(/\bBLOCK\b/g, 'BK')
+      .replace(/\bLOT\b/g, 'LT')
+      .replace(/[, ]+/g, ' ')
+      .trim()
+  // An earlier roll can predate the address (new lots): entirely blank is missing, not conflicting.
+  // It can also name another city for the same number, street, unit and ZIP after a boundary change.
+  // Any other difference is still an error, and only the current roll's address is published.
+  const unaddressed = (x) =>
+    ['fullSitus', 'streetPrimary', 'streetNum', 'streetPrefix', 'streetName', 'streetSuffix', 'streetSecondary', 'city', 'zip'].every(
+      (k) => !clean(x[k]),
+    )
+  const sameSitus = (x) => {
+    const earlier = Number(x.pYear) < year
+    if (earlier && unaddressed(x)) return true
+    const other = situsOf(x)
+    if (earlier) other.city_name = situs.city_name
+    return JSON.stringify(other) === JSON.stringify(situs)
+  }
   for (const x of roll) {
     if (
-      !clean(x.geoID) ||
-      x.geoID !== current.geoID ||
-      (x.simpleGeo && x.simpleGeo !== x.geoID.replace(/-/g, '')) ||
-      (x.taxOfficeRef && x.taxOfficeRef !== x.geoID) ||
+      // Newer lots have no geographic ID on any roll; every row's property ID was checked above.
+      clean(x.geoID) !== clean(current.geoID) ||
+      (x.simpleGeo && x.simpleGeo !== clean(x.geoID).replace(/-/g, '')) ||
+      // The tax office refers to newer lots by the property ID instead of the geographic ID.
+      (x.taxOfficeRef && ![x.geoID, id].includes(String(x.taxOfficeRef))) ||
       plat(x) !== plat(current) ||
       ['lot', 'block', 'tract', 'additionalLegal'].some((k) => clean(x[k]) !== clean(current[k])) ||
-      JSON.stringify(situsOf(x)) !== JSON.stringify(situs)
+      !sameSitus(x)
     )
       throw Error('Parcel or address changed across rolls')
   }
@@ -341,11 +375,13 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
       ]) {
         if (row[src]) deed[field] = String(row[src])
       }
-      if (!deed.instrument_number && !deed.book && !deed.volume && !deed.page && !kind)
-        throw Error('Unsupported deed without reference')
-      const deedKey = 'deed_' + row.deedID
-      await emit('deed', deedKey, deed, 'deeds')
-      await link('sales_history_has_deed', sale, deedKey)
+      // With no reference and no supported type there is no deed fact to publish; the transfer date
+      // and parties of the row still are.
+      if (Object.keys(deed).length) {
+        const deedKey = 'deed_' + row.deedID
+        await emit('deed', deedKey, deed, 'deeds')
+        await link('sales_history_has_deed', sale, deedKey)
+      }
       for (const label of [row.buyer, row.seller]) {
         for (const [type, data] of parties(label)) {
           const key = await partyKey(type, data, 'deeds')

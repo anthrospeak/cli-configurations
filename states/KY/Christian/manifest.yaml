@@ -1,0 +1,15 @@
+version: 1
+sources:
+  assessments:
+    mode: direct
+    host: services9.arcgis.com
+datasets:
+  city_parcel:
+    sources:
+    - assessments
+transforms:
+  tax:
+    dataset: city_parcel
+publications:
+  Tax:
+  - tax

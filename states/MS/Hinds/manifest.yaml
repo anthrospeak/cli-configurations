@@ -1,0 +1,13 @@
+version: 1
+sources:
+  hinds_gis: {mode: direct, host: services3.arcgis.com}
+datasets:
+  parcels: {sources: [hinds_gis]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales: {dataset: parcels}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
