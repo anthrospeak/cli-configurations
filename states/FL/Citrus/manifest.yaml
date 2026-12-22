@@ -3,22 +3,10 @@ sources:
   services9:
     mode: direct
     host: services9.arcgis.com
-  search:
-    mode: list
-    host: search.citrusclerk.org
-  aca_prod:
-    mode: list
-    host: aca-prod.accela.com
 datasets:
   services9:
     sources:
     - services9
-  search:
-    sources:
-    - search
-  aca_prod:
-    sources:
-    - aca_prod
 transforms:
   sales_history_services9:
     dataset: services9
@@ -26,10 +14,6 @@ transforms:
     dataset: services9
   county_services9:
     dataset: services9
-  mortgage_search:
-    dataset: search
-  property_improvement_aca_prod:
-    dataset: aca_prod
 publications:
   Sales History:
   - sales_history_services9
@@ -37,7 +21,3 @@ publications:
   - tax_services9
   County:
   - county_services9
-  Mortgage:
-  - mortgage_search
-  Property Improvement:
-  - property_improvement_aca_prod
