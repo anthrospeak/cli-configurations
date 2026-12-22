@@ -126,6 +126,8 @@ async function mapPreparedRecord({
     if (!Number.isSafeInteger(ms) || ms <= 0) throw Error('Missing permit date')
     return new Date(ms).toISOString().slice(0, 10)
   }
+  if (typeof r.PermitNumber !== 'string' || !/^\d{2,10}(?:-\d+)?$/.test(r.PermitNumber))
+    throw invalidSourceRecord
   const approved = day(r.DateApproved)
   const next = day(Date.parse(approved) + 86400000)
   const where =

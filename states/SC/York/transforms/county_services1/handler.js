@@ -37,7 +37,7 @@ const suffix = {
   XING: 'Xing',
 }
 function siteAddress(raw) {
-  const line = norm(raw)
+  const line = norm(raw).replace(/ ,/g, ',').replace(/,$/, '')
   const unit = line.match(/,? (?:APT|UNIT|STE|SUITE|#) *([A-Z0-9-]+)$/)
   const parts = (unit ? line.slice(0, unit.index) : line).split(' ')
   const street_number = parts.shift()

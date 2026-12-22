@@ -25,15 +25,16 @@ function key(row) {
   if (
     !Number.isSafeInteger(row.OBJECTID) ||
     row.OBJECTID <= 0 ||
-    typeof row.PermitNumber !== 'string' ||
-    !/^\d{2,10}(?:-\d+)?$/.test(row.PermitNumber) ||
+    row.PermitNumber == null ||
     !Number.isSafeInteger(row.DateApproved) ||
     row.STATUS?.trim() !== 'APPROVED'
   )
     throw Error('Invalid approved permit')
   return {
     object_id: String(row.OBJECTID),
-    permit_number: row.PermitNumber,
+    // Do not put malformed text in the selector or interpolate it into a query.
+    permit_number: typeof row.PermitNumber === 'string' && /^\d{2,10}(?:-\d+)?$/.test(row.PermitNumber)
+      ? row.PermitNumber : null,
     approved: new Date(row.DateApproved).toISOString().slice(0, 10),
   }
 }
@@ -73,8 +74,8 @@ export async function fetch({ input, params, tools }) {
     Object.keys(input).sort().join() !== 'approved,object_id,permit_number' ||
     typeof input.object_id !== 'string' ||
     !/^[1-9]\d{0,9}$/.test(input.object_id) ||
-    typeof input.permit_number !== 'string' ||
-    !/^\d{2,10}(?:-\d+)?$/.test(input.permit_number) ||
+    (input.permit_number !== null && (typeof input.permit_number !== 'string' ||
+      !/^\d{2,10}(?:-\d+)?$/.test(input.permit_number))) ||
     typeof input.approved !== 'string' ||
     !/^\d{4}-\d\d-\d\d$/.test(input.approved)
   )
@@ -83,9 +84,8 @@ export async function fetch({ input, params, tools }) {
     tools,
     'OBJECTID=' +
       input.object_id +
-      " AND PermitNumber='" +
-      input.permit_number +
-      "' AND DateApproved >= DATE '" +
+      (input.permit_number === null ? '' : " AND PermitNumber='" + input.permit_number + "'") +
+      " AND DateApproved >= DATE '" +
       input.approved +
       "' AND DateApproved < DATE '" +
       new Date(Date.parse(input.approved) + 86400000)
