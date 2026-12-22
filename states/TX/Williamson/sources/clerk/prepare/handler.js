@@ -1,0 +1,119 @@
+const host = 'https://williamsoncountytx-web.tylerhost.net'
+const root = host + '/williamsonweb/'
+const search = 'DOCSEARCH149S1'
+const calendar = d => typeof d === 'string' && /^\d{4}-\d\d-\d\d$/.test(d) &&
+  new Date(d).toISOString().slice(0, 10) === d
+const us = d => d.slice(5, 7) + '/' + d.slice(8) + '/' + d.slice(0, 4)
+const clean = s => s.replace(/\s+/g, ' ').trim()
+const doc = /^DOC(?:\d+S\d+|C\d+)$/
+
+async function request(tools, path, body, json = false) {
+  if (!/^[a-zA-Z0-9/_?.=&-]+$/.test(path) || path.includes('..')) throw Error('Unexpected clerk path')
+  const headers = { 'X-Requested-With': 'XMLHttpRequest', ajaxRequest: 'true' }
+  if (json) headers.accept = 'application/json'
+  if (body !== undefined) headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
+  const response = await tools.http.request({ url: root + path, headers,
+    ...(body === undefined ? { method: 'GET' } : { method: 'POST', body }) })
+  if (response.status !== 200) throw Error('Clerk HTTP ' + response.status)
+  if (!path.startsWith('document/servepdf/') && /g-recaptcha|hcaptcha\.com|cf-turnstile|verify you are human|payment required|access denied/i.test(response.text()))
+    throw Error('Clerk requires operator review')
+  return response
+}
+
+async function begin(tools, params) {
+  if (Object.keys(params ?? {}).join() !== 'disclaimerApproved' || params.disclaimerApproved !== true)
+    throw Error('Review and approve the Williamson County Clerk public record disclaimer first')
+  const terms = (await request(tools, 'user/disclaimer')).text()
+  if (!terms.includes('submitDisclaimerAccept') || !terms.includes('indemnify and hold harmless') ||
+      !terms.includes('Williamson County Clerk')) throw Error('Review changed clerk disclaimer')
+  if ((await request(tools, 'user/disclaimer', '', true)).json() !== true)
+    throw Error('Clerk disclaimer was not accepted')
+}
+
+function identity(id, instrument, date) {
+  if (typeof id !== 'string' || !doc.test(id) || typeof instrument !== 'string' ||
+      !/^\d{10}$/.test(instrument) || !calendar(date)) throw Error('Invalid clerk record')
+  return { document_id: id, instrument_number: instrument, recording_date: date,
+    request_identifier: 'williamson-or:' + instrument }
+}
+
+export async function list({ from, to, params, tools }) {
+  if (!calendar(from) || !calendar(to) || from > to) throw Error('Invalid recording dates')
+  await begin(tools, params)
+  const $ = tools.cheerio.load((await request(tools, 'search/' + search)).text())
+  const form = $('form[action="/williamsonweb/searchPost/' + search + '"]')
+  if (form.length !== 1 || !form.find('[name="field_RecDateID_DOT_StartDate"]').length ||
+      !form.find('[name="field_RecDateID_DOT_EndDate"]').length) throw Error('Missing clerk search form')
+  const fields = form.serializeArray().map(({ name, value }) => [name,
+    name === 'field_RecDateID_DOT_StartDate' ? us(from) :
+    name === 'field_RecDateID_DOT_EndDate' ? us(to) : value])
+  fields.push(['field_selfservice_documentTypes-holderInput', 'DT'],
+    ['field_selfservice_documentTypes-holderValue', 'DEED OF TRUST'])
+  const body = fields.map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v)).join('&')
+  const result = (await request(tools, 'searchPost/' + search, body, true)).json()
+  const messages = Object.values(result.validationMessages ?? {}).flat()
+  if (messages.length && !result.totalPages &&
+      messages.every(m => /^no (?:records|results|documents)(?: found)?\.?$/i.test(m))) return []
+  const pages = result.totalPages
+  if (messages.length || !Number.isSafeInteger(pages) || pages < 0 || pages > 1000 ||
+      (pages && result.currentPage !== 1)) throw Error('Invalid clerk result count')
+  const rows = []
+  const seen = new Set()
+  let total = 0
+  for (let page = 1; page <= pages; page++) {
+    const dom = tools.cheerio.load((await request(tools, 'searchResults/' + search + '?page=' + page)).text())
+    const text = clean(dom.root().text())
+    const count = text.match(/Showing page (\d+) of (\d+) for ([\d,]+) Total Results/i)
+    const size = Number(count?.[3].replace(/,/g, ''))
+    if (!count || +count[1] !== page || +count[2] !== pages || !size || (page > 1 && size !== total) ||
+        /(?:limited to|maximum of|more than|first) [\d,]+ (?:results|records|documents)/i.test(text))
+      throw Error('Truncated clerk search, narrow the date range')
+    total = size
+    for (const el of dom('li.ss-search-row').toArray()) {
+      const id = dom(el).attr('data-documentid')
+      const m = clean(dom(el).find('h1').text()).match(/^(\d+) [•\u0095] DEED OF TRUST [•\u0095] (\d\d)\/(\d\d)\/(\d{4}) /)
+      if (!m || seen.has(id) || seen.has(m[1]) ||
+          dom(el).attr('data-href') !== '/williamsonweb/document/' + id + '?search=' + search)
+        throw Error('Ambiguous deed of trust search result')
+      const date = [m[4], m[2], m[3]].join('-')
+      if (date < from || date > to) throw Error('Clerk returned an unrelated date')
+      seen.add(id)
+      seen.add(m[1])
+      rows.push(identity(id, m[1], date))
+    }
+  }
+  if (rows.length !== total) throw Error('Incomplete deed of trust search')
+  return rows
+}
+
+export async function fetch({ input, params, tools }) {
+  const { document_id: id, instrument_number: instrument, recording_date: date } = input
+  const expected = identity(id, instrument, date)
+  if (Object.keys(input).length !== Object.keys(expected).length ||
+      Object.keys(expected).some(k => input[k] !== expected[k])) throw Error('Expected unchanged clerk list row')
+  await begin(tools, params)
+  const detail = await request(tools, 'document/' + id + '?search=' + search)
+  const html = detail.text()
+  const $ = tools.cheerio.load(html)
+  const visible = clean($('body').text())
+  if (!visible.includes('Document Type DEED OF TRUST General Info') ||
+      !visible.includes('Document Number: ' + instrument + ' Recording Date: ' + us(date) + ' ') ||
+      /jsessionid=|access_token|auth_token|__RequestVerificationToken/i.test(html))
+    throw Error('Clerk detail does not confirm this recording')
+  const viewer = html.match(/pdfJsUrl = '\/williamsonweb\/(document-image-pdfjs\/([^/]+)\/(\d+)\.pdf\?allowDownload=true&index=1)'/i)
+  if (!viewer || viewer[2] !== id || viewer[3] !== instrument)
+    throw Error('Free original scan unavailable')
+  let frame = 'Processing'
+  for (let n = 0; n < 6 && frame.trim() === 'Processing'; n++) {
+    if (n) await new Promise(resolve => setTimeout(resolve, n * 500))
+    frame = (await request(tools, viewer[1])).text()
+  }
+  const file = tools.cheerio.load(frame)('iframe.ss-pdfjs-lviewer').attr('src')?.split('?file=')[1]
+  const path = '/williamsonweb/document/servepdf/DEGRADED-' + id + '.1.pdf/' + instrument + '.pdf'
+  if (file !== path + '?index=1&allowDownload=true&allowPrint=true') throw Error('Missing public download')
+  const pdf = await request(tools, path.slice('/williamsonweb/'.length) + '?index=1&allowDownload=true&allowPrint=true')
+  if (pdf.body.subarray(0, 5).toString() !== '%PDF-' || !pdf.body.subarray(-1024).toString().trimEnd().endsWith('%%EOF'))
+    throw Error('Missing recorded PDF')
+  await tools.capture.save('detail', detail)
+  await tools.capture.save('document', pdf)
+}

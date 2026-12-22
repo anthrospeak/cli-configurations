@@ -1,0 +1,256 @@
+// NYS ORPTS uses SWIS followed by the print key as the parcel identifier.
+function check(ok, message) {
+  if (!ok) throw Error(message)
+}
+function key(id) {
+  check(
+    typeof id === 'string' &&
+      /^28\d{4}\d{1,2}(?:\.\d*)?-[A-Z0-9]+(?:\.\d*)?-[A-Z0-9]+(?:\.\d+)?$/.test(id),
+    'Expected a Nassau SWIS and print key',
+  )
+  return { swis: id.slice(0, 6), print: id.slice(6) }
+}
+const clean = (value) => {
+  check(value == null || typeof value === 'string', 'Invalid address field type')
+  return (value || '').trim().replace(/\s+/g, ' ').toUpperCase()
+}
+function address(number, street, municipality, unit, zip) {
+  const n = clean(number),
+    town = clean(municipality)
+  const words = clean(street).split(' ')
+  const aliases = {
+    LA: 'Ln',
+    AV: 'Ave',
+    AVENUE: 'Ave',
+    STREET: 'St',
+    ROAD: 'Rd',
+    LANE: 'Ln',
+    BOULEVARD: 'Blvd',
+    DRIVE: 'Dr',
+    COURT: 'Ct',
+    PLACE: 'Pl',
+    PARKWAY: 'Pkwy',
+    TERRACE: 'Ter',
+  }
+  const dir = (s) => /^(N|S|E|W|NE|NW|SE|SW)$/.test(s)
+  const post = words.length > 2 && dir(words.at(-1)) ? words.pop() : null
+  const last = words.pop()
+  const suffix =
+    aliases[last] ||
+    'St Ave Rd Ln Ct Dr Blvd Pl Pkwy Ter Way Cir Trl Path Plz Sq Hwy Walk Tpke Cv Cres'
+      .split(' ')
+      .find((v) => v.toUpperCase() === last)
+  const pre = words.length > 1 && dir(words[0]) ? words.shift() : null
+  const name = words.join(' ')
+  const missing =
+    /\b(?:UNKNOWN|UNNAMED|UNASSIGNED|VACANT|NONE|NULL|TBD|TBA|NA|NO (?:ADDRESS|STREET|NAME)|NOT (?:ASSIGNED|AVAILABLE|APPLICABLE)|PO BOX)\b/
+  check(
+    /^[1-9]\d*[A-Z]?$/.test(n) &&
+      suffix &&
+      /^[A-Z0-9 '-]+$/.test(name) &&
+      /[A-Z]/.test(name) &&
+      !missing.test(name) &&
+      !words.some(dir) &&
+      !/\b(?:APT|STE|UNIT|SUITE|BLDG|FLR|FLOOR)\b/.test(name) &&
+      /^[A-Z][A-Z '-]*$/.test(town) &&
+      !missing.test(town),
+    'Missing or ambiguous physical address',
+  )
+  const apt = clean(unit).replace(/^(?:APT |STE |UNIT |SUITE |# ?)/, '')
+  check(
+    !clean(unit) || (/^[A-Z0-9][A-Z0-9-]*$/.test(apt) && !/^0+$/.test(apt) && !missing.test(apt)),
+    'Invalid property unit',
+  )
+  const postal = clean(zip)
+  check(!postal || /^11\d{3}(-\d{4})?$/.test(postal), 'Invalid property ZIP')
+  return {
+    street_number: n,
+    street_name: name,
+    street_suffix_type: suffix,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    unit_identifier: apt || null,
+    route_number: null,
+    municipality_name: town,
+    city_name: null,
+    postal_code: postal.slice(0, 5) || null,
+    plus_four_postal_code: postal.slice(6) || null,
+    county_name: 'Nassau',
+    state_code: 'NY',
+    country_code: 'US',
+  }
+}
+function assessment(year, land, total, market) {
+  check(
+    Number.isInteger(year) &&
+      year >= 1900 &&
+      year <= new Date().getUTCFullYear() + 1 &&
+      [land, total, market].every((v) => Number.isSafeInteger(v) && v >= 0) &&
+      land <= total &&
+      total > 0 &&
+      market > 0,
+    'Invalid assessment',
+  )
+  return {
+    tax_year: year,
+    property_land_amount: land,
+    property_assessed_value_amount: total,
+    property_market_value_amount: market,
+    property_building_amount: null,
+    monthly_tax_amount: null,
+    period_start_date: null,
+    period_end_date: null,
+  }
+}
+// NYS ITS Geospatial Services. Each point carries its own assessment roll year.
+const url =
+  'https://nysgeohub.ny.gov/arcgis/rest/services/Parcels/NYS_Tax_Parcel_Centroid_Points/FeatureServer/0/query'
+function query(id) {
+  key(id)
+  return {
+    f: ['json'],
+    where: ["COUNTY_NAME='Nassau' AND SWIS_PRINT_KEY_ID='" + id + "'"],
+    outFields: ['*'],
+    outSR: ['4326'],
+    resultRecordCount: ['2'],
+  }
+}
+function read(data, id) {
+  const { swis, print } = key(id)
+  check(
+    !data.error &&
+      !data.exceededTransferLimit &&
+      data.features?.length === 1 &&
+      data.geometryType === 'esriGeometryPoint' &&
+      data.spatialReference?.wkid === 4326,
+    'Missing, ambiguous or incomplete centroid result',
+  )
+  const { attributes: a, geometry } = data.features[0]
+  check(
+    a.COUNTY_NAME === 'Nassau' &&
+      a.SWIS === swis &&
+      a.PRINT_KEY === print &&
+      a.SWIS_PRINT_KEY_ID === id &&
+      a.SBL &&
+      a.SWIS_SBL_ID === swis + a.SBL &&
+      a.CITYTOWN_SWIS?.slice(0, 4) === swis.slice(0, 4) &&
+      !a.DUP_GEO,
+    'Conflicting parcel identity',
+  )
+  check(
+    a.PROP_CLASS === '210' && Object.hasOwn(a, 'LOC_UNIT') && Object.hasOwn(a, 'LOC_ZIP'),
+    'Expected one-family parcel and physical location fields',
+  )
+  const site = address(a.LOC_ST_NBR, a.LOC_STREET, a.MUNI_NAME, a.LOC_UNIT, a.LOC_ZIP)
+  const line = clean(a.LOC_ST_NBR) + ' ' + clean(a.LOC_STREET)
+  const printed = clean(a.PARCEL_ADDR)
+  check(
+    printed === line || (site.unit_identifier && printed === line + ' ' + clean(a.LOC_UNIT)),
+    'Conflicting parcel address or unit',
+  )
+  check(
+    Number.isFinite(geometry?.x) &&
+      Number.isFinite(geometry.y) &&
+      geometry.x > -73.8 &&
+      geometry.x < -73.4 &&
+      geometry.y > 40.5 &&
+      geometry.y < 41,
+    'Invalid Nassau centroid',
+  )
+  const tax = assessment(a.ROLL_YR, a.LAND_AV, a.TOTAL_AV, a.FULL_MARKET_VAL)
+  return { site, rows: [{ tax }], a, geometry }
+}
+export async function handler({ input, readCaptureBytes, writeJson, writeRelationship }) {
+  const captures = input.captures.captures
+  check(
+    captures.length === 1 && captures[0].name === 'assessment',
+    'Expected one assessment response',
+  )
+  const req = captures[0].request,
+    q = req.multiValueQueryString
+  const data = JSON.parse(readCaptureBytes('assessment').toString())
+  const id = data.features?.[0]?.attributes?.SWIS_PRINT_KEY_ID
+  const expected = query(id)
+  check(
+    req.method === 'GET' &&
+      req.url === url &&
+      req.body == null &&
+      q &&
+      Object.keys(q).length === Object.keys(expected).length &&
+      Object.entries(expected).every(
+        ([k, v]) => Array.isArray(q[k]) && q[k].length === 1 && q[k][0] === v[0],
+      ),
+    'Unexpected assessment request or parcel',
+  )
+  const { site, rows, a, geometry } = read(data, id)
+  const link = (type, from, to) =>
+    writeRelationship({ type, from, to, name: 'rel_' + from + '_' + to })
+  const source = 'source_http_request_assessment'
+  await writeJson(source, req)
+  await link('source_http_request_has_source_document', source, input.capture_documents.assessment)
+  async function emit(type, name, entity, edge) {
+    await writeJson(name, entity)
+    await link(type + '_has_source_http_request', name, source)
+    if (edge) await link('property_has_' + edge, 'property', name)
+  }
+  const property = {
+    parcel_identifier: id,
+    property_legal_description_text: null,
+    property_type: 'SingleFamily',
+    property_usage_type: 'Residential',
+  }
+  if (a.YR_BLT) {
+    check(
+      Number.isInteger(a.YR_BLT) && a.YR_BLT >= 1600 && a.YR_BLT <= a.ROLL_YR,
+      'Invalid year built',
+    )
+    property.property_structure_built_year = a.YR_BLT
+  }
+  if (a.SQFT_LIVING) {
+    check(Number.isSafeInteger(a.SQFT_LIVING) && a.SQFT_LIVING >= 10, 'Invalid living area')
+    property.livable_floor_area = String(a.SQFT_LIVING)
+  }
+  await emit('property', 'property', property)
+  await emit('normalized_address', 'normalized_address', site, 'address')
+  const original_url =
+    url +
+    '?' +
+    Object.entries(expected)
+      .map(
+        ([k, v]) =>
+          encodeURIComponent(k) +
+          '=' +
+          encodeURIComponent(v[0]).replaceAll("'", '%27').replaceAll('*', '%2A'),
+      )
+      .join('&')
+  await emit('file', 'file', { name: 'NYS ITS parcel centroid ' + id, original_url }, 'file')
+  const [, block, lot] = key(id).print.split('-')
+  const location = {
+    township: null,
+    range: null,
+    section: null,
+    block: block.replace(/\.$/, ''),
+    lot,
+  }
+  location.latitude = geometry.y
+  location.longitude = geometry.x
+  await emit('location', 'location', location, 'location')
+
+  // The Tax schema allows a single authority link. These are county assessments.
+  await emit(
+    'tax_authority',
+    'tax_authority',
+    {
+      authority_category: 'County',
+      authority_name: site.county_name,
+      authority_account_identifier: null,
+    },
+    'tax_authority',
+  )
+  for (const { tax } of rows) {
+    const name = 'tax_' + tax.tax_year
+    await emit('tax', name, tax, 'tax')
+    await link('tax_has_file', name, 'file')
+    await link('tax_has_authority', name, 'tax_authority')
+  }
+}
