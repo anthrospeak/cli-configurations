@@ -3,22 +3,10 @@ sources:
   services9:
     mode: direct
     host: services9.arcgis.com
-  bakerpa:
-    mode: direct
-    host: www.bakerpa.com
-  ca:
-    mode: list
-    host: ca.dep.state.fl.us
 datasets:
   services9:
     sources:
     - services9
-  bakerpa:
-    sources:
-    - bakerpa
-  ca:
-    sources:
-    - ca
 transforms:
   county_services9:
     dataset: services9
@@ -26,23 +14,10 @@ transforms:
     dataset: services9
   tax_services9:
     dataset: services9
-  county_bakerpa:
-    dataset: bakerpa
-  sales_history_bakerpa:
-    dataset: bakerpa
-  tax_bakerpa:
-    dataset: bakerpa
-  property_improvement_ca:
-    dataset: ca
 publications:
   County:
   - county_services9
-  - county_bakerpa
   Sales History:
   - sales_history_services9
-  - sales_history_bakerpa
   Tax:
   - tax_services9
-  - tax_bakerpa
-  Property Improvement:
-  - property_improvement_ca
