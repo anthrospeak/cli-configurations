@@ -3,23 +3,13 @@ sources:
   services1:
     mode: direct
     host: services1.arcgis.com
-  cms3:
-    mode: list
-    host: cms3.revize.com
 datasets:
   services1:
     sources:
     - services1
-  cms3:
-    sources:
-    - cms3
 transforms:
   county_services1:
     dataset: services1
-  property_improvement_cms3:
-    dataset: cms3
 publications:
   County:
   - county_services1
-  Property Improvement:
-  - property_improvement_cms3

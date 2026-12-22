@@ -9,6 +9,9 @@ sources:
   permits_services5:
     mode: list
     host: services5.arcgis.com
+  permits_services5_current:
+    mode: list
+    host: services5.arcgis.com
 datasets:
   parcels:
     sources: [assessor]
@@ -16,6 +19,8 @@ datasets:
     sources: [permits_services1]
   permits_services5:
     sources: [permits_services5]
+  permits_services5_current:
+    sources: [permits_services5_current]
 transforms:
   county:
     dataset: parcels
@@ -27,8 +32,10 @@ transforms:
     dataset: permits_services1
   permits_services5:
     dataset: permits_services5
+  permits_services5_current:
+    dataset: permits_services5_current
 publications:
   County: [county]
   Tax: [tax]
   Sales History: [sales_history]
-  Property Improvement: [permits_services1, permits_services5]
+  Property Improvement: [permits_services1, permits_services5, permits_services5_current]
