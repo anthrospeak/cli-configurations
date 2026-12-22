@@ -1,3 +1,10 @@
+const projection = {
+  Parcels:
+    'PIN,PARCELNB,SUBNAME,STREETNO,STREETDIR,STREETNAME,STREETSUF,STREETPOSTDIR,STREETALP,LOCCITY,LOCZIP,CONCATADDR1,CONCATADDR2,LEGAL',
+  Addresses: 'PIN,PARCELNB,St_Num,St_Dir,St_Name,St_Type,Unit,MH_Space,ADDR_FULL',
+  Property_Sales: 'pin,parcelnb,recptno,book,page,deedtype,saledt,salep',
+};
+
 const clean = (v) =>
   String(v ?? '')
     .replace(/\s+/g, ' ')
@@ -31,7 +38,13 @@ function street(v) {
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const requests = new Map();
   for (const { name, request } of input.captures.captures) {
-    if (requests.has(name)) throw Error('Repeated capture');
+    if (
+      !['parcels', 'addresses', 'property-sales', 'receptions'].includes(name) ||
+      request.method !== 'GET' ||
+      Object.keys(request).length !== 3 ||
+      !request.multiValueQueryString
+    )
+      throw invalidSourceRecord;
     requests.set(name, request);
     await writeJson('source_http_request_' + name.replace(/-/g, '_'), request);
   }
@@ -58,19 +71,35 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const key = layer.toLowerCase().replace(/_/g, '-');
     const req = requests.get(key);
     const field = 'PARCELNB';
+    const hasGeometry = layer !== 'Property_Sales';
+    const query = req?.multiValueQueryString;
     if (
       req?.url !==
         'https://services3.arcgis.com/4PNQOtAivErR7nbT/ArcGIS/rest/services/' +
           layer +
           '/FeatureServer/0/query' ||
-      req.multiValueQueryString.where.join() !== field + "='" + id + "'"
+      Object.keys(query).length !== (hasGeometry ? 5 : 4) ||
+      query.f?.join() !== 'json' ||
+      query.outFields?.join() !== projection[layer] ||
+      query.returnGeometry?.join() !== String(hasGeometry) ||
+      (hasGeometry && query.outSR?.join() !== '4326') ||
+      query.where?.join() !== field + "='" + id + "'"
     )
       throw invalidSourceRecord;
     const data = JSON.parse(await readCapture(key));
     if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
       throw invalidSourceRecord;
+    const fields = new Set(projection[layer].split(','));
+    if (
+      data.fields?.some((f) => !fields.has(f.name)) ||
+      (hasGeometry && data.spatialReference?.wkid !== 4326)
+    )
+      throw invalidSourceRecord;
     return data.features.map(({ attributes: a, geometry }) => {
       if (
+        !a ||
+        Object.keys(a).length !== fields.size ||
+        Object.keys(a).some((k) => !fields.has(k)) ||
         (a[field] ?? a.parcelnb) !== id ||
         (a.PIN ?? a.pin) !== id.slice(1) ||
         (a.PARCELNB != null && a.parcelnb != null && a.PARCELNB !== a.parcelnb) ||
@@ -82,10 +111,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
   const parcels = await gis('Parcels'),
     points = await gis('Addresses');
-  if (parcels.length !== 1 || points.length !== 1) throw Error('Ambiguous parcel or situs');
+  if (parcels.length !== 1 || points.length !== 1) throw invalidSourceRecord;
   const [p] = parcels,
     [point] = points;
-  const account = point.Acct_Nb;
   const line = clean(
     [p.STREETNO, p.STREETDIR, p.STREETNAME, p.STREETSUF, p.STREETPOSTDIR].join(' '),
   );
@@ -97,9 +125,8 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       ['St_Type', 'STREETSUF'],
     ].some(([a, b]) => upper(point[a]) !== upper(p[b]))
   )
-    throw Error('Situs components disagree');
+    throw invalidSourceRecord;
   if (
-    !/^R\d+$/.test(account) ||
     !/^[1-9]\d*$/.test(clean(p.STREETNO)) ||
     !/[A-Z]/.test(upper(p.STREETNAME)) ||
     !clean(p.STREETSUF) ||
@@ -147,9 +174,9 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     throw invalidSourceRecord;
 
   const legal = upper(p.LEGAL);
-  const { x, y } = point.geometry;
-  if (!(x >= -106 && x <= -103 && y >= 39 && y <= 41))
-    throw Error('Expected Colorado address point');
+  const { x, y } = point.geometry ?? {};
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !(x >= -106 && x <= -103 && y >= 39 && y <= 41))
+    throw invalidSourceRecord;
   await entity(
     'location',
     {
@@ -170,10 +197,11 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
 
   const sales = await gis('Property_Sales');
-  const docs = sales.map((r) => r.recptno).filter(Boolean);
+  const docs = sales.map((r) => r.recptno);
   if (
+    docs.some((d) => typeof d !== 'string' || !/^[A-Z0-9-]+$/.test(d)) ||
     new Set(docs).size !== docs.length ||
-    new Set(sales.map((r) => r.OBJECTID)).size !== sales.length
+    requests.has('receptions') !== docs.length > 0
   )
     throw invalidSourceRecord;
   const counts = new Map();
@@ -183,6 +211,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     const where = 'recptno IN (' + docs.map((d) => "'" + d + "'").join(',') + ')';
     if (
       lookup.error ||
+      !Array.isArray(lookup.features) ||
+      Object.keys(query).length !== 5 ||
+      query.f?.join() !== 'json' ||
+      query.returnGeometry?.join() !== 'false' ||
       lookup.exceededTransferLimit ||
       requests.get('receptions').url !== requests.get('property-sales').url ||
       query.where?.join() !== where ||
@@ -199,29 +231,32 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
       throw invalidSourceRecord;
     for (const { attributes: r } of lookup.features) {
       if (
+        !r ||
+        Object.keys(r).length !== 2 ||
         !docs.includes(r.recptno) ||
         counts.has(r.recptno) ||
         !Number.isSafeInteger(r.parcels) ||
         r.parcels < 1
       )
-        throw Error('Ambiguous reception lookup');
+        throw invalidSourceRecord;
       counts.set(r.recptno, r.parcels);
     }
   }
-  sales.sort((a, b) => b.saledt - a.saledt || b.OBJECTID - a.OBJECTID);
+  sales.sort((a, b) => b.saledt - a.saledt || (a.recptno < b.recptno ? 1 : -1));
   async function writeSale(r, index) {
     if (
-      r.accountno !== account ||
-      !Number.isFinite(r.saledt) ||
+      [r.book, r.page, r.deedtype].some((v) => v != null && typeof v !== 'string') ||
+      !Number.isSafeInteger(r.saledt) ||
+      !Number.isFinite(new Date(r.saledt).getTime()) ||
       (r.salep != null && (!Number.isFinite(r.salep) || r.salep < 0)) ||
-      (r.recptno && !counts.has(r.recptno))
+      !counts.has(r.recptno)
     )
-      throw Error('Unmatched sale or missing sale date');
+      throw invalidSourceRecord;
     const value = { ownership_transfer_date: new Date(r.saledt).toISOString().slice(0, 10) };
     if (counts.get(r.recptno) === 1 && Number.isFinite(r.salep) && r.salep >= 0)
       value.purchase_price_amount = r.salep;
     const name = 'sales_history_' + (index + 1);
-    await entity(name, value, 'property-sales', ...(r.recptno ? ['receptions'] : []));
+    await entity(name, value, 'property-sales', 'receptions');
     return name;
   }
 
@@ -233,19 +268,23 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   for (const [i, r] of sales.entries()) {
     const sale = await writeSale(r, i);
     const file = 'file_' + (i + 1);
-    const selection = r.recptno
-      ? 'where=parcelnb%3D%27' +
-        id +
-        '%27%20AND%20recptno%3D%27' +
-        encodeURIComponent(r.recptno) +
-        '%27'
-      : 'objectIds=' + r.OBJECTID;
+    const selection =
+      'where=parcelnb%3D%27' +
+      id +
+      '%27%20AND%20recptno%3D%27' +
+      encodeURIComponent(r.recptno) +
+      '%27';
     await entity(
       file,
       {
-        name: 'Adams County transfer ' + (r.recptno || r.OBJECTID),
+        name: 'Adams County transfer ' + r.recptno,
         original_url:
-          requests.get('property-sales').url + '?' + selection + '&outFields=%2A&f=json',
+          requests.get('property-sales').url +
+          '?' +
+          selection +
+          '&outFields=' +
+          encodeURIComponent(projection.Property_Sales) +
+          '&returnGeometry=false&f=json',
       },
       'property-sales',
     );
@@ -257,35 +296,37 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }
 }
 
-const invalidSourceRecord = Symbol("invalidSourceRecord")
-const noPublishedTransfer = Symbol("noPublishedTransfer")
+const invalidSourceRecord = Symbol('invalidSourceRecord');
+const noPublishedTransfer = Symbol('noPublishedTransfer');
 
 export async function handler(context) {
-  const archive = context.input?.captures
-  if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT')
-  if (!archive.captures.length) return context.reject('MISSING_CAPTURE')
-  if (archive.captures.some(c => !c?.name || !c.request) ||
-      new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
-    return context.reject('INVALID_CAPTURE_METADATA')
+  const archive = context.input?.captures;
+  if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT');
+  if (!archive.captures.length) return context.reject('MISSING_CAPTURE');
+  if (
+    archive.captures.some((c) => !c?.name || !c.request) ||
+    new Set(archive.captures.map((c) => c.name)).size !== archive.captures.length
+  ) {
+    return context.reject('INVALID_CAPTURE_METADATA');
   }
-  // Other consumers use these captures from the same unchanged source archive.
-  const other = new Set(["property-improvements","property-values"])
-  const captures = archive.captures.filter(capture => !other.has(capture.name.replace(/\d+/g, '#')))
-  if (!captures.length) return context.reject('MISSING_REQUIRED_CAPTURE')
-  const input = { ...context.input, captures: { ...archive, captures } }
-
+  const input = context.input;
   // Validate the complete record before any host writes. Host failures propagate.
-  const pending = []
+  const pending = [];
   try {
     await mapPreparedRecord({
-      ...context, input,
-      writeJson: (...args) => { pending.push(['writeJson', args]) },
-      writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
-    })
+      ...context,
+      input,
+      writeJson: (...args) => {
+        pending.push(['writeJson', args]);
+      },
+      writeRelationship: (...args) => {
+        pending.push(['writeRelationship', args]);
+      },
+    });
   } catch (error) {
-    if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE')
-    if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE')
-    throw error
+    if (error === noPublishedTransfer) return context.skip('NO_QUALIFYING_SALE');
+    if (error === invalidSourceRecord) return context.reject('INVALID_SOURCE_EVIDENCE');
+    throw error;
   }
-  for (const [method, args] of pending) await context[method](...args)
+  for (const [method, args] of pending) await context[method](...args);
 }
