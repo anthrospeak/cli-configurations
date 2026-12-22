@@ -29,21 +29,34 @@ function address(number, pre, name, type, post, unit, city, zip) {
 
 // Ada County Assessor, Parcel Boundaries. Attribute definitions in GISUserGuide_PUBLICac.pdf, p. 4.
 const endpoint = 'https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Parcels/FeatureServer/5/query'
+// AdaCountyGIS item c3c3a02008e7433a860938d693eba7b0 (CC0). Only request the fields used here.
+const fields = [
+  'OBJECTID', 'PARCEL', 'PROPYEAR', 'PROPCODE', 'ADDRESS', 'PROPADDNUM', 'PROPPREDIR',
+  'PROPSTNM', 'PROPSTTYPE', 'PROPPOST', 'PROPUNIT', 'PROPUNUM', 'CITY_STATE',
+  'LEGAL1', 'LEGAL2', 'LEGAL3', 'LEGAL4', 'LEGAL5', 'ZONING', 'TOTALVALUE',
+  'HOMEEXEMPT', 'ACRES', 'SECTION', 'SUBNM',
+]
 function query(id) {
   if (typeof id !== 'string' || !/^[A-Z](?!0{10}$)\d{10}$/.test(id)) throw invalidSourceRecord;
-  return {where:["PARCEL='" + id + "'"], outFields:['*'], returnGeometry:['true'], outSR:['4326'], f:['json']}
+  return {where:["PARCEL='" + id + "'"], outFields:[fields.join(',')], returnGeometry:['true'], outSR:['4326'], f:['json']}
 }
 function parcel(data) {
   if (data.error || data.exceededTransferLimit || !Array.isArray(data.features) || !data.features.length ||
       data.geometryType !== 'esriGeometryPolygon' || data.spatialReference?.wkid !== 4326)
     throw invalidSourceRecord;
+  if (!Array.isArray(data.fields) || data.fields.length !== fields.length ||
+      data.fields.some(field => !fields.includes(field?.name)) ||
+      Object.keys(data.fieldAliases || {}).some(key => !fields.includes(key)))
+    throw invalidSourceRecord
   const a = data.features[0].attributes, ids = new Set()
   // Condo interests can span separate mapped footprints, e.g. dwelling and garage.
   // All non-geometric attributes must establish exactly one parcel assessment.
   for (const {attributes:b} of data.features) {
+    if (!b || Object.keys(b).length !== fields.length || !fields.every(key => Object.hasOwn(b, key)))
+      throw invalidSourceRecord
     if (!Number.isSafeInteger(b.OBJECTID) || ids.has(b.OBJECTID) ||
-        Object.keys({...a,...b}).some(k => !['OBJECTID','Shape__Area','Shape__Length'].includes(k) && a[k] !== b[k]))
-      throw Error('Conflicting parcel features')
+        fields.some(k => k !== 'OBJECTID' && a[k] !== b[k]))
+      throw invalidSourceRecord;
     ids.add(b.OBJECTID)
   }
   const parts = [a.PROPADDNUM,a.PROPPREDIR,a.PROPSTNM,a.PROPSTTYPE,a.PROPPOST,a.PROPUNIT,a.PROPUNUM].map(clean)
@@ -92,6 +105,8 @@ async function mapPreparedRecord(ctx) {
   if (captures.length !== 1) throw invalidSourceRecord;
   const data = JSON.parse(await ctx.readCapture('parcel'))
   const {a, site} = parcel(data)
+  const requested = ctx.input.captures.request_identifier
+  if (requested != null && requested !== a.PARCEL) throw invalidSourceRecord;
   checkRequest(captures[0], 'parcel', query(a.PARCEL))
   const {entity,link} = await writer(ctx, captures[0], 'Ada County parcel assessment ' + a.PARCEL)
   const legal = [a.LEGAL1,a.LEGAL2,a.LEGAL3,a.LEGAL4,a.LEGAL5].map(x => (x ?? '').trim()).filter(Boolean).join(' ')

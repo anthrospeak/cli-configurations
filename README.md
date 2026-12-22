@@ -30,6 +30,7 @@ Key contract rules:
 - **Explicit offline assembly**: Datasets combining two or more complementary sources must declare `assemble: <assembler_id>` pointing to an offline `assemblers/<assembler_id>/handler.js` (also optional for splitting a single `bulk` file). No network calls, no implicit matching of independent CSVs, no fabricated data; preserve identifier strings and capture provenance.
 - **One archive per transform, many transforms per publication**: Each transform reads one prepared dataset archive offline and feeds exactly one canonical publication group (honoring spaces such as `Sales History` and `Property Improvement`). Multiple independent transforms may feed the same canonical publication group.
 - **No fallbacks or alternates**: Every declared source and dataset must be reachable from a publication; no fallback/alternate sources are allowed.
+- **Optional packed record identities**: A manifest may declare top-level `publication_identities` mapping exact declared publication group labels (for example, `County`, `Sales History`) to ordered non-empty lists of distinct, case-sensitive ASCII entity field names (`[A-Za-z0-9_]{1,128}`) for incremental CAR building. Existing legacy counties and Manifest v1 counties without `publication_identities` remain valid and untouched; see [docs/manifest-v1-contract.md](docs/manifest-v1-contract.md) for packed identity semantics and safe rollout ordering.
 - **Legacy coexistence**: Legacy data group folders (`County`, `Tax`, `Sales_History`, `Property_Improvement`, `Mortgage`) may coexist alongside `manifest.yaml` during migration.
 
 ## Author and PR guidelines
@@ -47,6 +48,7 @@ With [`uv`](https://docs.astral.sh/uv/):
 uv run scripts/verify-manifest-v1.py
 uv run scripts/validate-states-manifests.py
 uv run tests/test_validate_states_manifests.py -v
+uv run tests/test_publication_identities.py -v
 ```
 
 Or with Python + `pip`:

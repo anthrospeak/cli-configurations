@@ -29,20 +29,33 @@ function address(number, pre, name, type, post, unit, city, zip) {
 
 // Ada County Assessor, Parcel Boundaries. Attribute definitions in GISUserGuide_PUBLICac.pdf, p. 4.
 const endpoint = 'https://services2.arcgis.com/dgGjZc6xAH5m5JyP/arcgis/rest/services/Parcels/FeatureServer/5/query'
+// AdaCountyGIS item c3c3a02008e7433a860938d693eba7b0 (CC0). Only request the fields used here.
+const fields = [
+  'OBJECTID', 'PARCEL', 'PROPYEAR', 'PROPCODE', 'ADDRESS', 'PROPADDNUM', 'PROPPREDIR',
+  'PROPSTNM', 'PROPSTTYPE', 'PROPPOST', 'PROPUNIT', 'PROPUNUM', 'CITY_STATE',
+  'LEGAL1', 'LEGAL2', 'LEGAL3', 'LEGAL4', 'LEGAL5', 'ZONING', 'TOTALVALUE',
+  'HOMEEXEMPT', 'ACRES', 'SECTION', 'SUBNM',
+]
 function query(id) {
   if (typeof id !== 'string' || !/^[A-Z](?!0{10}$)\d{10}$/.test(id)) throw Error('Expected an Ada parcel number')
-  return {where:["PARCEL='" + id + "'"], outFields:['*'], returnGeometry:['true'], outSR:['4326'], f:['json']}
+  return {where:["PARCEL='" + id + "'"], outFields:[fields.join(',')], returnGeometry:['true'], outSR:['4326'], f:['json']}
 }
 function parcel(data) {
   if (data.error || data.exceededTransferLimit || !Array.isArray(data.features) || !data.features.length ||
       data.geometryType !== 'esriGeometryPolygon' || data.spatialReference?.wkid !== 4326)
     throw Error('Missing or incomplete parcel response')
+  if (!Array.isArray(data.fields) || data.fields.length !== fields.length ||
+      data.fields.some(field => !fields.includes(field?.name)) ||
+      Object.keys(data.fieldAliases || {}).some(key => !fields.includes(key)))
+    throw Error('Unexpected parcel fields')
   const a = data.features[0].attributes, ids = new Set()
   // Condo interests can span separate mapped footprints, e.g. dwelling and garage.
   // All non-geometric attributes must establish exactly one parcel assessment.
   for (const {attributes:b} of data.features) {
+    if (!b || Object.keys(b).length !== fields.length || !fields.every(key => Object.hasOwn(b, key)))
+      throw Error('Unexpected parcel fields')
     if (!Number.isSafeInteger(b.OBJECTID) || ids.has(b.OBJECTID) ||
-        Object.keys({...a,...b}).some(k => !['OBJECTID','Shape__Area','Shape__Length'].includes(k) && a[k] !== b[k]))
+        fields.some(k => k !== 'OBJECTID' && a[k] !== b[k]))
       throw Error('Conflicting parcel features')
     ids.add(b.OBJECTID)
   }
