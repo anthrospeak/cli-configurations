@@ -1,0 +1,31 @@
+version: 1
+sources:
+  data:
+    mode: direct
+    host: data.ny.gov
+  nysgeohub:
+    mode: direct
+    host: nysgeohub.ny.gov
+datasets:
+  data:
+    sources:
+    - data
+  nysgeohub:
+    sources:
+    - nysgeohub
+transforms:
+  county_data:
+    dataset: data
+  tax_data:
+    dataset: data
+  county_nysgeohub:
+    dataset: nysgeohub
+  tax_nysgeohub:
+    dataset: nysgeohub
+publications:
+  County:
+  - county_data
+  - county_nysgeohub
+  Tax:
+  - tax_data
+  - tax_nysgeohub

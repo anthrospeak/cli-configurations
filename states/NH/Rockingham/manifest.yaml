@@ -1,15 +1,19 @@
 version: 1
 sources:
-  mosaic: {mode: direct, host: nhgeodata.unh.edu}
-  stratham: {mode: direct, host: services3.arcgis.com}
+  stratham:
+    mode: direct
+    host: services3.arcgis.com
 datasets:
-  parcels: {sources: [mosaic]}
-  assessments: {sources: [stratham]}
+  assessments:
+    sources:
+    - stratham
 transforms:
-  county: {dataset: parcels}
-  tax: {dataset: assessments}
-  sales: {dataset: assessments}
+  tax:
+    dataset: assessments
+  sales:
+    dataset: assessments
 publications:
-  County: [county]
-  Tax: [tax]
-  Sales History: [sales]
+  Tax:
+  - tax
+  Sales History:
+  - sales
