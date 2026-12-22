@@ -3,33 +3,13 @@ sources:
   services8:
     mode: direct
     host: services8.arcgis.com
-  jacksoncountyga_energovweb:
-    mode: list
-    host: jacksoncountyga-energovweb.tylerhost.net
-  datasets_server:
-    mode: direct
-    host: datasets-server.huggingface.co
 datasets:
   services8:
     sources:
     - services8
-  jacksoncountyga_energovweb:
-    sources:
-    - jacksoncountyga_energovweb
-  datasets_server:
-    sources:
-    - datasets_server
 transforms:
   county_services8:
     dataset: services8
-  property_improvement_jacksoncountyga_energovweb:
-    dataset: jacksoncountyga_energovweb
-  sales_history_datasets_server:
-    dataset: datasets_server
 publications:
   County:
   - county_services8
-  Property Improvement:
-  - property_improvement_jacksoncountyga_energovweb
-  Sales History:
-  - sales_history_datasets_server
