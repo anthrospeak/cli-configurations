@@ -1,5 +1,81 @@
 const url =
   'https://services3.arcgis.com/4LOAHoFXfea6Y3Et/arcgis/rest/services/Parcel_Information/FeatureServer/1/query'
+// Request parcel and assessment fields explicitly to exclude GIS editor accounts.
+const parcelFields = [
+  'OBJECTID',
+  'Name',
+  'ParcelSubtype',
+  'CreatedByRecord',
+  'RetiredByRecord',
+  'StatedArea',
+  'StatedAreaUnit',
+  'CalculatedArea',
+  'MiscloseRatio',
+  'MiscloseDistance',
+  'IsSeed',
+  'create_date',
+  'last_edited_date',
+  'GlobalID',
+  'PropertyID',
+  'parcel_id',
+  'FloorDesignator',
+  'ZDesignator',
+  'FloorName',
+  'InstrumentNo',
+  'CartogNote',
+  'CloakedParcel',
+  'Counter',
+  'VALIDATIONSTATUS',
+  'CID',
+  'TDD',
+  'TIFproject',
+  'TIFdistrict',
+  'School',
+  'TCA',
+  'RecordName',
+  'SquareFootage',
+  'Fire',
+  'Water',
+  'created_date',
+  'Status',
+  'Acres',
+  'LIBRARY',
+  'PID',
+  'NID',
+  'X',
+  'Y',
+  'RetiredRecord',
+  'Direction',
+  'OBJECTID_1',
+  'PARID',
+  'PARCEL_ADDRESS',
+  'TAXYR',
+  'OWNER_NAMES',
+  'HIDENAME',
+  'OWNER_ADDRESS',
+  'LUC',
+  'LUC_DESC',
+  'TAXDIST',
+  'LEGDESC',
+  'ACRES_1',
+  'RMBED',
+  'SFLA',
+  'FULL_BATH',
+  'HALF_BATH',
+  'CDU',
+  'GRADE',
+  'YRBLT',
+  'EFFYR',
+  'YRREMOD',
+  'MKTVAL',
+  'TAXVAL',
+  'ASDVAL',
+  'TOT_RES',
+  'EXCODES',
+  'PARCEL_HASH',
+  'Shape__Area',
+  'Shape__Length',
+]
 const where = (id) => "PARID='" + id + "'"
 function check(data, id) {
   if (
@@ -17,6 +93,8 @@ function check(data, id) {
     a.Name?.replaceAll('-', '') !== id
   )
     throw Error('Parcel identifiers disagree')
+  if (Object.keys(a).some((field) => !parcelFields.includes(field)))
+    throw Error('Unexpected Jackson parcel field')
   if (
     a.CloakedParcel !== 0 ||
     a.HIDENAME !== 'N' ||
@@ -43,7 +121,7 @@ async function acquireParcel({ input, params, tools }) {
     url,
     multiValueQueryString: {
       where: [where(input.parcel_id)],
-      outFields: ['*'],
+      outFields: [parcelFields.join(',')],
       returnGeometry: ['false'],
       returnCentroid: ['true'],
       outSR: ['4326'],
