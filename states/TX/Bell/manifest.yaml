@@ -1,0 +1,19 @@
+version: 1
+sources:
+  services7:
+    mode: direct
+    host: services7.arcgis.com
+datasets:
+  services7:
+    sources:
+    - services7
+transforms:
+  sales_history_services7:
+    dataset: services7
+  tax_services7:
+    dataset: services7
+publications:
+  Sales History:
+  - sales_history_services7
+  Tax:
+  - tax_services7
