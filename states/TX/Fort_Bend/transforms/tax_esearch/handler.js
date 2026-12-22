@@ -108,9 +108,13 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   if (!year || ['GITitle', 'EETitle'].some(key => field(key).slice(0, 4) !== String(year)) ||
       numeric(field('PropertyValueHeader')) !== numeric(field('VITotalAssessedValueRP')))
     throw invalidSourceRecord;
+  // CAD opens the next roll year before it has values: the header and every value cell read "N/A".
+  // Such a year is not an assessment. Publish the earlier years from the history table only.
+  const unpublished = ['PropertyValueHeader', 'VITotalImprovementMV', 'VITotalLandMV', 'VITotalMV', 'VIAgUse',
+    'VITotalAppraisedValue', 'VIHomesteadCapLoss', 'VITotalAssessedValueRP'].every(key => field(key) === 'N/A')
   const values = [
-    [String(year), field('VITotalImprovementMV'), field('VITotalLandMV'), field('VITotalMV'),
-      '', field('VIAgUse'), '', '', field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')],
+    ...unpublished ? [] : [[String(year), field('VITotalImprovementMV'), field('VITotalLandMV'), field('VITotalMV'),
+      '', field('VIAgUse'), '', '', field('VITotalAppraisedValue'), field('VIHomesteadCapLoss'), '', field('VITotalAssessedValueRP')]],
     ...rows('tblValueHistoryDataRP'),
   ]
   const districts = rows('divEntitiesAndExemptionsData').map(([label, code, exemption, taxable]) => {
@@ -123,6 +127,10 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
   }).filter(d => d.name && d.key !== 'CAD')
   if (new Set(districts.map(d => d.key)).size !== districts.length ||
       new Set(values.map(row => row[0])).size !== values.length)
+    throw invalidSourceRecord;
+  if (!values.length) throw invalidSourceRecord;
+  if (unpublished && (values.some(row => Number(row[0]) >= year) ||
+      districts.some(d => d.exemption != null || d.taxable != null)))
     throw invalidSourceRecord;
   for (const row of values) {
     if (!/^\d{4}$/.test(row[0]) || row.length !== 12 || [1, 2, 3, 11].some(i => numeric(row[i]) == null || numeric(row[i]) < 0)) throw invalidSourceRecord;
@@ -162,7 +170,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     // those edges. County has the full jurisdiction-to-value relationships.
     if (d.category === 'County') {
       await link('property_has_tax_authority', 'property', authority)
-      await link('tax_has_authority', 'tax_' + year, authority)
+      if (!unpublished) await link('tax_has_authority', 'tax_' + year, authority)
     }
     if (d.exemption != null) {
       const relief = await entity('tax_exemption', exemption, 'tax_exemption_' + (i + 1))
