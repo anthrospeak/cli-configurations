@@ -1,5 +1,24 @@
 const base =
   'https://services5.arcgis.com/OVFGXfRTCVcPwl55/arcgis/rest/services/BarrowParcelswOwner_Project/FeatureServer/'
+// Request parcel evidence explicitly. Keep staff accounts and emergency tracking IDs out of captures.
+const fields = {
+  situs: [
+    'OBJECTID,DateUpdate,Effective,Expire,Country,State,County,AddCode,Inc_Muni',
+    'Uninc_Comm,Nbrhd_Comm,AddNum_Pre,Add_Number,AddNum_Suf,St_PreMod,St_PreDir',
+    'St_PreTyp,St_PreSep,St_Name,St_PosTyp,St_PosDir,St_PosMod,Post_Comm,Post_Code',
+    'Building,Floor,Unit,Room,Seat,Addtl_Loc,LandmkName,Place_Type,Placement,Long,Lat',
+    'StrFullNam,StrFullAdd,Source,UnitType,Parcel_ID,Unique_ID,Place_Name',
+  ].join(','),
+  parcel: [
+    'OBJECTID,Parcel_no,Map_no,REALKEY,PARCEL_NO_1,LASTNAME,ADDRESS1,ADDRESS2,ADDRESS3',
+    'CITY,STATE,ZIP,Shape__Area,Shape__Length',
+  ].join(','),
+  zoning: [
+    'OBJECTID,Parcel_no,Zone,Case_No,Link,ReZone_Act,ReZone_Dat,Setbacks',
+    'Zone_Descr,Principal_,Shape_Leng,Shape__Area,Shape__Length',
+  ].join(','),
+}
+
 async function acquireParcel({ input, params = {}, tools }) {
   if (
     !input ||
@@ -16,12 +35,13 @@ async function acquireParcel({ input, params = {}, tools }) {
     ['parcel', 1, 'Parcel_no'],
     ['zoning', 14, 'Parcel_no'],
   ]) {
+    const expected = new Set(fields[name].split(','))
     const response = await tools.http.request({
       method: 'GET',
       url: base + layer + '/query',
       multiValueQueryString: {
         where: [field + "='" + id + "'"],
-        outFields: ['*'],
+        outFields: [fields[name]],
         outSR: ['4326'],
         returnGeometry: [String(layer !== 14)],
         f: ['json'],
@@ -35,6 +55,10 @@ async function acquireParcel({ input, params = {}, tools }) {
       data.exceededTransferLimit ||
       data.features?.length !== 1 ||
       a?.[field] !== id ||
+      Object.keys(a).length !== expected.size ||
+      Object.keys(a).some((key) => !expected.has(key)) ||
+      !Array.isArray(data.fields) ||
+      data.fields.some((column) => !expected.has(column.name)) ||
       (layer === 1 && (a.PARCEL_NO_1 !== id || a.Map_no.trim() !== m[1]))
     )
       throw Error('Missing, conflicting or ambiguous ' + name)
