@@ -1,50 +1,19 @@
 version: 1
 sources:
-  iswdataclient:
-    mode: direct
-    host: iswdataclient.azurewebsites.net
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
   services:
     mode: direct
     host: services.arcgis.com
 datasets:
-  iswdataclient:
-    sources:
-    - iswdataclient
-  realestatedataset:
-    sources:
-    - realestatedataset
   services:
     sources:
     - services
 transforms:
-  county_iswdataclient:
-    dataset: iswdataclient
-  tax_iswdataclient:
-    dataset: iswdataclient
-  sales_history_iswdataclient:
-    dataset: iswdataclient
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
-  county_services:
+  tax_services:
     dataset: services
   sales_history_services:
     dataset: services
-  tax_services:
-    dataset: services
 publications:
-  County:
-  - county_iswdataclient
-  - county_realestatedataset
-  - county_services
   Tax:
-  - tax_iswdataclient
   - tax_services
   Sales History:
-  - sales_history_iswdataclient
-  - sales_history_realestatedataset
   - sales_history_services

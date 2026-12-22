@@ -1,0 +1,23 @@
+version: 1
+sources:
+  centerville:
+    mode: direct
+    host: services.arcgis.com
+datasets:
+  buffer:
+    sources:
+    - centerville
+transforms:
+  dwelling:
+    dataset: buffer
+  tax:
+    dataset: buffer
+  sales:
+    dataset: buffer
+publications:
+  County:
+  - dwelling
+  Tax:
+  - tax
+  Sales History:
+  - sales
