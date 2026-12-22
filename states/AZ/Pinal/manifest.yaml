@@ -1,12 +1,20 @@
 version: 1
 sources:
+  monthly_reports:
+    mode: list
+    host: www.pinal.gov
   assessor:
     mode: direct
     host: app1.pinal.gov
 datasets:
+  permits:
+    sources: [monthly_reports]
+    assemble: split_permits
   parcels:
     sources: [assessor]
 transforms:
+  permit:
+    dataset: permits
   property:
     dataset: parcels
   taxes:
@@ -14,6 +22,7 @@ transforms:
   sales:
     dataset: parcels
 publications:
+  Property Improvement: [permit]
   County: [property]
   Tax: [taxes]
   Sales History: [sales]
