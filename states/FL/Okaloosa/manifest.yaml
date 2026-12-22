@@ -3,22 +3,10 @@ sources:
   services9:
     mode: direct
     host: services9.arcgis.com
-  okaloosacountyfl_web:
-    mode: list
-    host: okaloosacountyfl-web.tylerhost.net
-  energovweb:
-    mode: list
-    host: energovweb.myokaloosa.com
 datasets:
   services9:
     sources:
     - services9
-  okaloosacountyfl_web:
-    sources:
-    - okaloosacountyfl_web
-  energovweb:
-    sources:
-    - energovweb
 transforms:
   county_services9:
     dataset: services9
@@ -26,10 +14,6 @@ transforms:
     dataset: services9
   tax_services9:
     dataset: services9
-  mortgage_okaloosacountyfl_web:
-    dataset: okaloosacountyfl_web
-  property_improvement_energovweb:
-    dataset: energovweb
 publications:
   County:
   - county_services9
@@ -37,7 +21,3 @@ publications:
   - sales_history_services9
   Tax:
   - tax_services9
-  Mortgage:
-  - mortgage_okaloosacountyfl_web
-  Property Improvement:
-  - property_improvement_energovweb

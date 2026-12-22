@@ -1,0 +1,15 @@
+version: 1
+sources:
+  gis:
+    mode: direct
+    host: services.arcgis.com
+datasets:
+  sites:
+    sources:
+    - gis
+transforms:
+  county:
+    dataset: sites
+publications:
+  County:
+  - county

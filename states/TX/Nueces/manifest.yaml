@@ -1,0 +1,15 @@
+version: 1
+sources:
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+datasets:
+  services6:
+    sources:
+    - services6
+transforms:
+  tax_services6:
+    dataset: services6
+publications:
+  Tax:
+  - tax_services6
