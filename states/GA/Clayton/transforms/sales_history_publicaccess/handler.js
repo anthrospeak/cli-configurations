@@ -247,11 +247,16 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
     })
     .sort((a, b) => (a.day === b.day ? b.key.localeCompare(a.key) : b.day.localeCompare(a.day)))
   const latest = fields('APPEAL_SALE_INFO')
-  const day = date(latest['Latest Sale Date']),
-    price = number(latest['Sale Price'])
-  if (sales[0].day !== day || sales.filter((s) => s.day === day && s.price === price).length !== 1)
-    throw invalidSourceRecord;
-  const latestIndex = sales.findIndex((s) => s.day === day && s.price === price)
+  // The portal may leave the summary blank even with dated CSV instruments.
+  // Keep ties ambiguous unless the supplied summary selects one instrument.
+  if (!Object.prototype.hasOwnProperty.call(latest, 'Latest Sale Date')) throw invalidSourceRecord
+  const day = date(latest['Latest Sale Date'])
+  const price = number(latest['Sale Price'])
+  const newest = sales[0].day
+  if (day && day !== newest) throw invalidSourceRecord
+  const matches = sales.filter((s) => s.day === newest && (price === null || s.price === price))
+  if (matches.length !== 1) throw invalidSourceRecord
+  const latestIndex = sales.indexOf(matches[0])
   if (latestIndex > 0) sales.unshift(...sales.splice(latestIndex, 1))
   await emit(
     'file',
@@ -279,7 +284,7 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
       name,
       facts,
       'transfers',
-      ...(s.day === day && s.price === price ? ['residential'] : []),
+      ...(i === 0 && day ? ['residential'] : []),
     )
     if (i === 0) await link('property_has_sales_history', 'property', name)
     if (i === 0) await link('sales_history_has_file', name, 'file')

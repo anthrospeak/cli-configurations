@@ -572,7 +572,7 @@ function person(name, surnameFirst = false) {
   const suffix = { JR: 'Jr.', SR: 'Sr.', II: 'II', III: 'III', IV: 'IV' }[parts[parts.length - 1]]
   if (suffix) parts.pop()
   if (parts.length < 2 || parts.length > 4 || parts.some((p) => !/^[A-Z]+(?:['-][A-Z]+)*$/.test(p)))
-    throw Error('Ambiguous name')
+    return null
   const title = (s) => s.toLowerCase().replace(/(^|['-])[a-z]/g, (c) => c.toUpperCase())
   const last = title(surnameFirst ? parts.shift() : parts.pop())
   return {
@@ -595,6 +595,13 @@ async function owners({ rows, emit, link }) {
     const continuation =
       /^& /.test(second) && / (LLC|INC|CORP|LTD|LP)$/.test(second) && / & /.test(first)
     const names = continuation ? [first + ' ' + second] : [first, second].filter(Boolean)
+    const supported = []
+    for (const [j, owner] of names.entries()) {
+      const type = /\b(LLC|INC|CORP|LTD|LP|COMPANY)\b/i.test(owner) ? 'company' : 'person'
+      const value = type === 'company' ? { name: owner, sunbiz_document_number: null } : person(owner, true)
+      if (value) supported.push({ type, name: type + '_owner_' + i + '_' + j, value })
+    }
+    if (!supported.length) continue
     const mail = 'normalized_address_mail_' + i
     const postal = /^(\d{5})(?:-?(\d{4}))?$/.exec(zip)
     const hasMail = /^\d+ /.test(line) && !line2 && city && state && postal
@@ -615,11 +622,7 @@ async function owners({ rows, emit, link }) {
         'dek_profile',
       )
     }
-    for (const [j, owner] of names.entries()) {
-      const type = /\b(LLC|INC|CORP|LTD|LP|COMPANY)\b/i.test(owner) ? 'company' : 'person'
-      const name = type + '_owner_' + i + '_' + j
-      const value =
-        type === 'company' ? { name: owner, sunbiz_document_number: null } : person(owner, true)
+    for (const { type, name, value } of supported) {
       await emit(type, name, value, 'dek_profile')
       await link(type + '_has_property', name, 'property')
       if (hasMail) await link(type + '_has_mailing_address', name, mail)
@@ -668,11 +671,16 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
     })
     .sort((a, b) => (a.day === b.day ? b.key.localeCompare(a.key) : b.day.localeCompare(a.day)))
   const latest = fields('APPEAL_SALE_INFO')
-  const day = date(latest['Latest Sale Date']),
-    price = number(latest['Sale Price'])
-  if (sales[0].day !== day || sales.filter((s) => s.day === day && s.price === price).length !== 1)
-    throw invalidSourceRecord;
-  const latestIndex = sales.findIndex((s) => s.day === day && s.price === price)
+  // The portal may leave the summary blank even with dated CSV instruments.
+  // Keep ties ambiguous unless the supplied summary selects one instrument.
+  if (!Object.prototype.hasOwnProperty.call(latest, 'Latest Sale Date')) throw invalidSourceRecord
+  const day = date(latest['Latest Sale Date'])
+  const price = number(latest['Sale Price'])
+  const newest = sales[0].day
+  if (day && day !== newest) throw invalidSourceRecord
+  const matches = sales.filter((s) => s.day === newest && (price === null || s.price === price))
+  if (matches.length !== 1) throw invalidSourceRecord
+  const latestIndex = sales.indexOf(matches[0])
   if (latestIndex > 0) sales.unshift(...sales.splice(latestIndex, 1))
   await emit(
     'file',
@@ -700,7 +708,7 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
       name,
       facts,
       'transfers',
-      ...(s.day === day && s.price === price ? ['residential'] : []),
+      ...(i === 0 && day ? ['residential'] : []),
     )
 
     await link('property_has_sales_history', 'property', name)
@@ -730,12 +738,9 @@ async function transfers({ readCapture, req, fields, year, id, emit, link }) {
         continue
       const type = company ? 'company' : 'person'
       const who = type + '_' + role + '_' + s.key
-      await emit(
-        type,
-        who,
-        company ? { name: party, sunbiz_document_number: null } : person(party, true),
-        'transfers',
-      )
+      const value = company ? { name: party, sunbiz_document_number: null } : person(party, true)
+      if (!value) continue
+      await emit(type, who, value, 'transfers')
       await link('sales_history_has_' + type, name, who)
     }
   }
