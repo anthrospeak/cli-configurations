@@ -1,14 +1,17 @@
 // City of Reading, Property Taxes. Request every year for one Berks UPI.
 // The portal stores Prop ID as a decimal. Keep the original string in the
 // request, then verify the decimal spelling and district independently.
-const fields = [
-  'prop_id,tax_district,tax_unit,tax_unit_name,tax_year,bill,acct_number',
+const facts = [
+  'prop_id,tax_district,tax_unit,tax_unit_name,tax_year',
   'prop_des,prop_des_suffix,prop_des_dir,prop_des_st,to_address,condo_unit',
   'total_acreage,living_units,land_assess,bldg_assess,total_prop_assess',
   'market_value,lot_first,lot_last,grid_coord_n,grid_coord_w',
 ]
   .join(',')
   .split(',');
+// The server groups on the original keys but returns only counts. Two
+// groups in one year represent competing evidence even if the facts match.
+const fields = [...facts, 'copies', 'billed', 'accounted'];
 const valid = (id) =>
   typeof id === 'string' && /^(0[1-9]|1[0-9])\d{12}(?:\d{3})?$/.test(id);
 function query(id) {
@@ -17,8 +20,12 @@ function query(id) {
     url: 'https://data.readingpa.gov/resource/t8ya-wnzc.json',
     multiValueQueryString: {
       prop_id: [id],
-      $select: [fields.join(',')],
-      $order: ['tax_year,bill'],
+      $select: [
+        facts.join(',') +
+          ',count(prop_id) as copies,count(bill) as billed,count(acct_number) as accounted',
+      ],
+      $group: [facts.join(',') + ',bill,acct_number'],
+      $order: ['tax_year'],
       $limit: ['101'],
     },
   };
@@ -35,6 +42,12 @@ function sameParcel(row, id) {
       ([k, v]) => fields.includes(k) && typeof v === 'string',
     )
   );
+}
+function formEncode(value) {
+  return encodeURIComponent(value)
+    .replace(/%20/g, '+')
+    .replace(/\(/g, '%28')
+    .replace(/\)/g, '%29');
 }
 function matches(req, id, url) {
   const expected = query(id);
@@ -58,7 +71,7 @@ function matches(req, id, url) {
     req.url +
       '?' +
       Object.entries(q)
-        .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(v[0]))
+        .map(([k, v]) => formEncode(k) + '=' + formEncode(v[0]))
         .join('&')
   );
 }
@@ -145,21 +158,21 @@ export async function handler(ctx) {
     !rows.every((row) => sameParcel(row, id))
   )
     return ctx.reject('INVALID_ROLL');
-  // Some years repeat. An exact repeat of all projected facts, including
-  // account and bill, is one assessment. Do not pick among competing bills.
   const years = new Map();
+  let sourceRows = 0;
   for (const [index, row] of rows.entries()) {
     if (
       !/^\d{4}$/.test(row.tax_year || '') ||
       Number(row.tax_year) < 1000 ||
-      !/^\d+$/.test(row.bill || '') ||
-      !/^\d+$/.test(row.acct_number || '')
+      !/^[1-9]\d{0,2}$/.test(row.copies || '') ||
+      row.billed !== row.copies ||
+      row.accounted !== row.copies
     )
       return ctx.reject('INVALID_ROLL_KEY');
-    const previous = years.get(row.tax_year);
-    if (previous && fields.some((k) => previous.row[k] !== row[k]))
-      return ctx.reject('CONFLICTING_ANNUAL_ROWS');
-    if (!previous) years.set(row.tax_year, { index, row });
+    sourceRows += Number(row.copies);
+    if (sourceRows >= 101) return ctx.reject('INVALID_ROLL');
+    if (years.has(row.tax_year)) return ctx.reject('CONFLICTING_ANNUAL_ROWS');
+    years.set(row.tax_year, { index, row });
   }
   const annual = [...years.values()].sort(
     (a, b) => Number(a.row.tax_year) - Number(b.row.tax_year),

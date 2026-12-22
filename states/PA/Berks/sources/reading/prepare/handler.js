@@ -1,14 +1,17 @@
 // City of Reading, Property Taxes. Request every year for one Berks UPI.
 // The portal stores Prop ID as a decimal. Keep the original string in the
 // request, then verify the decimal spelling and district independently.
-const fields = [
-  'prop_id,tax_district,tax_unit,tax_unit_name,tax_year,bill,acct_number',
+const facts = [
+  'prop_id,tax_district,tax_unit,tax_unit_name,tax_year',
   'prop_des,prop_des_suffix,prop_des_dir,prop_des_st,to_address,condo_unit',
   'total_acreage,living_units,land_assess,bldg_assess,total_prop_assess',
   'market_value,lot_first,lot_last,grid_coord_n,grid_coord_w',
 ]
   .join(',')
   .split(',');
+// The server groups on the original keys but returns only counts. Two
+// groups in one year represent competing evidence even if the facts match.
+const fields = [...facts, 'copies', 'billed', 'accounted'];
 const valid = (id) =>
   typeof id === 'string' && /^(0[1-9]|1[0-9])\d{12}(?:\d{3})?$/.test(id);
 function query(id) {
@@ -17,8 +20,12 @@ function query(id) {
     url: 'https://data.readingpa.gov/resource/t8ya-wnzc.json',
     multiValueQueryString: {
       prop_id: [id],
-      $select: [fields.join(',')],
-      $order: ['tax_year,bill'],
+      $select: [
+        facts.join(',') +
+          ',count(prop_id) as copies,count(bill) as billed,count(acct_number) as accounted',
+      ],
+      $group: [facts.join(',') + ',bill,acct_number'],
+      $order: ['tax_year'],
       $limit: ['101'],
     },
   };
