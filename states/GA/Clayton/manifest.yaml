@@ -1,0 +1,23 @@
+version: 1
+sources:
+  publicaccess:
+    mode: direct
+    host: publicaccess.claytoncountyga.gov
+datasets:
+  publicaccess:
+    sources:
+    - publicaccess
+transforms:
+  county_publicaccess:
+    dataset: publicaccess
+  sales_history_publicaccess:
+    dataset: publicaccess
+  tax_publicaccess_tax:
+    dataset: publicaccess
+publications:
+  County:
+  - county_publicaccess
+  Sales History:
+  - sales_history_publicaccess
+  Tax:
+  - tax_publicaccess_tax
