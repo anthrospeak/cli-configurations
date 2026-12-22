@@ -1,45 +1,23 @@
 version: 1
 sources:
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
   services:
     mode: direct
     host: services.arcgis.com
-  weatherfordtx:
-    mode: list
-    host: weatherfordtx.gov
 datasets:
-  realestatedataset:
-    sources:
-    - realestatedataset
   services:
     sources:
     - services
-  weatherfordtx:
-    sources:
-    - weatherfordtx
 transforms:
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
   county_services:
     dataset: services
   sales_history_services:
     dataset: services
   tax_services:
     dataset: services
-  property_improvement_weatherfordtx:
-    dataset: weatherfordtx
 publications:
   County:
-  - county_realestatedataset
   - county_services
   Sales History:
-  - sales_history_realestatedataset
   - sales_history_services
   Tax:
   - tax_services
-  Property Improvement:
-  - property_improvement_weatherfordtx
