@@ -4,8 +4,9 @@ const url =
   'https://services.arcgis.com/5UFHFK7ZmWoapZj1/arcgis/rest/services/NewPermits_Post2021_LeeManateeSarasotaCharlotte/FeatureServer/0/query';
 const county = 'Sarasota County permits';
 const months = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ');
+const invalidEvidence = Symbol('invalidEvidence');
 function check(ok, reason) {
-  if (!ok) throw Error(reason);
+  if (!ok) throw invalidEvidence;
 }
 function filed(iso) {
   check(
@@ -271,5 +272,10 @@ export async function handler(context) {
     return context.reject('INVALID_CAPTURE_METADATA')
   }
   const input = context.input
-  return mapPreparedRecord({ ...context, input })
+  try {
+    return await mapPreparedRecord({ ...context, input })
+  } catch (error) {
+    if (error === invalidEvidence) return context.reject('INVALID_SOURCE_EVIDENCE')
+    throw error
+  }
 }
