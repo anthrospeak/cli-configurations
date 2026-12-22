@@ -3,31 +3,17 @@ sources:
   services7:
     mode: direct
     host: services7.arcgis.com
-  arcgiswap02:
-    mode: list
-    host: arcgiswap02.ci.temple.tx.us
 datasets:
   services7:
     sources:
     - services7
-  arcgiswap02:
-    sources:
-    - arcgiswap02
 transforms:
-  county_services7:
-    dataset: services7
   sales_history_services7:
     dataset: services7
   tax_services7:
     dataset: services7
-  property_improvement_arcgiswap02:
-    dataset: arcgiswap02
 publications:
-  County:
-  - county_services7
   Sales History:
   - sales_history_services7
   Tax:
   - tax_services7
-  Property Improvement:
-  - property_improvement_arcgiswap02
