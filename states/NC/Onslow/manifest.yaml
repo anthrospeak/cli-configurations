@@ -1,0 +1,13 @@
+version: 1
+sources:
+  reval: {mode: direct, host: services7.arcgis.com}
+datasets:
+  parcels: {sources: [reval]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales: {dataset: parcels}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
