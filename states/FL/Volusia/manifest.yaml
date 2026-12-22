@@ -3,11 +3,30 @@ sources:
   clerk:
     mode: list
     host: app02.clerk.org
+  ownership:
+    mode: direct
+    host: maps5.vcgov.org
+  vcpa:
+    mode: direct
+    host: vcpa.vcgov.org
 datasets:
+  parcels:
+    sources: [ownership]
+  working_roll:
+    sources: [vcpa]
   instruments:
     sources: [clerk]
 transforms:
   mortgage:
     dataset: instruments
+  county:
+    dataset: parcels
+  sales:
+    dataset: parcels
+  tax:
+    dataset: working_roll
 publications:
+  County: [county]
+  Sales History: [sales]
+  Tax: [tax]
   Mortgage: [mortgage]
