@@ -1,20 +1,13 @@
 version: 1
 sources:
   reval: {mode: direct, host: services7.arcgis.com}
-  residential: {mode: list, host: services7.arcgis.com}
-  commercial: {mode: list, host: services7.arcgis.com}
 datasets:
   parcels: {sources: [reval]}
-  residential: {sources: [residential]}
-  commercial: {sources: [commercial]}
 transforms:
   county: {dataset: parcels}
   tax: {dataset: parcels}
   sales: {dataset: parcels}
-  residential: {dataset: residential}
-  commercial: {dataset: commercial}
 publications:
   County: [county]
   Tax: [tax]
   Sales History: [sales]
-  Property Improvement: [residential, commercial]
