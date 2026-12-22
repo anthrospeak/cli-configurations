@@ -1,0 +1,19 @@
+version: 1
+sources:
+  nashua_assessing:
+    mode: direct
+    host: services1.arcgis.com
+datasets:
+  revaluation:
+    sources:
+    - nashua_assessing
+transforms:
+  tax:
+    dataset: revaluation
+  sales:
+    dataset: revaluation
+publications:
+  Tax:
+  - tax
+  Sales History:
+  - sales
