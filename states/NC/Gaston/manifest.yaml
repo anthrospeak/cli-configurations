@@ -1,0 +1,15 @@
+version: 1
+sources:
+  services6:
+    mode: list
+    host: services6.arcgis.com
+datasets:
+  services6:
+    sources:
+    - services6
+transforms:
+  property_improvement_services6:
+    dataset: services6
+publications:
+  Property Improvement:
+  - property_improvement_services6

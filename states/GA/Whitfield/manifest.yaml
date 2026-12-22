@@ -1,14 +1,15 @@
 version: 1
 sources:
-  gis: {mode: direct, host: services7.arcgis.com}
-  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  gis:
+    mode: direct
+    host: services7.arcgis.com
 datasets:
-  parcels: {sources: [gis]}
-  records: {sources: [snapshot]}
+  parcels:
+    sources:
+    - gis
 transforms:
-  parcel: {dataset: parcels}
-  property: {dataset: records}
-  sales: {dataset: records}
+  parcel:
+    dataset: parcels
 publications:
-  County: [parcel, property]
-  Sales History: [sales]
+  County:
+  - parcel
