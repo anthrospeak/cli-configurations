@@ -1,0 +1,11 @@
+version: 1
+sources:
+  reading: {mode: direct, host: data.readingpa.gov}
+datasets:
+  roll: {sources: [reading]}
+transforms:
+  county: {dataset: roll}
+  tax: {dataset: roll}
+publications:
+  County: [county]
+  Tax: [tax]
