@@ -1,63 +1,9 @@
 version: 1
 sources:
-  gis:
-    mode: direct
-    host: gis.buncombenc.gov
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  tax:
-    mode: direct
-    host: tax.buncombenc.gov
-  gis_property_improvement:
-    mode: list
-    host: gis.ashevillenc.gov
-  services6:
-    mode: list
-    host: services6.arcgis.com
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  gis:
-    sources:
-    - gis
-  services:
-    sources:
-    - services
-  tax:
-    sources:
-    - tax
-  gis_property_improvement:
-    sources:
-    - gis_property_improvement
-  services6:
-    sources:
-    - services6
+  services: {sources: [services]}
 transforms:
-  county_gis:
-    dataset: gis
-  sales_history_gis:
-    dataset: gis
-  tax_gis:
-    dataset: gis
-  county_services:
-    dataset: services
-  county_tax:
-    dataset: tax
-  tax_tax:
-    dataset: tax
-  property_improvement_gis_property_improvement:
-    dataset: gis_property_improvement
-  property_improvement_services6:
-    dataset: services6
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_gis
-  - county_services
-  - county_tax
-  Sales History:
-  - sales_history_gis
-  Tax:
-  - tax_gis
-  - tax_tax
-  Property Improvement:
-  - property_improvement_gis_property_improvement
-  - property_improvement_services6
+  County: [county_services]
