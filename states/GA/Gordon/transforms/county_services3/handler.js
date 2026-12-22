@@ -3,6 +3,15 @@
 const base =
   'https://services3.arcgis.com/VVvJP2fdheq4kcpy/arcgis/rest/services/OpenGov/FeatureServer/';
 const sources = { parcel: [3, 'PIN'], site: [1, 'CNTY_PIN'] };
+// Project the two public records at the server, excluding GIS edit tracking.
+const fields = {
+  parcel: 'OBJECTID,PIN,Calc_Acres,DIGCLASS,City,Shape__Area,Shape__Length',
+  site: [
+    'OBJECTID,X,Y,COMMUNITY,STREET,HOUSE_NO,EXTENSION,ADDRESS,LANDMARK',
+    'REALKEY,CNTY_PIN,OWN_TYPE,Parcel_Num,City_St_Zip,CITY_CD,Alias1,Alias2',
+    'Pre_Type,PREFIX,Quadrant,Type,NAME,City,State,Zip',
+  ].join(','),
+};
 const valid = (id) =>
   typeof id === 'string' &&
   /^[A-Z0-9]{3,6} +[A-Z0-9]{3,9}$/.test(id) &&
@@ -14,7 +23,7 @@ function request(name, id) {
     method: 'GET',
     multiValueQueryString: {
       where: [field + "='" + id + "'"],
-      outFields: ['*'],
+      outFields: [fields[name]],
       returnGeometry: ['true'],
       outSR: ['4326'],
       f: ['json'],
@@ -23,7 +32,8 @@ function request(name, id) {
 }
 function extract(data, name, id) {
   const f = data.features?.[0],
-    a = f?.attributes;
+    a = f?.attributes,
+    expected = fields[name].split(',');
   if (
     !valid(id) ||
     data.error ||
@@ -32,6 +42,10 @@ function extract(data, name, id) {
     data.spatialReference?.wkid !== 4326 ||
     !f.geometry ||
     a?.[sources[name][1]]?.trim() !== id ||
+    Object.keys(a).length !== expected.length ||
+    !expected.every((key) => Object.hasOwn(a, key)) ||
+    !Array.isArray(data.fields) ||
+    data.fields.some(({ name }) => !expected.includes(name)) ||
     !Number.isSafeInteger(a.OBJECTID)
   )
     throw invalidSourceRecord;
