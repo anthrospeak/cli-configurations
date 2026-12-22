@@ -1,15 +1,15 @@
 version: 1
 sources:
-  snapshot: {mode: direct, host: datasets-server.huggingface.co}
-  assessments: {mode: direct, host: services9.arcgis.com}
+  assessments:
+    mode: direct
+    host: services9.arcgis.com
 datasets:
-  records: {sources: [snapshot]}
-  city_parcel: {sources: [assessments]}
+  city_parcel:
+    sources:
+    - assessments
 transforms:
-  property: {dataset: records}
-  sales: {dataset: records}
-  tax: {dataset: city_parcel}
+  tax:
+    dataset: city_parcel
 publications:
-  County: [property]
-  Sales History: [sales]
-  Tax: [tax]
+  Tax:
+  - tax
