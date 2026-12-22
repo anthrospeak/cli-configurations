@@ -1,23 +1,13 @@
 version: 1
 sources:
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
   services8:
     mode: direct
     host: services8.arcgis.com
 datasets:
-  realestatedataset:
-    sources:
-    - realestatedataset
   services8:
     sources:
     - services8
 transforms:
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
   county_services8:
     dataset: services8
   sales_history_services8:
@@ -26,10 +16,8 @@ transforms:
     dataset: services8
 publications:
   County:
-  - county_realestatedataset
   - county_services8
   Sales History:
-  - sales_history_realestatedataset
   - sales_history_services8
   Tax:
   - tax_services8
