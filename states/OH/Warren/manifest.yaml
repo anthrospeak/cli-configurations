@@ -3,22 +3,13 @@ sources:
   services2:
     mode: direct
     host: services2.arcgis.com
-  services7:
-    mode: direct
-    host: services7.arcgis.com
 datasets:
   services2:
     sources:
     - services2
-  services7:
-    sources:
-    - services7
 transforms:
   county_services2:
     dataset: services2
-  county_services7:
-    dataset: services7
 publications:
   County:
   - county_services2
-  - county_services7
