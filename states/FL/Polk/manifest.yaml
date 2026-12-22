@@ -2,16 +2,20 @@ version: 1
 sources:
   gis: {mode: direct, host: map.polkflpa.gov}
   clerk: {mode: list, host: apps.polkcountyclerk.net}
+  permits: {mode: list, host: services1.arcgis.com}
 datasets:
   parcels: {sources: [gis]}
   instruments: {sources: [clerk]}
+  issued_permits: {sources: [permits]}
 transforms:
   county: {dataset: parcels}
   tax: {dataset: parcels}
   sales_history: {dataset: parcels}
   mortgage: {dataset: instruments}
+  permit: {dataset: issued_permits}
 publications:
   County: [county]
   Tax: [tax]
   Sales History: [sales_history]
   Mortgage: [mortgage]
+  Property Improvement: [permit]
