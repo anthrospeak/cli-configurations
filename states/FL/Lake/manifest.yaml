@@ -6,11 +6,16 @@ sources:
   clerk:
     mode: list
     host: officialrecords.lakecountyclerk.org
+  permits:
+    mode: list
+    host: gis.lakecountyfl.gov
 datasets:
   parcels:
     sources: [appraiser]
   instruments:
     sources: [clerk]
+  issued_permits:
+    sources: [permits]
 transforms:
   property:
     dataset: parcels
@@ -20,8 +25,11 @@ transforms:
     dataset: parcels
   mortgage:
     dataset: instruments
+  permit:
+    dataset: issued_permits
 publications:
   County: [property]
   Tax: [taxes]
   Sales History: [sales]
   Mortgage: [mortgage]
+  Property Improvement: [permit]
