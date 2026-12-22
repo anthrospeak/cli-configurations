@@ -1,0 +1,13 @@
+version: 1
+sources:
+  sdat: {mode: direct, host: opendata.maryland.gov}
+datasets:
+  assessment: {sources: [sdat]}
+transforms:
+  county: {dataset: assessment}
+  tax: {dataset: assessment}
+  sales: {dataset: assessment}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]

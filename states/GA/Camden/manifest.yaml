@@ -1,38 +1,15 @@
 version: 1
 sources:
-  datasets_server:
-    mode: direct
-    host: datasets-server.huggingface.co
   services3:
     mode: direct
     host: services3.arcgis.com
-  co_camden_ga:
-    mode: list
-    host: co-camden-ga.smartgovcommunity.com
 datasets:
-  datasets_server:
-    sources:
-    - datasets_server
   services3:
     sources:
     - services3
-  co_camden_ga:
-    sources:
-    - co_camden_ga
 transforms:
-  county_datasets_server:
-    dataset: datasets_server
-  sales_history_datasets_server:
-    dataset: datasets_server
   county_services3:
     dataset: services3
-  property_improvement_co_camden_ga:
-    dataset: co_camden_ga
 publications:
   County:
-  - county_datasets_server
   - county_services3
-  Sales History:
-  - sales_history_datasets_server
-  Property Improvement:
-  - property_improvement_co_camden_ga
