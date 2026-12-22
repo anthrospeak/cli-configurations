@@ -1,0 +1,33 @@
+version: 1
+sources:
+  publicaccess:
+    mode: direct
+    host: publicaccess.claytoncountyga.gov
+  claytoncountyga_energovweb:
+    mode: list
+    host: claytoncountyga-energovweb.tylerhost.net
+datasets:
+  publicaccess:
+    sources:
+    - publicaccess
+  claytoncountyga_energovweb:
+    sources:
+    - claytoncountyga_energovweb
+transforms:
+  county_publicaccess:
+    dataset: publicaccess
+  sales_history_publicaccess:
+    dataset: publicaccess
+  tax_publicaccess_tax:
+    dataset: publicaccess
+  property_improvement_claytoncountyga_energovweb:
+    dataset: claytoncountyga_energovweb
+publications:
+  County:
+  - county_publicaccess
+  Sales History:
+  - sales_history_publicaccess
+  Tax:
+  - tax_publicaccess_tax
+  Property Improvement:
+  - property_improvement_claytoncountyga_energovweb

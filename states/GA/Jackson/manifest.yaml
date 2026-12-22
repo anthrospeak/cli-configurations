@@ -1,0 +1,15 @@
+version: 1
+sources:
+  services8:
+    mode: direct
+    host: services8.arcgis.com
+datasets:
+  services8:
+    sources:
+    - services8
+transforms:
+  county_services8:
+    dataset: services8
+publications:
+  County:
+  - county_services8

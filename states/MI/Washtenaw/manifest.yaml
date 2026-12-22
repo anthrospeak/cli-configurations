@@ -1,0 +1,19 @@
+version: 1
+sources:
+  parcels:
+    mode: direct
+    host: services1.arcgis.com
+datasets:
+  equalization:
+    sources:
+    - parcels
+transforms:
+  county:
+    dataset: equalization
+  tax:
+    dataset: equalization
+publications:
+  County:
+  - county
+  Tax:
+  - tax
