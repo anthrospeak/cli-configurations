@@ -1,0 +1,13 @@
+version: 1
+sources:
+  meckrod:
+    mode: list
+    host: meckrod.manatron.com
+datasets:
+  instruments:
+    sources: [meckrod]
+transforms:
+  mortgage:
+    dataset: instruments
+publications:
+  Mortgage: [mortgage]

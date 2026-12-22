@@ -209,15 +209,25 @@ class ValidateStatesManifestsTests(unittest.TestCase):
             _write(bulk / "transforms/property/handler.js", "export async function handler() {}\n")
             _write(bulk / "transforms/taxes/handler.js", "export async function handler() {}\n")
 
+            # 6. Manifest v1 with optional publication_identities.
+            ident = root / "states/NC/Wake"
+            _write(
+                ident / "manifest.yaml",
+                (VALID_EXAMPLES / "publication-identities.yaml").read_text(encoding="utf-8"),
+            )
+            _write(ident / "sources/assessor/prepare/handler.js", "export async function fetch() {}\n")
+            for tid in ("county", "tax", "sales_history"):
+                _write(ident / f"transforms/{tid}/handler.js", "export async function handler() {}\n")
+
             report = MOD.validate_states_repository(root)
             self.assertEqual(report.issues, [])
-            self.assertEqual(report.manifest_counties, 4)
+            self.assertEqual(report.manifest_counties, 5)
             self.assertEqual(report.coexisting_counties, 1)
             self.assertEqual(report.legacy_only_counties, 1)
 
             rc, stdout, stderr = _run_cli_inproc(root)
             self.assertEqual(rc, 0, stderr)
-            self.assertIn("4 manifest counties (1 coexisting with legacy), 1 legacy-only counties", stdout)
+            self.assertIn("5 manifest counties (1 coexisting with legacy), 1 legacy-only counties", stdout)
 
     def test_untrusted_handler_code_is_never_executed(self) -> None:
         with tempfile.TemporaryDirectory(prefix="states-no-exec-") as tmp:
@@ -248,6 +258,16 @@ class ValidateStatesManifestsTests(unittest.TestCase):
                 "duplicate-yaml-key",
                 lambda text: text + "\nversion: 1\n",
                 "YAML_SYNTAX",
+            ),
+            (
+                "orphan-publication-identity",
+                lambda text: text + "\npublication_identities:\n  Mortgage: [instrument_number]\n",
+                "SEMANTIC_UNKNOWN_PUBLICATION_GROUP",
+            ),
+            (
+                "invalid-publication-identity-field",
+                lambda text: text + "\npublication_identities:\n  County: [parcel-id]\n",
+                "SCHEMA_IDENTITY_FIELD",
             ),
         ]
         for label, mutate, expected_rule in cases:
