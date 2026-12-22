@@ -1,0 +1,13 @@
+version: 1
+sources:
+  massgis: {mode: direct, host: services1.arcgis.com}
+datasets:
+  assessment: {sources: [massgis]}
+transforms:
+  county: {dataset: assessment}
+  tax: {dataset: assessment}
+  sales: {dataset: assessment}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
