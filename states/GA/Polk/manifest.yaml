@@ -1,0 +1,19 @@
+version: 1
+sources:
+  datasets_server:
+    mode: direct
+    host: datasets-server.huggingface.co
+datasets:
+  datasets_server:
+    sources:
+    - datasets_server
+transforms:
+  county_datasets_server:
+    dataset: datasets_server
+  sales_history_datasets_server:
+    dataset: datasets_server
+publications:
+  County:
+  - county_datasets_server
+  Sales History:
+  - sales_history_datasets_server

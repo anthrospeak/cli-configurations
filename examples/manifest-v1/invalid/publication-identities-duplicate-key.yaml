@@ -1,0 +1,13 @@
+# expected-error: YAML_SYNTAX
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
+publication_identities:
+  County: [parcel_identifier]
+  County: [alternate_id]
