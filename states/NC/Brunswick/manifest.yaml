@@ -1,48 +1,9 @@
 version: 1
 sources:
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  tax:
-    mode: direct
-    host: tax.brunsco.net
-  tax_tax:
-    mode: direct
-    host: tax.brunsco.net
-  services1:
-    mode: list
-    host: services1.arcgis.com
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  services:
-    sources:
-    - services
-  tax:
-    sources:
-    - tax
-  tax_tax:
-    sources:
-    - tax_tax
-  services1:
-    sources:
-    - services1
+  services: {sources: [services]}
 transforms:
-  county_services:
-    dataset: services
-  county_tax:
-    dataset: tax
-  sales_history_tax:
-    dataset: tax
-  tax_tax_tax:
-    dataset: tax_tax
-  property_improvement_services1:
-    dataset: services1
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_services
-  - county_tax
-  Sales History:
-  - sales_history_tax
-  Tax:
-  - tax_tax_tax
-  Property Improvement:
-  - property_improvement_services1
+  County: [county_services]
