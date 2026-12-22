@@ -1,0 +1,17 @@
+# City of Providence only. Parcel and permit numbers are local to this municipality.
+version: 1
+sources:
+  fy2024: {mode: direct, host: data.providenceri.gov}
+  fy2026: {mode: direct, host: data.providenceri.gov}
+  permits: {mode: list, host: data.providenceri.gov}
+datasets:
+  assessments: {sources: [fy2024, fy2026], assemble: rolls}
+  issued: {sources: [permits]}
+transforms:
+  county: {dataset: assessments}
+  tax: {dataset: assessments}
+  permits: {dataset: issued}
+publications:
+  County: [county]
+  Tax: [tax]
+  Property Improvement: [permits]

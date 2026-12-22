@@ -1,0 +1,9 @@
+version: 1
+sources:
+  services: {mode: direct, host: services.nconemap.gov}
+datasets:
+  services: {sources: [services]}
+transforms:
+  county_services: {dataset: services}
+publications:
+  County: [county_services]

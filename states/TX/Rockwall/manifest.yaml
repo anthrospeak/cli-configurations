@@ -1,0 +1,15 @@
+version: 1
+sources:
+  services9:
+    mode: direct
+    host: services9.arcgis.com
+datasets:
+  services9:
+    sources:
+    - services9
+transforms:
+  tax_services9:
+    dataset: services9
+publications:
+  Tax:
+  - tax_services9
