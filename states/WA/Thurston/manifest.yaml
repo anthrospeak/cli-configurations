@@ -3,40 +3,13 @@ sources:
   services:
     mode: direct
     host: services.arcgis.com
-  tcproperty:
-    mode: direct
-    host: tcproperty.co.thurston.wa.us
-  services1:
-    mode: list
-    host: services1.arcgis.com
 datasets:
   services:
     sources:
     - services
-  tcproperty:
-    sources:
-    - tcproperty
-  services1:
-    sources:
-    - services1
 transforms:
   county_services:
     dataset: services
-  county_tcproperty:
-    dataset: tcproperty
-  sales_history_tcproperty:
-    dataset: tcproperty
-  tax_tcproperty_tax:
-    dataset: tcproperty
-  property_improvement_services1:
-    dataset: services1
 publications:
   County:
   - county_services
-  - county_tcproperty
-  Sales History:
-  - sales_history_tcproperty
-  Tax:
-  - tax_tcproperty_tax
-  Property Improvement:
-  - property_improvement_services1

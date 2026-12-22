@@ -1,0 +1,17 @@
+version: 1
+sources:
+  sdat: {mode: direct, host: opendata.maryland.gov}
+  sbprs: {mode: list, host: opendata.maryland.gov}
+datasets:
+  assessment: {sources: [sdat]}
+  building: {sources: [sbprs]}
+transforms:
+  county: {dataset: assessment}
+  tax: {dataset: assessment}
+  sales: {dataset: assessment}
+  permit: {dataset: building}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [permit]
