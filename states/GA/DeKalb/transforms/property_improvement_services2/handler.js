@@ -24,7 +24,7 @@ function street(line, city, state, postal, unit) {
   const dir = (x) => /^(?:N|E|S|W|NE|NW|SE|SW)$/.test(x)
   const post = dir(tokens.at(-1)) ? tokens.pop() : null
   const suffix = suffixes.find((s) => s.toUpperCase() === tokens.at(-1))
-  if (!suffix) throw Error('Unsupported street suffix or unit')
+  if (!suffix) throw invalidSourceRecord
   tokens.pop()
   const pre = dir(tokens[0]) ? tokens.shift() : null
   const name = tokens.join(' ')
@@ -32,7 +32,7 @@ function street(line, city, state, postal, unit) {
     !/[A-Z]/.test(name) ||
     bad.test(name) ||
     tokens.some(dir) ||
-    /\b(?:APT|UNIT|STE|SUITE|BLDG|FLOOR|PO BOX)\b|#/.test(name)
+    /\b(?:APT|UNIT|STE|SUITE|RM|BLDG|FLOOR|PO BOX)\b|#/.test(name)
   )
     throw invalidSourceRecord;
   return {
@@ -52,11 +52,22 @@ function street(line, city, state, postal, unit) {
 }
 function situs(value) {
   const match =
-    /^(.+?)(?: (?:APT|STE|SUITE|UNIT|#)\s*([A-Z0-9-]+))?, ([A-Z '\-]+), GA (\d{5}(?:-\d{4})?)-?$/.exec(
-      clean(value).toUpperCase(),
+    /^(.+?)(?: (?:APT|STE|SUITE|UNIT|RM|#)\s*([A-Z0-9-]+))?, ([A-Z '\-]+), GA (\d{5}(?:-\d{4})?)$/.exec(
+      clean(value).toUpperCase().replace(/(, GA \d{5})-$/, '$1'),
     )
-  if (!match) throw Error('Missing or unsupported permit address')
+  if (!match) throw invalidSourceRecord
   return { ...street(match[1], match[3], 'GA', match[4], match[2]), county_name: 'DeKalb' }
+}
+
+function permitAddress(r) {
+  // Address sometimes drops the last ZIP digit. Site_Property retains it.
+  const short = clean(r.Address).toUpperCase()
+  const full = clean(r.Site_Property).toUpperCase()
+  const address = situs(full)
+  if (/, GA (?:\d{4}|\d{5}-\d{3})$/.test(short) && full.slice(0, -1) === short)
+    return address
+  if (JSON.stringify(situs(short)) !== JSON.stringify(address)) throw invalidSourceRecord
+  return address
 }
 async function mapPreparedRecord({ input, readCapture, writeJson, writeRelationship }) {
   const [capture, ...others] = input.captures.captures
@@ -95,9 +106,7 @@ async function mapPreparedRecord({ input, readCapture, writeJson, writeRelations
     String(r.Year) !== match[3].slice(0, 4)
   )
     throw invalidSourceRecord;
-  const address = situs(r.Address)
-  if (JSON.stringify(address) !== JSON.stringify(situs(r.Site_Property)))
-    throw invalidSourceRecord;
+  const address = permitAddress(r)
   const id = r.Parcel_ID
   if (typeof id !== 'string' || !/^\d{2} \d{3} \d{2} \d{3}$/.test(id) || !/[1-9]/.test(id))
     throw invalidSourceRecord;
