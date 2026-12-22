@@ -1,15 +1,19 @@
 version: 1
 sources:
-  flint: {mode: direct, host: services5.arcgis.com}
-  permits: {mode: list, host: services2.arcgis.com}
+  flint:
+    mode: direct
+    host: services5.arcgis.com
 datasets:
-  parcels: {sources: [flint]}
-  permits: {sources: [permits]}
+  parcels:
+    sources:
+    - flint
 transforms:
-  county: {dataset: parcels}
-  tax: {dataset: parcels}
-  improvements: {dataset: permits}
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
 publications:
-  County: [county]
-  Tax: [tax]
-  Property Improvement: [improvements]
+  County:
+  - county
+  Tax:
+  - tax
