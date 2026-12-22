@@ -3,23 +3,13 @@ sources:
   services5:
     mode: direct
     host: services5.arcgis.com
-  barrowcountyga_energovweb:
-    mode: list
-    host: barrowcountyga-energovweb.tylerhost.net
 datasets:
   services5:
     sources:
     - services5
-  barrowcountyga_energovweb:
-    sources:
-    - barrowcountyga_energovweb
 transforms:
   county_services5:
     dataset: services5
-  property_improvement_barrowcountyga_energovweb:
-    dataset: barrowcountyga_energovweb
 publications:
   County:
   - county_services5
-  Property Improvement:
-  - property_improvement_barrowcountyga_energovweb

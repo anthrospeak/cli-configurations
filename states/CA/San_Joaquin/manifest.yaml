@@ -1,0 +1,19 @@
+version: 1
+sources:
+  services2:
+    mode: direct
+    host: services2.arcgis.com
+datasets:
+  services2:
+    sources:
+    - services2
+transforms:
+  county_services2:
+    dataset: services2
+  tax_services2:
+    dataset: services2
+publications:
+  County:
+  - county_services2
+  Tax:
+  - tax_services2
