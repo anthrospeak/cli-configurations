@@ -1,29 +1,15 @@
 version: 1
 sources:
-  prod_container:
-    mode: direct
-    host: prod-container.trueprodigyapi.com
   services9:
     mode: direct
     host: services9.arcgis.com
 datasets:
-  prod_container:
-    sources:
-    - prod_container
   services9:
     sources:
     - services9
 transforms:
-  county_prod_container:
-    dataset: prod_container
-  sales_history_prod_container:
-    dataset: prod_container
   tax_services9:
     dataset: services9
 publications:
-  County:
-  - county_prod_container
-  Sales History:
-  - sales_history_prod_container
   Tax:
   - tax_services9
