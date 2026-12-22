@@ -1,0 +1,13 @@
+version: 1
+sources:
+  assessor: {mode: direct, host: services1.arcgis.com}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales: {dataset: parcels}
+publications:
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
