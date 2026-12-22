@@ -1,0 +1,13 @@
+version: 1
+sources:
+  gisdata: {mode: direct, host: gisdata.in.gov}
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+datasets:
+  parcels: {sources: [gisdata]}
+  transfers: {sources: [snapshot]}
+transforms:
+  property: {dataset: parcels}
+  sales: {dataset: transfers}
+publications:
+  County: [property]
+  Sales History: [sales]

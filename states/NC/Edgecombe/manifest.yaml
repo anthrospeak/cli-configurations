@@ -1,0 +1,13 @@
+version: 1
+sources:
+  edgecombe_parcels: {mode: direct, host: services.arcgis.com}
+datasets:
+  parcels: {sources: [edgecombe_parcels]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: parcels}
+  sales: {dataset: parcels}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]

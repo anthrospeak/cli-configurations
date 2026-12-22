@@ -1,14 +1,15 @@
 version: 1
 sources:
-  gis: {mode: direct, host: services.arcgis.com}
-  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  gis:
+    mode: direct
+    host: services.arcgis.com
 datasets:
-  sites: {sources: [gis]}
-  records: {sources: [snapshot]}
+  sites:
+    sources:
+    - gis
 transforms:
-  county: {dataset: sites}
-  property: {dataset: records}
-  sales: {dataset: records}
+  county:
+    dataset: sites
 publications:
-  County: [county, property]
-  Sales History: [sales]
+  County:
+  - county
