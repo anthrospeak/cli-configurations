@@ -1,15 +1,15 @@
 version: 1
 sources:
-  parcels: {mode: direct, host: services1.arcgis.com}
-  permits: {mode: list, host: services1.arcgis.com}
+  permits:
+    mode: list
+    host: services1.arcgis.com
 datasets:
-  assessment: {sources: [parcels]}
-  building: {sources: [permits]}
+  building:
+    sources:
+    - permits
 transforms:
-  county: {dataset: assessment}
-  tax: {dataset: assessment}
-  permit: {dataset: building}
+  permit:
+    dataset: building
 publications:
-  County: [county]
-  Tax: [tax]
-  Property Improvement: [permit]
+  Property Improvement:
+  - permit
