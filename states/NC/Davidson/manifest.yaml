@@ -1,58 +1,9 @@
 version: 1
 sources:
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  taxsearch:
-    mode: direct
-    host: taxsearch.co.davidson.nc.us
-  taxsearch_tax:
-    mode: direct
-    host: taxsearch.co.davidson.nc.us
-  davidsondeeds:
-    mode: list
-    host: www.davidsondeeds.com
-  co:
-    mode: list
-    host: www.co.davidson.nc.us
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  services:
-    sources:
-    - services
-  taxsearch:
-    sources:
-    - taxsearch
-  taxsearch_tax:
-    sources:
-    - taxsearch_tax
-  davidsondeeds:
-    sources:
-    - davidsondeeds
-  co:
-    sources:
-    - co
+  services: {sources: [services]}
 transforms:
-  county_services:
-    dataset: services
-  county_taxsearch:
-    dataset: taxsearch
-  sales_history_taxsearch:
-    dataset: taxsearch
-  tax_taxsearch_tax:
-    dataset: taxsearch_tax
-  mortgage_davidsondeeds:
-    dataset: davidsondeeds
-  property_improvement_co:
-    dataset: co
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_services
-  - county_taxsearch
-  Sales History:
-  - sales_history_taxsearch
-  Tax:
-  - tax_taxsearch_tax
-  Mortgage:
-  - mortgage_davidsondeeds
-  Property Improvement:
-  - property_improvement_co
+  County: [county_services]
