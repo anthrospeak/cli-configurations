@@ -1,0 +1,19 @@
+version: 1
+sources:
+  flint:
+    mode: direct
+    host: services5.arcgis.com
+datasets:
+  parcels:
+    sources:
+    - flint
+transforms:
+  county:
+    dataset: parcels
+  tax:
+    dataset: parcels
+publications:
+  County:
+  - county
+  Tax:
+  - tax
