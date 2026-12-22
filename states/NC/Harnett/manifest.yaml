@@ -1,54 +1,9 @@
 version: 1
 sources:
-  cama:
-    mode: direct
-    host: cama.harnett.org
-  gis:
-    mode: direct
-    host: gis.harnett.org
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  gis_property_improvement:
-    mode: list
-    host: gis.harnett.org
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  cama:
-    sources:
-    - cama
-  gis:
-    sources:
-    - gis
-  services:
-    sources:
-    - services
-  gis_property_improvement:
-    sources:
-    - gis_property_improvement
+  services: {sources: [services]}
 transforms:
-  county_cama:
-    dataset: cama
-  sales_history_cama:
-    dataset: cama
-  tax_cama_tax:
-    dataset: cama
-  county_gis:
-    dataset: gis
-  sales_history_gis:
-    dataset: gis
-  county_services:
-    dataset: services
-  property_improvement_gis_property_improvement:
-    dataset: gis_property_improvement
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_cama
-  - county_gis
-  - county_services
-  Sales History:
-  - sales_history_cama
-  - sales_history_gis
-  Tax:
-  - tax_cama_tax
-  Property Improvement:
-  - property_improvement_gis_property_improvement
+  County: [county_services]
