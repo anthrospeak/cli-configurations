@@ -1,20 +1,19 @@
 version: 1
 sources:
-  parcels: {mode: direct, host: services.arcgis.com}
-  permits: {mode: list, host: services.arcgis.com}
-  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+  parcels:
+    mode: direct
+    host: services.arcgis.com
 datasets:
-  parcels: {sources: [parcels]}
-  permits: {sources: [permits]}
-  snapshot: {sources: [snapshot]}
+  parcels:
+    sources:
+    - parcels
 transforms:
-  parcel: {dataset: parcels}
-  tax: {dataset: parcels}
-  improvements: {dataset: permits}
-  property: {dataset: snapshot}
-  sales: {dataset: snapshot}
+  parcel:
+    dataset: parcels
+  tax:
+    dataset: parcels
 publications:
-  County: [parcel, property]
-  Tax: [tax]
-  Sales History: [sales]
-  Property Improvement: [improvements]
+  County:
+  - parcel
+  Tax:
+  - tax
