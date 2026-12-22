@@ -6,7 +6,20 @@ const valid = (id) =>
   /^(?!0+$)(?:[A-Z]\d{3}|\d{4})[0-9A-Z]{4,8}$/.test(id);
 const query = (id) => ({
   where: ["PARCEL_NO='" + id + "'"],
-  outFields: ['*'],
+  // Omit internal document paths, editor accounts and the owner key at the source.
+  outFields: [[
+    'FID,ACRES,NEW_MAP,NEW_PAR,MAP400,BLOCK400,PAR400,SUB400,PIN400',
+    'NEWMAP_PAR,L_MAP,L_PARCEL,MAP,BLOCK,PAR,SUB,PIN,LABEL',
+    'EDIT_CODE,CODETYPE,ZCODE,Z_TYPE,ZCOUNT,Z_REQ,Z_REV,REV_DATE,USER_FLAG',
+    'EDIT_DATE,Z_DATE,Zoning_Con,C_DATE,H_DATE,V_DATE,P_DATE,REB_DATE,RUB_DATE',
+    'OverlayDis,OverlayCod,O_DATE,OCOUNT,WPIN,PropRecCar,GlobalID,created_da,last_edi_1',
+    'NDA,PARCEL_NO,REALKEY,TOTALACRES,StreetAdd,HOUSE_NO,extension,stdirect,sttype',
+    'STREET_NAM,unit,landlot,landdist,landgmd,zoningcode,LEGAL_DESC,TAXDISTRIC,HOMEEXEMPT',
+    'ACC,DESIRE,LASTNAME,address1,address2,address3,CityStateZ,city,state',
+    'zip,SalesDate,DEEDPAGE,PLOTPAGE,REASON,NEIGHBHOOD,SUBd_name,SUBD_lot,subd_blk',
+    'subd_sec,subd_phse,PCY,CCY,FLCY,DIGCLASS,DIGSTRAT,esttax,repropkey',
+    'Shape__Area,Shape__Length'
+  ].join(',')],
   returnGeometry: ['true'],
   outSR: ['4326'],
   f: ['json'],
