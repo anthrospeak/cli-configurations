@@ -1,15 +1,11 @@
 version: 1
 sources:
   auditor: {mode: direct, host: services6.arcgis.com}
-  snapshot: {mode: direct, host: datasets-server.huggingface.co}
 datasets:
   parcels: {sources: [auditor]}
-  transfers: {sources: [snapshot]}
 transforms:
   property: {dataset: parcels}
   tax: {dataset: parcels}
-  sales: {dataset: transfers}
 publications:
   County: [property]
   Tax: [tax]
-  Sales History: [sales]
