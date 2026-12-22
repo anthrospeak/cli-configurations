@@ -1,0 +1,11 @@
+version: 1
+sources:
+  snapshot: {mode: direct, host: datasets-server.huggingface.co}
+datasets:
+  record: {sources: [snapshot]}
+transforms:
+  property: {dataset: record}
+  sales: {dataset: record}
+publications:
+  County: [property]
+  Sales History: [sales]
