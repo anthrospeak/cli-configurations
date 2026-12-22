@@ -55,7 +55,7 @@ states/<ST>/<County_Name>/
 
 Machine-readable JSON Schema (Draft 2020-12): [`schemas/manifest.v1.schema.json`](../schemas/manifest.v1.schema.json).
 
-All regular expressions in the schema are compatible with ECMA-262, Python `re`, and Rust `regex` / RE2 (no lookarounds, backreferences, or engine-specific escapes). Because Python's `re` allows `$` to match before a trailing `\n`, `logicalId`, `hostname`, and `publicationGroup` also enforce a portable JSON Schema `not: { pattern: "[\\r\\n]" }` guard.
+All regular expressions in the schema are compatible with ECMA-262, Python `re`, and Rust `regex` / RE2 (no lookarounds, backreferences, or engine-specific escapes). Because Python's `re` allows `$` to match before a trailing `\n`, `logicalId`, `hostname`, `publicationGroup`, and `identityField` also enforce a portable JSON Schema `not: { pattern: "[\\r\\n]" }` guard.
 
 ### Minimal Valid Example
 
@@ -85,7 +85,7 @@ sources (1..N) ──[1..* : 1..*]──▶ datasets (1..N) ──[1 : 1..*]─�
 - **Datasets -> Transforms**: One-to-many. A dataset may feed one or more transforms (shared-input fan-out, e.g., AZ/Pinal `County`, `Tax`, and `Sales History` sharing one assessor page `'parcel-detail'`). Each transform consumes **exactly one** dataset (no multi-archive transform).
 - **Transforms -> Publications**: Many-to-one. Many transforms may feed one canonical county and data group publication (independent-feed fan-in, e.g., CA/Sacramento `services1` and `services5` feeding `Property Improvement`). Each transform feeds **exactly one** publication.
 - **No fallbacks or alternates**: Alternate or fallback sources are forbidden. Every declared source and dataset MUST be reachable from at least one publication.
-- **CLI `--plan` alignment**: A pruned dependency graph returned by `elephant-cli prepare --plan --json` (`version: 1`, `sources`, `datasets`, `transforms`, `publications` as maps) uses this exact same manifest shape and satisfies all schema and semantic rules below.
+- **CLI `--plan` alignment**: A pruned dependency graph returned by `elephant-cli prepare --plan --json` (`version: 1`, `sources`, `datasets`, `transforms`, `publications`, and optional `publication_identities`) uses this exact same manifest shape and satisfies all schema and semantic rules below. When `publication_identities` is present in the manifest, the selected plan includes **only** the entries whose publication groups were requested (preserving declared field order); when the manifest omits `publication_identities` or none of the requested groups have an identity entry, the selected plan omits `publication_identities` completely (never emitting `{}`), preserving existing plan payloads.
 
 ### Publication Data Group Names
 
@@ -93,6 +93,20 @@ sources (1..N) ──[1..* : 1..*]──▶ datasets (1..N) ──[1 : 1..*]─�
 - Legacy folder spellings with underscores (`Sales_History`, `Property_Improvement`) are rejected as manifest publication keys.
 - `Seed` is reserved for CLI seed mode and is not a county publication group.
 - CLI flags (`--data-group`) may match case-insensitively or across space/underscore spelling, so no two publication keys in a manifest may collide under canonical normalization (`lowercase`, spaces and underscores folded).
+
+### Optional `publication_identities`
+
+A manifest may declare an optional top-level `publication_identities` map binding declared publication groups to the ordered entity field names that identify each packed record for incremental CAR building:
+
+```yaml
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier, sale_date, document_number]
+```
+
+- **Optional, non-empty when present**: Omitting `publication_identities` is valid and preserves existing county configs and plans. When present, it MUST be a non-empty object (`{}` and non-object values are rejected).
+- **Exact declared publication group keys**: Every key MUST match an **exact** declared key in `publications` (for example, `County` or `Sales History`). Orphan groups, case/spelling drift (such as `county` when `publications` declares `County`), legacy underscore spellings, `Seed`, and duplicate YAML keys are rejected. A manifest may define identities for a subset of its declared publications; omitted groups remain valid.
+- **Ordered, distinct, case-sensitive ASCII field names**: Each value MUST be a non-empty array of unique strings matching `^[A-Za-z0-9_]{1,128}$` with no line breaks (`[\r\n]`). Order is significant (it defines the composite identity tuple order) and matching is case-sensitive (so `parcel_id` and `Parcel_ID` are distinct field names, while repeated identical names are rejected).
 
 ### Validation Rules Reference
 
@@ -106,13 +120,16 @@ sources (1..N) ──[1..* : 1..*]──▶ datasets (1..N) ──[1 : 1..*]─�
 | `SCHEMA_SOURCE_MODE` | Schema | `sources.<id>.mode` is required and MUST be one of `direct`, `list`, or `bulk`. |
 | `SCHEMA_SOURCE_HOST` | Schema | `sources.<id>.host` is required and MUST be a lowercase ASCII FQDN hostname (`4..253` chars, at least two DNS labels, no scheme/port/path/underscores/line breaks; never a logical ID). |
 | `SCHEMA_MULTI_SOURCE_ASSEMBLER` | Schema | Any dataset with 2 or more entries in `sources` MUST declare `assemble`. |
-| `SCHEMA_UNIQUE_LISTS` | Schema | `datasets.<id>.sources` and `publications.<group>` MUST be non-empty arrays with unique logical IDs. |
-| `SCHEMA_PUBLICATION_GROUP` | Schema | Every key in `publications` MUST match `^[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*$` (`1..64` chars), contain no line breaks (`[\r\n]`), and not equal reserved `Seed` (case-insensitive). |
+| `SCHEMA_UNIQUE_LISTS` | Schema | `datasets.<id>.sources`, `publications.<group>`, and `publication_identities.<group>` MUST be non-empty arrays with unique items. |
+| `SCHEMA_PUBLICATION_GROUP` | Schema | Every key in `publications` (and `publication_identities`, when present) MUST match `^[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*$` (`1..64` chars), contain no line breaks (`[\r\n]`), and not equal reserved `Seed` (case-insensitive). |
+| `SCHEMA_PUBLICATION_IDENTITIES` | Schema | Optional top-level `publication_identities`, when present, MUST be a non-empty object. |
+| `SCHEMA_IDENTITY_FIELD` | Schema | Every item in `publication_identities.<group>` MUST be a case-sensitive ASCII string matching `^[A-Za-z0-9_]{1,128}$` with no line breaks (`[\r\n]`). |
 | `SEMANTIC_UNKNOWN_SOURCE` | Semantic | Every `source_id` in `datasets.<id>.sources` MUST exist in `sources`. |
 | `SEMANTIC_UNKNOWN_DATASET` | Semantic | Every `dataset_id` in `transforms.<id>.dataset` MUST exist in `datasets`. |
 | `SEMANTIC_UNKNOWN_TRANSFORM` | Semantic | Every `transform_id` in `publications.<group>` MUST exist in `transforms`. |
 | `SEMANTIC_TRANSFORM_PUBLICATION_EXACT_ONCE` | Semantic | Every declared `transform_id` MUST appear in **exactly one** publication (0 or >1 is invalid). |
 | `SEMANTIC_PUBLICATION_GROUP_COLLISION` | Semantic | No two `publications` keys may normalize to the same canonical group name (case-insensitive, space/underscore-folded). |
+| `SEMANTIC_UNKNOWN_PUBLICATION_GROUP` | Semantic | Every key in `publication_identities` MUST match an **exact** declared key in `publications` (no orphan groups or case/spelling drift). |
 | `SEMANTIC_UNREFERENCED_SOURCE` | Semantic | Every declared `source_id` MUST be referenced by at least one dataset. |
 | `SEMANTIC_UNREFERENCED_DATASET` | Semantic | Every declared `dataset_id` MUST be referenced by at least one transform. |
 | `LAYOUT_PATH_SAFETY` | Layout | County path is `states/<ST>/<County_Name>/` with valid `<ST>` / `<County_Name>` segments, no symlinked `states/`/`<ST>`/`<County_Name>` directories, and strict containment of `manifest.yaml` and every handler inside the county directory before reading. |
@@ -204,7 +221,25 @@ When multiple transforms feed one canonical publication group (for example, `per
 - Same-run intermediate artifacts and output filenames MUST include `transform_id` (or an equivalent transform-scoped namespace) so records from distinct transforms never overwrite or collide with each other.
 - Final published record identity, hashing, validation, table export, upload, and Atlas PR ownership remain governed by the canonical Lexicon content and verified property/address evidence.
 
-### 5.4 Revision Pinning
+### 5.4 Packed Entity Identity Behavior (`publication_identities`)
+
+`publication_identities` configures the entity fields passed to `elephant-cli hash --output-car ... --identity-field <FIELD>` (repeatable in declared array order) when building or incrementally updating a `DataGroupIndex` v2 county CAR. Unlike work keys (`source_record_key`, `record_key`), which coordinate upstream prepare/assemble/transform retries, `publication_identities` identifies the final **packed Lexicon record** stored in the CAR:
+
+- **Packed record lookup**: A packed data group is one block `{entities, label, relationships}` whose `entities` object maps entity CIDs to entity JSON objects. For each configured field name in declared order, the CLI scans all entity objects in `entities` using exact **case-sensitive** property lookup.
+- **Accepted values**: Entities missing the field or holding JSON `null` are skipped for that field. Every present non-null value MUST be a **non-blank string** (at least one non-whitespace character) or a JSON **integer** (`i64`/`u64`). Blank strings, floating-point numbers, booleans, arrays, and objects fail validation.
+- **Uniqueness per record**: Within a single packed record, every non-null occurrence of a configured field across its entities MUST hold the exact same value; conflicting values across entities fail as ambiguous, and a configured field absent from all entities (or only `null`) fails as missing.
+- **Composite key & fail-safe CAR builds**: The ordered field values form the record's deterministic composite identity tuple, sorting records in the county CAR. Duplicate identities within an input batch or baseline CAR, invalid/missing/ambiguous identities, or baseline integrity/schema mismatches fail safe (exit `2`) without writing `--output-car`, overwriting `--output-csv`, or modifying `--base-car`. With `--base-car` and `--base-cid`, untouched baseline records are preserved, matching identities are updated (or kept unchanged when identical), unreachable blocks are dropped, and shards are compacted.
+
+### 5.5 Safe Rollout and Legacy Config Protection
+
+For a Tax publication with one history per parcel, use `Tax: [parcel_identifier]`. The replacement contains exactly the entities the county transform supplies. The source and transform are responsible for including earlier years. A packed record with multiple `tax_year` values cannot use that field as a key. Leave Tax out of `publication_identities` when the source supplies only the current year or a rolling window that drops earlier years. Verify a historical source before enabling replacement.
+
+- **Legacy and existing Manifest v1 configs remain protected**: Legacy directory-based counties (`states/<ST>/<County>/<Group>/<hostname>/...`) without `manifest.yaml` are unaffected, and existing Manifest v1 counties that omit `publication_identities` remain valid and retain their existing `--plan` shape and hashing behavior.
+- **Deploy runtime support before adding county keys**: Older versions of `elephant-cli` and `mining-node` reject unknown top-level manifest keys. Do **not** add `publication_identities` to any county `states/<ST>/<County_Name>/manifest.yaml` until all target `elephant-cli` and `mining-node` deployments consuming that repository revision support `publication_identities` in both `manifest.yaml` and `prepare --plan --json`.
+- **Incremental per-group adoption**: Once runtime support is deployed, a county may opt in one publication group at a time by listing only ready groups in `publication_identities`; omitted groups continue unchanged.
+- **Changing identity fields requires a fresh bootstrap**: Because baseline CAR merging matches records by their configured identity tuple, changing the field list for a group in `publication_identities` invalidates compatibility with prior baseline CARs for that group and requires bootstrapping a fresh county CAR rather than merging against the old baseline.
+
+### 5.6 Revision Pinning
 
 - Every manifest-driven command pins a single immutable `cli-configurations` Git commit SHA (`config_commit`, 40-character lowercase hexadecimal) across planning, listing, fetching, assembly, and transformation—guaranteeing no mixed configuration revision within a run.
 - A local development checkout MUST NOT fabricate or claim an immutable commit SHA.
@@ -219,6 +254,7 @@ When multiple transforms feed one canonical publication group (for example, `per
   - `independent-feeds.yaml`: Independent list feeds fanning into one `Property Improvement` publication alongside a shared assessor (modeled on CA/Sacramento).
   - `multi-source-assembly.yaml`: Multi-source dataset requiring an offline `assemble` handler (modeled on FL/Hillsborough / FL/Duval).
   - `bulk-split-assembly.yaml`: Single-source `bulk` dataset using an optional offline splitting assembler.
+  - `publication-identities.yaml`: Optional top-level `publication_identities` with single-field and ordered composite identity definitions alongside an omitted group.
 - **Invalid examples**: [`examples/manifest-v1/invalid/`](../examples/manifest-v1/invalid/) — one focused failure fixture per schema and semantic rule, annotated with `# expected-error: <RULE_ID>`.
 - **Focused verification**:
 

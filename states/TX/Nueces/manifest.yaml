@@ -1,39 +1,15 @@
 version: 1
 sources:
-  esearch:
-    mode: direct
-    host: esearch.nuecescad.net
-  corpuschristitx:
-    mode: list
-    host: www.corpuschristitx.gov
   services6:
     mode: direct
     host: services6.arcgis.com
 datasets:
-  esearch:
-    sources:
-    - esearch
-  corpuschristitx:
-    sources:
-    - corpuschristitx
   services6:
     sources:
     - services6
 transforms:
-  county_esearch:
-    dataset: esearch
-  sales_history_esearch:
-    dataset: esearch
-  property_improvement_corpuschristitx:
-    dataset: corpuschristitx
   tax_services6:
     dataset: services6
 publications:
-  County:
-  - county_esearch
-  Sales History:
-  - sales_history_esearch
-  Property Improvement:
-  - property_improvement_corpuschristitx
   Tax:
   - tax_services6
