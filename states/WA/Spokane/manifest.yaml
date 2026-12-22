@@ -3,52 +3,13 @@ sources:
   services:
     mode: direct
     host: services.arcgis.com
-  services1:
-    mode: list
-    host: services1.arcgis.com
-  services3:
-    mode: list
-    host: services3.arcgis.com
-  services1_sales_history:
-    mode: direct
-    host: services1.arcgis.com
-  spokanecounty:
-    mode: direct
-    host: spokanecounty.maps.arcgis.com
 datasets:
   services:
     sources:
     - services
-  services1:
-    sources:
-    - services1
-  services3:
-    sources:
-    - services3
-  services1_sales_history:
-    sources:
-    - services1_sales_history
-  spokanecounty:
-    sources:
-    - spokanecounty
 transforms:
   county_services:
     dataset: services
-  property_improvement_services1:
-    dataset: services1
-  property_improvement_services3:
-    dataset: services3
-  sales_history_services1_sales_history:
-    dataset: services1_sales_history
-  tax_spokanecounty:
-    dataset: spokanecounty
 publications:
   County:
   - county_services
-  Property Improvement:
-  - property_improvement_services1
-  - property_improvement_services3
-  Sales History:
-  - sales_history_services1_sales_history
-  Tax:
-  - tax_spokanecounty
