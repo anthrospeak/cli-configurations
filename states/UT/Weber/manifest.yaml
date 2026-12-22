@@ -1,41 +1,11 @@
 version: 1
 sources:
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
-  services1:
-    mode: direct
-    host: services1.arcgis.com
-  webercountyutah:
-    mode: direct
-    host: webercountyutah.gov
+  lir: {mode: direct, host: services1.arcgis.com}
 datasets:
-  realestatedataset:
-    sources:
-    - realestatedataset
-  services1:
-    sources:
-    - services1
-  webercountyutah:
-    sources:
-    - webercountyutah
+  parcel: {sources: [lir]}
 transforms:
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
-  county_services1:
-    dataset: services1
-  county_webercountyutah:
-    dataset: webercountyutah
-  tax_webercountyutah_tax:
-    dataset: webercountyutah
+  property: {dataset: parcel}
+  tax: {dataset: parcel}
 publications:
-  County:
-  - county_realestatedataset
-  - county_services1
-  - county_webercountyutah
-  Sales History:
-  - sales_history_realestatedataset
-  Tax:
-  - tax_webercountyutah_tax
+  County: [property]
+  Tax: [tax]
