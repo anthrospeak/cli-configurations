@@ -229,22 +229,29 @@ async function reportsFor(tools, from, to) {
   if (iso(from) > iso(to)) throw Error('Reversed date range')
   const index = await tools.http.get(reports)
   if (index.status !== 200) throw Error('Permit directory HTTP ' + index.status)
+  const html = index.text()
+  if (!/<\/html\s*>\s*$/i.test(html)) throw Error('Incomplete county permit directory')
   const weeks = []
-  for (const [, file] of index
-    .text()
-    .matchAll(/href\s*=\s*"https:\/\/www\.mctx\.org\/(B\d[^"/]+\.xlsx\?t=\d+)"/gi)) {
-    const w = week(file)
+  let listed = 0
+  for (const [, href] of html.matchAll(/href\s*=\s*["']([^"']+)["']/gi)) {
+    if (!/(?:^|\/)B\d[^/]*\.xlsx?(?:[?#]|$)/i.test(href)) continue
+    const link = /^https:\/\/www\.mctx\.org\/(B\d[^"/]+\.xlsx\?t=\d+)$/i.exec(href)
+    if (!link) throw Error('Unrecognized structure permit link')
+    const w = week(link[1])
+    if (w.first > w.last || Date.parse(w.last) - Date.parse(w.first) > 6 * 86400000)
+      throw Error('Invalid structure report interval')
+    listed++
     if (w.first <= to && w.last >= from) weeks.push(w)
   }
-  if (!weeks.length) throw Error('Date not covered by weekly structure permit reports')
+  // A complete directory can lag issuance. An unrecognized directory is a failure.
+  if (!listed) throw Error('No recognizable weekly structure permit reports')
   const days = (Date.parse(to) - Date.parse(from)) / 86400000
   if (days > 60) throw Error('Range exceeds weekly report window')
   for (let i = 0; i <= days; i++) {
     const day = new Date(Date.parse(from) + i * 86400000)
-    if ([0, 6].includes(day.getUTCDay())) continue
     const date = day.toISOString().slice(0, 10)
-    if (weeks.filter((w) => w.first <= date && w.last >= date).length !== 1)
-      throw Error('Missing or overlapping weekly report on ' + date)
+    if (weeks.filter((w) => w.first <= date && w.last >= date).length > 1)
+      throw Error('Overlapping weekly report on ' + date)
   }
   return weeks
 }
