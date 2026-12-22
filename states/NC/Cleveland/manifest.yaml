@@ -1,42 +1,9 @@
 version: 1
 sources:
-  services:
-    mode: direct
-    host: services.nconemap.gov
-  webgis:
-    mode: direct
-    host: www.webgis.net
-  clevelandcounty:
-    mode: list
-    host: www.clevelandcounty.com
+  services: {mode: direct, host: services.nconemap.gov}
 datasets:
-  services:
-    sources:
-    - services
-  webgis:
-    sources:
-    - webgis
-  clevelandcounty:
-    sources:
-    - clevelandcounty
+  services: {sources: [services]}
 transforms:
-  county_services:
-    dataset: services
-  county_webgis:
-    dataset: webgis
-  sales_history_webgis:
-    dataset: webgis
-  tax_webgis:
-    dataset: webgis
-  property_improvement_clevelandcounty:
-    dataset: clevelandcounty
+  county_services: {dataset: services}
 publications:
-  County:
-  - county_services
-  - county_webgis
-  Sales History:
-  - sales_history_webgis
-  Tax:
-  - tax_webgis
-  Property Improvement:
-  - property_improvement_clevelandcounty
+  County: [county_services]
