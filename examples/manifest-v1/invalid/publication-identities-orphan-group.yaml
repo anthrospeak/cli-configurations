@@ -1,0 +1,12 @@
+# expected-error: SEMANTIC_UNKNOWN_PUBLICATION_GROUP
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
+publication_identities:
+  Tax: [parcel_identifier]

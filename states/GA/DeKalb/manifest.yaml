@@ -1,33 +1,15 @@
 version: 1
 sources:
-  publicaccess:
-    mode: direct
-    host: publicaccess.dekalbtaxga.gov
   services2:
     mode: list
     host: services2.arcgis.com
 datasets:
-  publicaccess:
-    sources:
-    - publicaccess
   services2:
     sources:
     - services2
 transforms:
-  county_publicaccess:
-    dataset: publicaccess
-  sales_history_publicaccess:
-    dataset: publicaccess
-  tax_publicaccess:
-    dataset: publicaccess
   property_improvement_services2:
     dataset: services2
 publications:
-  County:
-  - county_publicaccess
-  Sales History:
-  - sales_history_publicaccess
-  Tax:
-  - tax_publicaccess
   Property Improvement:
   - property_improvement_services2

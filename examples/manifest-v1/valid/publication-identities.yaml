@@ -1,0 +1,26 @@
+# Manifest v1 with optional top-level publication_identities:
+# - Exact declared publication group labels ('County', 'Sales History')
+# - Ordered non-empty arrays of distinct, case-sensitive ASCII entity field names
+# - Partial adoption allowed: 'Tax' omits an identity entry and stays valid
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.example.org
+datasets:
+  parcel_detail:
+    sources: [assessor]
+transforms:
+  county:
+    dataset: parcel_detail
+  tax:
+    dataset: parcel_detail
+  sales_history:
+    dataset: parcel_detail
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales_history]
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier, sale_date, document_number]
