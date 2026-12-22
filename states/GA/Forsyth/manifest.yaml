@@ -1,45 +1,15 @@
 version: 1
 sources:
-  geo:
-    mode: direct
-    host: geo.forsythco.com
-  resolution:
-    mode: list
-    host: resolution.forsythco.com
-  css:
-    mode: list
-    host: css.forsythco.com
   forsythproperty:
     mode: direct
     host: forsythproperty.assurancegov.com
 datasets:
-  geo:
-    sources:
-    - geo
-  resolution:
-    sources:
-    - resolution
-  css:
-    sources:
-    - css
   forsythproperty:
     sources:
     - forsythproperty
 transforms:
-  county_geo:
-    dataset: geo
-  mortgage_resolution:
-    dataset: resolution
-  property_improvement_css:
-    dataset: css
   tax_forsythproperty:
     dataset: forsythproperty
 publications:
-  County:
-  - county_geo
-  Mortgage:
-  - mortgage_resolution
-  Property Improvement:
-  - property_improvement_css
   Tax:
   - tax_forsythproperty
