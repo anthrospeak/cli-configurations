@@ -2,11 +2,12 @@
 const url =
   'https://services1.arcgis.com/Ev0M319ggvf3XvKr/arcgis/rest/services/Parcel_Query/FeatureServer/0/query'
 const fields =
-  'AccountNum,County_ID,ParcelID,GISKey,GISLINK,Map_1,Group1,Parcel_1,PI,SPI,AddrNum,AddrNumSuf,StName,FullAddr,LocCityCounty,LocationZip,PropType,ImprovedStatus,YearBuilt,BldSqFt,SubdName,SubdLot,SubdBlock,Zoning,CALC_ACRE,YearID,Tax_Year,LandValue,BldValue,YardItemValue,TotalValue,AssessValue,SaleDate,DeedRef'
+  'County_ID,ParcelID,GISKey,GISLINK,Map_1,Group1,Parcel_1,PI,SPI,AddrNum,AddrNumSuf,StName,FullAddr,LocationZip,PropType,ImprovedStatus,YearBuilt,BldSqFt,SubdName,SubdLot,SubdBlock,Zoning,CALC_ACRE,YearID,Tax_Year,LandValue,BldValue,YardItemValue,TotalValue,AssessValue,SaleDate'
+// Only base interests. Keep leading zeroes and embedded spaces verbatim.
 const valid = (id) =>
-  typeof id === 'string' && /^[1-9]\d{0,9}$/.test(id) && (id.length < 10 || id <= '2147483647')
+  typeof id === 'string' && /^(?!000)\d{3}[A-Z ] [A-Z ] (?!000\.00)\d{3}\.\d{2} 000$/.test(id)
 const query = (id) => ({
-  where: ['AccountNum=' + id],
+  where: [`ParcelID='${id}'`],
   outFields: [fields],
   returnGeometry: ['false'],
   resultRecordCount: ['2'],
@@ -22,20 +23,16 @@ function parcel(d, id) {
     return null
   const p = d.features[0]?.attributes,
     keys = fields.split(',')
-  // AccountNum is an ArcGIS integer. Compare its exact decimal spelling to the seed string.
   if (
     !p ||
+    Object.keys(d.features[0]).length !== 1 ||
+    !Array.isArray(d.fields) ||
+    d.fields.length !== keys.length ||
+    !keys.every((k) => d.fields.some((f) => f?.name === k)) ||
     Object.keys(p).length !== keys.length ||
     !keys.every((k) => Object.hasOwn(p, k)) ||
-    !Number.isSafeInteger(p.AccountNum) ||
-    String(p.AccountNum) !== id ||
-    p.County_ID !== 6
-  )
-    return null
-  // Only unambiguous base interests. Keep the assessor ParcelID verbatim across publications.
-  if (
-    typeof p.ParcelID !== 'string' ||
-    !/^(?!000)\d{3}[A-Z ] [A-Z ] (?!000\.00)\d{3}\.\d{2} 000$/.test(p.ParcelID) ||
+    p.ParcelID !== id ||
+    p.County_ID !== 6 ||
     p.SPI !== '000' ||
     p.PI !== '' ||
     p.GISKey !== p.ParcelID.slice(0, -4) ||
@@ -62,9 +59,9 @@ function read(ctx) {
     return { outcome: ctx.reject('INVALID_CAPTURE_SET') }
   const request = captures[0].request
   const q = request?.multiValueQueryString
-  const id = /^AccountNum=([0-9]+)$/.exec(q?.where?.[0])?.[1]
+  const id = /^ParcelID='([^']+)'$/.exec(q?.where?.[0])?.[1]
   if (!valid(id) || (request_identifier !== undefined && request_identifier !== id))
-    return { outcome: ctx.reject('INVALID_ACCOUNT') }
+    return { outcome: ctx.reject('INVALID_PARCEL_ID') }
   const expected = query(id)
   const href =
     url +
@@ -213,7 +210,6 @@ function facts(p) {
       p.AddrNumSuf,
       p.StName,
       p.FullAddr,
-      p.LocCityCounty,
       p.LocationZip,
       p.SubdName,
       p.SubdBlock,
@@ -237,7 +233,6 @@ function facts(p) {
   )
     throw new InvalidEvidence('INVALID_SITUS')
   const site = { ...address(number, street), county_name: 'Bradley' }
-  // City/county labels are jurisdictions, not necessarily postal cities.
   const postal = clean(p.LocationZip)
   if (postal) {
     const match = /^(37\d{3})(?:-(\d{4}))?$/.exec(postal)
