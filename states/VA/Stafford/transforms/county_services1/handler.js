@@ -162,7 +162,10 @@ async function mapPreparedRecord({
     property_type: clean(a.DUTYPE) === 'SF' ? 'SingleFamily' : 'LandParcel',
     property_legal_description_text: null,
   }
-  if (clean(a.DUTYPE) === 'SF') property.property_usage_type = 'Residential'
+  // APA 1120 is attached townhomes and 7110 is residential construction.
+  // Neither code establishes a unit count or a completed dwelling.
+  if (clean(a.DUTYPE) === 'SF' || (!clean(a.DUTYPE) && [1120, 7110].includes(a.APA)))
+    property.property_usage_type = 'Residential'
   if (a.EXDU != null && a.EXDU !== 0) {
     if (!Number.isSafeInteger(a.EXDU) || a.EXDU < 1)
       throw Error('Invalid dwelling count')
