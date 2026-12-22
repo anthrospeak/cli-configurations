@@ -1,0 +1,19 @@
+version: 1
+sources:
+  stratham:
+    mode: direct
+    host: services3.arcgis.com
+datasets:
+  assessments:
+    sources:
+    - stratham
+transforms:
+  tax:
+    dataset: assessments
+  sales:
+    dataset: assessments
+publications:
+  Tax:
+  - tax
+  Sales History:
+  - sales
