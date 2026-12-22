@@ -1,0 +1,15 @@
+version: 1
+sources:
+  transfers:
+    mode: direct
+    host: services8.arcgis.com
+datasets:
+  transfers:
+    sources:
+    - transfers
+transforms:
+  sales:
+    dataset: transfers
+publications:
+  Sales History:
+  - sales
