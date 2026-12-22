@@ -17,7 +17,7 @@ function site(line, municipality, city, zip) {
     /^9{4,}$/.test(m[1]) ||
     (m[3] && !/^(?!0+$)[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(m[3]))
   )
-    throw Error('Invalid situs or unit')
+    throw invalidSourceRecord
   const parts = m[2].split(' ')
   const post = direction.test(parts.at(-1)) ? parts.pop() : null
   const last = parts.pop()
@@ -67,12 +67,13 @@ function site(line, municipality, city, zip) {
 }
 function day(value) {
   const m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?: 0:00| 12:00:00 AM)?$/.exec(value)
-  if (!m) throw Error('Unsupported transfer date')
+  if (!m) throw invalidSourceRecord
   const date = m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0')
   if (
     date <= '1900-01-01' ||
     date === '1970-01-01' ||
-    date > '2026-12-31' ||
+    date > '2025-12-31' ||
+    !Number.isFinite(Date.parse(date)) ||
     new Date(date).toISOString().slice(0, 10) !== date
   )
     throw invalidSourceRecord;
@@ -107,9 +108,18 @@ const valid = (id) =>
   /^\d{5}-[A-Za-z0-9][A-Za-z0-9 ./_:-]{0,109}$/.test(id) &&
   id.trim() === id &&
   Object.hasOwn(towns, id.slice(0, 5))
+// CT GIS Office item 45cc26320c634f64a67f1b6c6afbd9d1 (CC0), layer 0.
+// A single parcel does not establish allocation of a bundled sale price.
+const fields = [
+  'OBJECTID', 'COG', 'Town_Name', 'Collection_year', 'CAMA_Link', 'link_1', 'Link', 'Parcel_ID',
+  'Location', 'Location_1', 'Full_Address', 'Property_City', 'Property_Zip', 'Unit_Type',
+  'State_Use_Description', 'Zone', 'AYB', 'EYB', 'Living_Area', 'Land_Acres',
+  'Number_of_Bedroom', 'Number_of_Baths', 'Number_of_Half_Baths',
+  'Sale_Date', 'Prior_Sale_Date', 'Prior_Book_Page',
+]
 const query = (id) => ({
   where: ["CAMA_Link='" + id + "'"],
-  outFields: ['*'],
+  outFields: [fields.join(',')],
   returnGeometry: ['true'],
   outSR: ['4326'],
   f: ['json'],
@@ -123,7 +133,15 @@ function identify(data, id) {
     data.features.length !== 1
   )
     throw invalidSourceRecord;
-  const r = data.features[0].attributes
+  const r = data.features[0]?.attributes
+  if (
+    !r || Object.keys(r).length !== fields.length ||
+    !fields.every((field) => Object.hasOwn(r, field)) ||
+    !Array.isArray(data.fields) || data.fields.length !== fields.length ||
+    !fields.every((name) => data.fields.some((field) => field?.name === name)) ||
+    Object.keys(data.fieldAliases || {}).some((name) => !fields.includes(name))
+  )
+    throw invalidSourceRecord
   if (
     !Number.isSafeInteger(r.OBJECTID) ||
     r.COG !== 'Western CT' ||
@@ -148,9 +166,9 @@ function identify(data, id) {
     missing.test(city) ||
     !/^06[789]\d\d(?:-\d{4})?$/.test(zip)
   )
-    throw Error('Missing or conflicting property location')
+    throw invalidSourceRecord
   if (r.Town_Name === 'Bethel' && r.Parcel_ID !== r.Link)
-    throw Error('Conflicting Bethel parcel key')
+    throw invalidSourceRecord
   const address = site(line, clean(r.Town_Name), city, zip)
   if (
     !address.unit_identifier &&
@@ -159,69 +177,16 @@ function identify(data, id) {
     throw invalidSourceRecord;
   const sales = []
   for (const prefix of ['', 'Prior_']) {
-    const raw = r[prefix + 'Sale_Date'],
-      price = r[prefix + 'Sale_Price'],
-      ref = prefix ? clean(r.Prior_Book_Page) : ''
-    if (!raw && !price && !ref) continue
-    // Bethel's D-Mon-YY values do not establish a century. Keep
-    // independently supported consideration, leaving the date unknown.
-    const short =
-      r.Town_Name === 'Bethel' &&
-      /^(?:[1-9]|[12]\d|3[01])-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d\d$/.test(
-        raw,
-      )
-    const date = short ? null : day(raw)
-    if (short && (!price || prefix || r.Prior_Sale_Date))
-      throw invalidSourceRecord;
-    if (
-      (price != null && (!Number.isSafeInteger(price) || price < 0)) ||
-      date > '2025-12-31' ||
-      (sales.length && sales[0].date <= date)
-    )
-      throw invalidSourceRecord;
-    sales.push({ date, raw, price, ref })
+    const raw = r[prefix + 'Sale_Date']
+    if (!raw) continue
+    // Two-digit years (e.g. Bethel) do not establish the transfer century.
+    if (r.Town_Name === 'Bethel' && /^\d{1,2}-[A-Za-z]{3}-\d{2}$/.test(raw)) continue
+    const date = day(raw)
+    if (sales.length && sales[0].date <= date)
+      throw invalidSourceRecord
+    sales.push({ date, ref: prefix ? clean(r.Prior_Book_Page) : '' })
   }
   return { r, address, sales }
-}
-// Count matching records in both sale positions in this town. Request
-// only a count, never other parcels. A shared consideration is unallocated.
-function allocation(r, sales) {
-  const terms = []
-  for (const { price, raw, ref } of sales) {
-    if (!price) continue
-    for (const p of ['', 'Prior_'])
-      terms.push(
-        '(' +
-          p +
-          "Sale_Date='" +
-          raw +
-          "' AND " +
-          p +
-          'Sale_Price=' +
-          price +
-          ')',
-      )
-    if (/^\d+\/\d+$/.test(ref)) terms.push("Prior_Book_Page='" + ref + "'")
-  }
-  return terms.length
-    ? {
-        where: [
-          "Town_Name='" + r.Town_Name + "' AND (" + terms.join(' OR ') + ')',
-        ],
-        returnCountOnly: ['true'],
-        f: ['json'],
-      }
-    : null
-}
-function unique(data) {
-  if (
-    data.error ||
-    data.exceededTransferLimit ||
-    !Number.isSafeInteger(data.count) ||
-    data.count < 1
-  )
-    throw Error('Invalid sale count')
-  return data.count === 1
 }
 async function mapPreparedRecord({
   input,
@@ -254,9 +219,8 @@ async function mapPreparedRecord({
   )?.[1]
   if (
     !valid(id) ||
-    [input.parcel?.parcel_identifier, input.captures.request_identifier].some(
-      (x) => x != null && x !== id,
-    )
+    input.captures.request_identifier !== id ||
+    (input.parcel?.parcel_identifier != null && input.parcel.parcel_identifier !== id)
   )
     throw invalidSourceRecord;
   async function read(i, name, q) {
@@ -285,24 +249,14 @@ async function mapPreparedRecord({
   const data = await read(0, 'parcel', query(id))
   const { r, address, sales } = identify(data, id)
 
-  const q = allocation(r, sales)
-  if (caps.length !== (q ? 2 : 1)) throw Error('Unexpected capture count')
-  const single = q && unique(await read(1, 'allocation', q))
+  if (caps.length !== 1) throw invalidSourceRecord
   const primary = await source(caps[0])
-  const check = q && (await source(caps[1]))
   const prop = {
     parcel_identifier: r.CAMA_Link,
     property_type: 'LandParcel',
     property_legal_description_text: null,
   }
   if (clean(r.Zone) && !missing.test(clean(r.Zone))) prop.zoning = clean(r.Zone)
-  if (
-    r.Living_Area > 0 &&
-    r.Number_of_Bedroom > 0 &&
-    r.Number_of_Baths > 0 &&
-    !clean(r.State_Use_Description)
-  )
-    prop.property_usage_type = 'Residential'
   if (clean(r.State_Use_Description) === 'SINGLE FAMILY') {
     prop.property_usage_type = 'Residential'
     prop.number_of_units = 1
@@ -313,11 +267,11 @@ async function mapPreparedRecord({
   ]) {
     if (value == null || value === 0) continue
     if (!Number.isSafeInteger(value) || value < 1600 || value > 2025)
-      throw Error('Invalid build year')
+      throw invalidSourceRecord
     prop[key] = value
   }
   if (r.Living_Area > 0) {
-    if (!Number.isSafeInteger(r.Living_Area)) throw Error('Invalid living area')
+    if (!Number.isSafeInteger(r.Living_Area)) throw invalidSourceRecord
     prop.livable_floor_area = String(r.Living_Area)
     if (r.AYB) prop.build_status = 'Improved'
   }
@@ -403,7 +357,7 @@ async function mapPreparedRecord({
     ]) {
       if (count == null) continue
       if (!Number.isSafeInteger(count) || count < 0 || count > 50)
-        throw Error('Invalid room count')
+        throw invalidSourceRecord
       for (let n = 0; n < count; n++) {
         const key = await emit(
           'layout',
@@ -415,73 +369,14 @@ async function mapPreparedRecord({
       }
     }
   }
-  const title = (s) =>
-    s.toLowerCase().replace(/(^|[-'])[a-z]/g, (x) => x.toUpperCase())
-  const owners = []
-  for (const raw of new Set([clean(r.Owner), clean(r.Co_Owner)])) {
-    if (
-      !raw ||
-      missing.test(raw) ||
-      /\b(?:CURRENT|TRUST|TRUSTEE|TR|ET|ESTATE|BANK|CITY|TOWN|JR|SR|II|III|IV)\b/.test(
-        raw,
-      )
-    )
-      continue
-    if (/^[A-Z0-9 .'-]+ (?:LLC|INC|CORP|LTD|LLP)\.?$/.test(raw)) {
-      owners.push(['company', { name: raw, sunbiz_document_number: null }])
-      continue
-    }
-    // Only surname-first entries with explicit comma or middle initial.
-    const m =
-      /^([A-Z]+(?:[-'][A-Z]+)*),? ([A-Z]{2,}) ([A-Z])$/.exec(raw) ||
-      /^([A-Z]+(?:[-'][A-Z]+)*), ([A-Z]{2,})$/.exec(raw)
-    if (m)
-      owners.push([
-        'person',
-        {
-          ...empty(
-            'prefix_name suffix_name birth_date us_citizenship_status veteran_status',
-          ),
-          first_name: title(m[2]),
-          middle_name: m[3] || null,
-          last_name: title(m[1]),
-        },
-      ])
-  }
-  for (const [i, [kind, obj]] of owners.entries()) {
-    const key = await emit(kind, obj, null, kind + '_' + i)
-    await link(kind + '_has_property', key, 'property')
-    if (
-      clean(r.Mailing_Address) === clean(r.Location_1) &&
-      clean(r.Mailing_City) === address.city_name &&
-      clean(r.Mailing_Zip) === r.Property_Zip &&
-      clean(r.Mailing_State) === 'CT'
-    )
-      await link(kind + '_has_mailing_address', key, 'normalized_address')
-  }
-
   for (const [i, s] of sales.entries()) {
     const row = { ownership_transfer_date: s.date }
-    if (
-      single &&
-      s.price > 0 &&
-      !/MULTI[- ]?(?:PARCEL|LOT)|BULK|PACKAGE|VARIOUS|MULTIPLE (?:PARCELS|LOTS)/.test(
-        [r.Parcel_Type, r.Editor_Comment, r.State_Use_Description, s.ref]
-          .map(clean)
-          .join(' '),
-      )
-    )
-      row.purchase_price_amount = s.price
-    if (!s.date && !row.purchase_price_amount)
-      throw invalidSourceRecord;
     const key = await emit(
       'sales_history',
       row,
       'sales_history',
       'sales_history_' + (i + 1),
     )
-    if (s.price > 0)
-      await link('sales_history_has_source_http_request', key, check)
     const ref = /^(\d+)\/(\d+)$/.exec(s.ref)
     if (ref && +ref[1] && +ref[2]) {
       const deed = await emit(

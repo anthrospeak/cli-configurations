@@ -1,0 +1,11 @@
+# expected-error: SCHEMA_PUBLICATION_IDENTITIES
+version: 1
+sources:
+  assessor: {mode: direct, host: assessor.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
+publication_identities: {}
