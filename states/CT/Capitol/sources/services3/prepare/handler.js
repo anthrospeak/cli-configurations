@@ -144,6 +144,14 @@ function address(line, place, postal, unit) {
   }
 }
 
+// CT GIS Office item 45cc26320c634f64a67f1b6c6afbd9d1 (CC0). Limit the response at the source.
+const fields = [
+  'OBJECTID', 'Town_Name', 'Location', 'CAMA_Link', 'Parcel_ID', 'Unit_Type',
+  'Link', 'Collection_year', 'link_1', 'Location_1', 'Property_City', 'Property_Zip',
+  'Appraised_Building', 'Land_Acres', 'Zone', 'State_Use_Description', 'EYB', 'AYB',
+  'Living_Area', 'Number_of_Bedroom', 'Number_of_Baths', 'Number_of_Half_Baths',
+  'Sale_Date', 'Prior_Sale_Date', 'Prior_Book_Page', 'COG', 'Full_Address',
+]
 function query(id) {
   if (
     typeof id !== 'string' ||
@@ -156,7 +164,7 @@ function query(id) {
     throw Error('Expected Capitol CAMA_Link')
   return {
     where: ["COG='Capitol Region' AND CAMA_Link='" + id + "'"],
-    outFields: ['*'],
+    outFields: [fields.join(',')],
     returnGeometry: ['true'],
     outSR: ['4326'],
     f: ['json'],
@@ -180,56 +188,23 @@ function date(value) {
     throw Error('Invalid sale date')
   return iso
 }
-function count(j) {
-  if (
-    j.error ||
-    j.exceededTransferLimit ||
-    !Number.isSafeInteger(j.count) ||
-    j.count < 1
-  )
-    throw Error('Invalid allocation response')
-  return j.count
-}
-// Test current and prior transfers across the reporting municipality. No other parcel data enters the output.
-function allocation(a, iso, price, book) {
-  if (price == null || price === 0 || price === 1) return null
-  if (!Number.isSafeInteger(price) || price < 0)
-    throw Error('Invalid sale amount')
-  const [y, m, d] = iso.split('-'),
-    dates = new Set()
-  for (const month of [m, +m])
-    for (const day of [d, +d])
-      for (const sep of ['/', '-'])
-        for (const time of ['', ' 12:00:00 AM'])
-          dates.add("'" + month + sep + day + sep + y + time + "'")
-  const parts = ['', 'Prior_'].map(
-    (p) =>
-      '(' +
-      p +
-      'Sale_Price=' +
-      price +
-      ' AND ' +
-      p +
-      'Sale_Date IN (' +
-      [...dates].join(',') +
-      '))',
-  )
-  if (book) parts.push("Prior_Book_Page='" + book + "'")
-  return {
-    where: ["Town_Name='" + a.Town_Name + "' AND (" + parts.join(' OR ') + ')'],
-    returnCountOnly: ['true'],
-    f: ['json'],
-  }
-}
 function parse(j, id) {
   if (
-    j.error ||
+    !j || j.error ||
     j.exceededTransferLimit ||
     !Array.isArray(j.features) ||
     j.features.length !== 1
   )
     throw Error('Missing or ambiguous CT parcel')
-  const a = j.features[0].attributes
+  const a = j.features[0]?.attributes
+  if (
+    !a || Object.keys(a).length !== fields.length ||
+    !Array.isArray(j.fields) || j.fields.length !== fields.length ||
+    !fields.every(key => Object.hasOwn(a, key) && j.fields.some(f => f?.name === key)) ||
+    Object.keys(j.fieldAliases || {}).some(key => !fields.includes(key)) ||
+    (a.Parcel_ID != null && typeof a.Parcel_ID !== 'string')
+  )
+    throw Error('Unexpected CT parcel fields')
   if (
     a.COG !== 'Capitol Region' ||
     a.Town_Name !== towns[id.slice(0, 5)] ||
@@ -312,26 +287,16 @@ function parse(j, id) {
     if (Number.isInteger(y) && y >= 1600 && y <= 2025) prop[k] = y
   const sales = []
   for (const p of ['', 'Prior_']) {
-    const iso = date(a[p + 'Sale_Date']),
-      price = a[p + 'Sale_Price']
+    const iso = date(a[p + 'Sale_Date'])
     if (!iso) continue
+    // This snapshot cannot establish how a price is allocated across parcels.
+    if (sales.length && iso >= sales[0].iso)
+      throw Error('Conflicting transfer dates')
     const ref = p && clean(a.Prior_Book_Page).match(/^(\d+)[ \/-](\d+)$/)
     const deed =
       ref && +ref[1] && +ref[2] ? { book: ref[1], page: ref[2] } : null
-    if (sales.length && iso > sales[0].iso)
-      throw Error('Prior transfer follows current transfer')
-    if (sales.length && iso === sales[0].iso) {
-      if (price !== sales[0].price) throw Error('Ambiguous same-day transfers')
-      sales.pop()
-    }
-    sales.push({
-      iso,
-      price,
-      deed,
-      filter: allocation(a, iso, price, deed ? ref[0] : null),
-    })
+    sales.push({ iso, deed })
   }
-
   return { a, site, prop, sales }
 }
 
@@ -355,14 +320,8 @@ async function acquireParcel({ input, params, tools }) {
     throw Error('Only parcel_id is accepted')
   const id = input.parcel_id
   const reply = await get(tools, query(id))
-  const { sales } = parse(reply.json(), id)
+  parse(reply.json(), id)
   await tools.capture.save('source', reply)
-  for (const [i, s] of sales.entries()) {
-    if (!s.filter) continue
-    const result = await get(tools, s.filter)
-    count(result.json())
-    await tools.capture.save('allocation' + i, result)
-  }
 }
 
 // Direct CSV selectors remain strings, including padding and leading zeroes.

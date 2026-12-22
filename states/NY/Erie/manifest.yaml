@@ -1,0 +1,21 @@
+version: 1
+sources:
+  centroids: {mode: direct, host: nysgeohub.ny.gov}
+  rolls: {mode: direct, host: data.ny.gov}
+  buffalo_sales: {mode: direct, host: data.buffalony.gov}
+  buffalo_permits: {mode: list, host: data.buffalony.gov}
+datasets:
+  parcels: {sources: [centroids]}
+  assessments: {sources: [rolls]}
+  transfers: {sources: [buffalo_sales]}
+  issued: {sources: [buffalo_permits]}
+transforms:
+  county: {dataset: parcels}
+  tax: {dataset: assessments}
+  sales: {dataset: transfers}
+  permits: {dataset: issued}
+publications:
+  County: [county]
+  Tax: [tax]
+  Sales History: [sales]
+  Property Improvement: [permits]

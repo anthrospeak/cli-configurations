@@ -58,12 +58,12 @@ function address(line, place, postal, unit) {
     (city && !/^[A-Z][A-Z '-]+$/.test(city)) ||
     (zip && !/^06\d{3}(?:-\d{4})?$/.test(zip))
   )
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   const extra = street.match(
     / (?:APT\.? *#? *|UNIT *#? *|SUITE *#? *|STE *#? *|# *)([A-Z0-9-]+)$/,
   )
   if (extra) {
-    if (u && u !== extra[1]) throw Error('Unit conflict')
+    if (u && u !== extra[1]) throw invalidSourceRecord
     u = extra[1]
     street = street.slice(0, -extra[0].length)
   }
@@ -72,7 +72,7 @@ function address(line, place, postal, unit) {
     (!/^[A-Z0-9]+(?:-[A-Z0-9]+)?$/.test(u) ||
       /^0+$|^(?:APT|UNIT|SUITE|REAR|STE)$/.test(u))
   )
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   const tokens = street.replace(/\./g, '').split(' '),
     number = tokens.shift()
   const dir = /^(?:N|S|E|W|NE|NW|SE|SW)$/
@@ -126,7 +126,7 @@ function address(line, place, postal, unit) {
       name,
     )
   )
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   return {
     country_code: 'US',
     county_name: 'Capitol Planning Region',
@@ -144,6 +144,14 @@ function address(line, place, postal, unit) {
   }
 }
 
+// CT GIS Office item 45cc26320c634f64a67f1b6c6afbd9d1 (CC0). Limit the response at the source.
+const fields = [
+  'OBJECTID', 'Town_Name', 'Location', 'CAMA_Link', 'Parcel_ID', 'Unit_Type',
+  'Link', 'Collection_year', 'link_1', 'Location_1', 'Property_City', 'Property_Zip',
+  'Appraised_Building', 'Land_Acres', 'Zone', 'State_Use_Description', 'EYB', 'AYB',
+  'Living_Area', 'Number_of_Bedroom', 'Number_of_Baths', 'Number_of_Half_Baths',
+  'Sale_Date', 'Prior_Sale_Date', 'Prior_Book_Page', 'COG', 'Full_Address',
+]
 function query(id) {
   if (
     typeof id !== 'string' ||
@@ -153,10 +161,10 @@ function query(id) {
     /^0+$/.test(id.slice(6)) ||
     bad.test(clean(id.slice(6)))
   )
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   return {
     where: ["COG='Capitol Region' AND CAMA_Link='" + id + "'"],
-    outFields: ['*'],
+    outFields: [fields.join(',')],
     returnGeometry: ['true'], outSR: ['4326'],
     f: ['json'],
   }
@@ -166,7 +174,7 @@ function date(value) {
   const m = clean(value).match(
     /^(\d\d?)[\/-](\d\d?)[\/-](\d{4})(?: 12:00:00 AM)?$/,
   )
-  if (!m) throw Error('Incomplete sale date')
+  if (!m) throw invalidSourceRecord
   const iso = m[3] + '-' + m[1].padStart(2, '0') + '-' + m[2].padStart(2, '0')
   if (['1899-12-30', '1899-12-31', '1900-01-01', '1970-01-01'].includes(iso))
     return null
@@ -176,59 +184,26 @@ function date(value) {
     !Number.isFinite(Date.parse(iso)) ||
     new Date(iso).toISOString().slice(0, 10) !== iso
   )
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   return iso
-}
-function count(j) {
-  if (
-    j.error ||
-    j.exceededTransferLimit ||
-    !Number.isSafeInteger(j.count) ||
-    j.count < 1
-  )
-    throw Error('Invalid allocation response')
-  return j.count
-}
-// Test current and prior transfers across the reporting municipality. No other parcel data enters the output.
-function allocation(a, iso, price, book) {
-  if (price == null || price === 0 || price === 1) return null
-  if (!Number.isSafeInteger(price) || price < 0)
-    throw invalidSourceRecord;
-  const [y, m, d] = iso.split('-'),
-    dates = new Set()
-  for (const month of [m, +m])
-    for (const day of [d, +d])
-      for (const sep of ['/', '-'])
-        for (const time of ['', ' 12:00:00 AM'])
-          dates.add("'" + month + sep + day + sep + y + time + "'")
-  const parts = ['', 'Prior_'].map(
-    (p) =>
-      '(' +
-      p +
-      'Sale_Price=' +
-      price +
-      ' AND ' +
-      p +
-      'Sale_Date IN (' +
-      [...dates].join(',') +
-      '))',
-  )
-  if (book) parts.push("Prior_Book_Page='" + book + "'")
-  return {
-    where: ["Town_Name='" + a.Town_Name + "' AND (" + parts.join(' OR ') + ')'],
-    returnCountOnly: ['true'],
-    f: ['json'],
-  }
 }
 function parse(j, id) {
   if (
-    j.error ||
+    !j || j.error ||
     j.exceededTransferLimit ||
     !Array.isArray(j.features) ||
     j.features.length !== 1
   )
-    throw invalidSourceRecord;
-  const a = j.features[0].attributes
+    throw invalidSourceRecord
+  const a = j.features[0]?.attributes
+  if (
+    !a || Object.keys(a).length !== fields.length ||
+    !Array.isArray(j.fields) || j.fields.length !== fields.length ||
+    !fields.every(key => Object.hasOwn(a, key) && j.fields.some(f => f?.name === key)) ||
+    Object.keys(j.fieldAliases || {}).some(key => !fields.includes(key)) ||
+    (a.Parcel_ID != null && typeof a.Parcel_ID !== 'string')
+  )
+    throw invalidSourceRecord
   if (
     a.COG !== 'Capitol Region' ||
     a.Town_Name !== towns[id.slice(0, 5)] ||
@@ -244,7 +219,7 @@ function parse(j, id) {
     !Number.isSafeInteger(a.OBJECTID) ||
     a.OBJECTID <= 0
   )
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   if (
     !clean(a.Property_City) ||
     clean(a.Property_City) !== clean(a.Town_Name) ||
@@ -254,7 +229,7 @@ function parse(j, id) {
         .map(clean)
         .join(', ')
   )
-    throw Error('Conflicting or incomplete CAMA address')
+    throw invalidSourceRecord
   // Vernon formats the number after the street. Keep the reported zero padding.
   function situs(text) {
     let line = clean(text)
@@ -270,11 +245,11 @@ function parse(j, id) {
     clean(a.Location) &&
     JSON.stringify(situs(a.Location)) !== JSON.stringify(site)
   )
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   const use = clean(a.State_Use_Description),
     condo = /CONDO/.test(use)
   if ((condo || clean(a.Unit_Type)) && !site.unit_identifier)
-    throw invalidSourceRecord;
+    throw invalidSourceRecord
   const type = site.unit_identifier
     ? 'Unit'
     : a.AYB > 0 || a.Appraised_Building > 0
@@ -282,7 +257,7 @@ function parse(j, id) {
       : /^VAC/.test(use)
         ? 'LandParcel'
         : null
-  if (!type) throw Error('Missing property type')
+  if (!type) throw invalidSourceRecord
   const prop = {
     parcel_identifier: a.Parcel_ID ?? a.CAMA_Link,
     property_type: type,
@@ -311,33 +286,23 @@ function parse(j, id) {
     if (Number.isInteger(y) && y >= 1600 && y <= 2025) prop[k] = y
   const sales = []
   for (const p of ['', 'Prior_']) {
-    const iso = date(a[p + 'Sale_Date']),
-      price = a[p + 'Sale_Price']
+    const iso = date(a[p + 'Sale_Date'])
     if (!iso) continue
+    // This snapshot cannot establish how a price is allocated across parcels.
+    if (sales.length && iso >= sales[0].iso)
+      throw invalidSourceRecord
     const ref = p && clean(a.Prior_Book_Page).match(/^(\d+)[ \/-](\d+)$/)
     const deed =
       ref && +ref[1] && +ref[2] ? { book: ref[1], page: ref[2] } : null
-    if (sales.length && iso > sales[0].iso)
-      throw invalidSourceRecord;
-    if (sales.length && iso === sales[0].iso) {
-      if (price !== sales[0].price) throw invalidSourceRecord;
-      sales.pop()
-    }
-    sales.push({
-      iso,
-      price,
-      deed,
-      filter: allocation(a, iso, price, deed ? ref[0] : null),
-    })
+    sales.push({ iso, deed })
   }
-  if (!sales.length) throw noPublishedTransfer;
+  if (!sales.length) throw noPublishedTransfer
   return { a, site, prop, sales }
 }
 
 async function mapPreparedRecord({
   input,
   readCapture,
-  readCaptureBytes,
   writeJson,
   writeRelationship,
 }) {
@@ -352,45 +317,34 @@ async function mapPreparedRecord({
       'source_http_request_source',
     )
   }
-  async function evidence(name, req) {
-    const key = 'source_http_request_' + name
-    await writeJson(key, req)
-    await link(
-      'source_http_request_has_source_document',
-      key,
-      input.capture_documents[name],
-    )
-  }
-
-  const used = new Set()
-  async function read(name, expected) {
-    const req = caps.find((c) => c.name === name)?.request,
-      q = req?.multiValueQueryString
-    if (
-      !q ||
-      req.method !== 'GET' ||
-      req.url !== url ||
-      Object.keys(q).length !== Object.keys(expected).length ||
-      Object.keys(expected).some(
-        (k) => JSON.stringify(q[k]) !== JSON.stringify(expected[k]),
-      )
-    )
-      throw Error('Conflicting source request')
-    used.add(name)
-    await evidence(name, req)
-    return JSON.parse(await readCapture(name))
-  }
-  const id = caps
-    .find((c) => c.name === 'source')
-    ?.request.multiValueQueryString?.where?.[0]?.match(/='([^']+)'$/)?.[1]
+  const req = caps[0].request
+  const q = req.multiValueQueryString
+  const where = q?.where?.[0]
+  const id = typeof where === 'string' && where.match(/='([^']+)'$/)?.[1]
+  const expected = query(id)
   if (
+    req.method !== 'GET' || req.url !== url ||
+    Object.keys(q).length !== Object.keys(expected).length ||
+    Object.keys(expected).some(k => JSON.stringify(q[k]) !== JSON.stringify(expected[k])) ||
     [input.captures.request_identifier, input.parcel?.parcel_identifier].some(
       (x) => x != null && x !== id,
     )
   )
-    throw invalidSourceRecord;
-  const { a, site, prop, sales } = parse(await read('source', query(id)), id)
-
+    throw invalidSourceRecord
+  const raw = await readCapture('source')
+  let data
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    throw invalidSourceRecord
+  }
+  const { site, prop, sales } = parse(data, id)
+  await writeJson('source_http_request_source', req)
+  await link(
+    'source_http_request_has_source_document',
+    'source_http_request_source',
+    input.capture_documents.source,
+  )
   await emit('property', prop)
   await emit('normalized_address', site)
   await link('property_has_address', 'property', 'normalized_address')
@@ -402,7 +356,7 @@ async function mapPreparedRecord({
     range: null,
   })
   await link('property_has_location', 'property', 'location')
-  const params = Object.entries(query(id))
+  const params = Object.entries(expected)
     .map(
       ([k, [v]]) =>
         k +
@@ -417,23 +371,13 @@ async function mapPreparedRecord({
   await link('property_has_file', 'property', 'file')
 
   for (const [i, s] of sales.entries()) {
-    const value = { ownership_transfer_date: s.iso },
-      key = 'sales_history_' + i,
-      check = 'allocation' + i
-    if (s.filter && count(await read(check, s.filter)) === 1)
-      value.purchase_price_amount = s.price
-    await emit('sales_history', value, key)
-    if (i === 0) await link('property_has_sales_history', 'property', key)
-    if (s.filter)
-      await link(
-        'sales_history_has_source_http_request',
-        key,
-        'source_http_request_' + check,
-      )
-    if (i === 0) await link('sales_history_has_file', key, 'file')
+    const key = 'sales_history_' + i
+    await emit('sales_history', { ownership_transfer_date: s.iso }, key)
+    if (i === 0) {
+      await link('property_has_sales_history', 'property', key)
+      await link('sales_history_has_file', key, 'file')
+    }
   }
-
-  if (used.size !== caps.length) throw Error('Unexpected capture')
 }
 
 const invalidSourceRecord = Symbol("invalidSourceRecord")
@@ -443,17 +387,15 @@ export async function handler(context) {
   const archive = context.input?.captures
   if (!Array.isArray(archive?.captures)) return context.block('UNSUPPORTED_CAPTURE_FORMAT')
   if (!archive.captures.length) return context.reject('MISSING_CAPTURE')
-  if (archive.captures.some(c => !c?.name || !c.request) ||
-      new Set(archive.captures.map(c => c.name)).size !== archive.captures.length) {
+  if (archive.captures.length !== 1 || archive.captures[0]?.name !== 'source' ||
+      !archive.captures[0].request)
     return context.reject('INVALID_CAPTURE_METADATA')
-  }
-  const input = context.input
 
   // Validate the complete record before any host writes. Host failures propagate.
   const pending = []
   try {
     await mapPreparedRecord({
-      ...context, input,
+      ...context,
       writeJson: (...args) => { pending.push(['writeJson', args]) },
       writeRelationship: (...args) => { pending.push(['writeRelationship', args]) },
     })
