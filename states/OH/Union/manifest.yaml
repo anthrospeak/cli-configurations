@@ -1,15 +1,15 @@
 version: 1
 sources:
-  parcels: {mode: direct, host: services3.arcgis.com}
-  transfers: {mode: direct, host: services8.arcgis.com}
+  transfers:
+    mode: direct
+    host: services8.arcgis.com
 datasets:
-  parcels: {sources: [parcels]}
-  transfers: {sources: [transfers]}
+  transfers:
+    sources:
+    - transfers
 transforms:
-  county: {dataset: parcels}
-  tax: {dataset: parcels}
-  sales: {dataset: transfers}
+  sales:
+    dataset: transfers
 publications:
-  County: [county]
-  Tax: [tax]
-  Sales History: [sales]
+  Sales History:
+  - sales
