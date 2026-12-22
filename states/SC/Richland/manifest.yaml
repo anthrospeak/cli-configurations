@@ -1,0 +1,19 @@
+version: 1
+sources:
+  richlandmaps:
+    mode: direct
+    host: richlandmaps.com
+datasets:
+  richlandmaps:
+    sources:
+    - richlandmaps
+transforms:
+  county_richlandmaps:
+    dataset: richlandmaps
+  sales_history_richlandmaps:
+    dataset: richlandmaps
+publications:
+  County:
+  - county_richlandmaps
+  Sales History:
+  - sales_history_richlandmaps

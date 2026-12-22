@@ -1,0 +1,19 @@
+version: 1
+sources:
+  parcels:
+    mode: direct
+    host: services.arcgis.com
+datasets:
+  parcels:
+    sources:
+    - parcels
+transforms:
+  parcel:
+    dataset: parcels
+  tax:
+    dataset: parcels
+publications:
+  County:
+  - parcel
+  Tax:
+  - tax
