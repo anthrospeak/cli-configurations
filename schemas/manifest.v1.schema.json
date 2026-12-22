@@ -61,6 +61,17 @@
       "additionalProperties": {
         "$ref": "#/$defs/publicationTransforms"
       }
+    },
+    "publication_identities": {
+      "description": "Optional non-empty map of exact declared publication group labels (e.g. 'County', 'Sales History') to ordered non-empty arrays of distinct, case-sensitive ASCII entity field names ([A-Za-z0-9_]{1,128}).",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/publicationGroup"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/publicationIdentityFields"
+      }
     }
   },
   "$defs": {
@@ -187,6 +198,26 @@
       "uniqueItems": true,
       "items": {
         "$ref": "#/$defs/logicalId"
+      }
+    },
+    "identityField": {
+      "description": "Case-sensitive ASCII entity field name (1..128 letters, digits, or underscores; no line breaks).",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_]{1,128}$",
+      "not": {
+        "type": "string",
+        "pattern": "[\\r\\n]"
+      }
+    },
+    "publicationIdentityFields": {
+      "description": "Ordered non-empty array of distinct, case-sensitive ASCII entity field names identifying a packed record for this publication group.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/identityField"
       }
     }
   }
