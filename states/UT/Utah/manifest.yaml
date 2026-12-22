@@ -1,91 +1,16 @@
 version: 1
 sources:
-  realestatedataset:
-    mode: direct
-    host: realestatedataset.com
   services1:
     mode: direct
     host: services1.arcgis.com
-  services7:
-    mode: direct
-    host: services7.arcgis.com
-  utahcounty:
-    mode: direct
-    host: www.utahcounty.gov
-  utahcounty_tax:
-    mode: direct
-    host: www.utahcounty.gov
-  utahcounty_sales_history:
-    mode: direct
-    host: www.utahcounty.gov
-  bmiwebdocs:
-    mode: list
-    host: bmiwebdocs.utahcounty.gov
-  gispublicweb:
-    mode: list
-    host: gispublicweb.provo.gov
 datasets:
-  realestatedataset:
-    sources:
-    - realestatedataset
   services1:
-    sources:
-    - services1
-  services7:
-    sources:
-    - services7
-  utahcounty:
-    sources:
-    - utahcounty
-  utahcounty_tax:
-    sources:
-    - utahcounty_tax
-  utahcounty_sales_history:
-    sources:
-    - utahcounty_sales_history
-  bmiwebdocs:
-    sources:
-    - bmiwebdocs
-  gispublicweb:
-    sources:
-    - gispublicweb
+    sources: [services1]
 transforms:
-  county_realestatedataset:
-    dataset: realestatedataset
-  sales_history_realestatedataset:
-    dataset: realestatedataset
   county_services1:
     dataset: services1
   tax_services1:
     dataset: services1
-  county_services7:
-    dataset: services7
-  tax_services7:
-    dataset: services7
-  county_utahcounty:
-    dataset: utahcounty
-  tax_utahcounty_tax:
-    dataset: utahcounty_tax
-  sales_history_utahcounty_sales_history:
-    dataset: utahcounty_sales_history
-  mortgage_bmiwebdocs:
-    dataset: bmiwebdocs
-  property_improvement_gispublicweb:
-    dataset: gispublicweb
 publications:
-  County:
-  - county_realestatedataset
-  - county_services1
-  - county_services7
-  - county_utahcounty
-  Sales History:
-  - sales_history_realestatedataset
-  - sales_history_utahcounty_sales_history
-  Tax:
-  - tax_services1
-  - tax_services7
-  - tax_utahcounty_tax
-  Mortgage:
-  - mortgage_bmiwebdocs
-  Property Improvement:
-  - property_improvement_gispublicweb
+  County: [county_services1]
+  Tax: [tax_services1]

@@ -1,11 +1,17 @@
-// UGRC Utah County LIR 2026 (CC BY 4.0). Select one parcel and normalize its situs and geometry.
+// UGRC SGID, Utah County LIR 2026 via Esri, item 69477c1143924bc9990cdb930b033fb5.
+// https://gis.utah.gov/documentation/policy/license/ (CC BY 4.0).
 const url =
   'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_Utah_LIR/FeatureServer/0/query';
-const title = 'UGRC Utah County LIR 2026 (CC BY 4.0)';
+const fields = [
+  'OBJECTID', 'COUNTY_NAME', 'COUNTY_ID', 'PARCEL_ID', 'PARCEL_ADD', 'PARCEL_CITY',
+  'PARCEL_ACRES', 'PROP_CLASS', 'HOUSE_CNT', 'SUBDIV_NAME', 'BLDG_SQFT', 'FLOORS_CNT',
+  'BUILT_YR', 'EFFBUILT_YR', 'CURRENT_ASOF', 'TOTAL_MKT_VALUE', 'LAND_MKT_VALUE',
+];
 const valid = (id) => typeof id === 'string' && /^(?!000000000)\d{9}$/.test(id);
 const query = (id) => ({
   where: ["PARCEL_ID='" + id + "'"],
-  outFields: ['*'],
+  outFields: [fields.join(',')],
+  resultRecordCount: ['4'],
   returnGeometry: ['true'],
   returnCentroid: ['true'],
   outSR: ['4326'],
@@ -177,38 +183,39 @@ function point(x, y) {
 function unpack(data, id) {
   if (
     !valid(id) ||
+    !data ||
+    !Array.isArray(data.fields) ||
+    data.fields.length !== fields.length ||
+    !fields.every((k) => data.fields.some((field) => field?.name === k)) ||
+    Object.keys(data.fieldAliases || {}).some((k) => !fields.includes(k)) ||
     data.error ||
     data.exceededTransferLimit ||
     !Array.isArray(data.features) ||
     !data.features.length ||
+    data.features.length > 4 ||
     data.spatialReference?.wkid !== 4326 ||
     data.geometryType !== 'esriGeometryPolygon'
   )
     throw Error('No complete Utah parcel');
   const first = data.features[0],
-    a = first.attributes;
-  if (!point(first.centroid?.x, first.centroid?.y))
+    a = first?.attributes;
+  if (!a || !point(first.centroid?.x, first.centroid?.y))
     throw Error('Invalid parcel centroid');
 
   // A parcel may repeat for each polygon. All non-geometric attributes
   // must agree. Do not add the same valuation or acreage twice.
-  const spatialFields = new Set(['OBJECTID', 'Shape__Length', 'Shape__Area']);
   const centers = new Set();
   const objectIds = new Set();
   for (const row of data.features) {
-    const b = row.attributes;
+    const b = row?.attributes;
     if (
+      !b ||
+      Object.keys(b).length !== fields.length ||
+      !fields.every((k) => Object.hasOwn(b, k)) ||
       !Number.isSafeInteger(b.OBJECTID) ||
       objectIds.has(b.OBJECTID) ||
-      Object.keys(a).length !== Object.keys(b).length ||
-      Object.keys(a).some(
-        (k) => !Object.hasOwn(b, k) || (!spatialFields.has(k) && b[k] !== a[k]),
-      ) ||
-      !point(row.centroid?.x, row.centroid?.y) ||
-      !Number.isFinite(b.Shape__Area) ||
-      b.Shape__Area <= 0 ||
-      !Number.isFinite(b.Shape__Length) ||
-      b.Shape__Length <= 0
+      fields.some((k) => k !== 'OBJECTID' && b[k] !== a[k]) ||
+      !point(row.centroid?.x, row.centroid?.y)
     )
       throw Error('Conflicting Utah parcel rows');
     objectIds.add(b.OBJECTID);
@@ -262,7 +269,7 @@ function unpack(data, id) {
   }
   if (/^[1-9]\d{0,5}$/.test(a.HOUSE_CNT))
     property.number_of_units = Number(a.HOUSE_CNT);
-  if (clean(a.SUBDIV_NAME) && !invalid.test(clean(a.SUBDIV_NAME)))
+  if (typeof a.SUBDIV_NAME === 'string' && clean(a.SUBDIV_NAME) && !invalid.test(clean(a.SUBDIV_NAME)))
     property.subdivision = a.SUBDIV_NAME.trim();
 
   for (const [, market, land] of values)
@@ -285,32 +292,23 @@ function unpack(data, id) {
   };
 }
 
-async function acquireParcel({ input, params, tools }) {
-  const id = input?.parcel_id;
+export async function fetch({ input, params, tools }) {
+  const keys = Object.keys(input ?? {});
+  const id = input?.[keys[0]];
   if (
-    !valid(id) ||
     Array.isArray(input) ||
-    Object.keys(input).join() !== 'parcel_id' ||
+    keys.length !== 1 ||
+    !['request_identifier', 'parcel_id'].includes(keys[0]) ||
+    !valid(id) ||
     Object.keys(params ?? {}).length
   )
-    throw Error('Only a nine-digit Utah parcel_id string is accepted');
+    throw Error('INVALID_PARCEL_SELECTOR');
   const response = await tools.http.request({
     url,
     method: 'GET',
     multiValueQueryString: query(id),
   });
-  if (response.status !== 200) throw Error('Utah GIS HTTP ' + response.status);
+  if (response.status !== 200) throw Error('UTAH_GIS_HTTP_FAILURE');
   unpack(response.json(), id);
   await tools.capture.save('parcel', response);
-}
-
-// Direct CSV selectors remain strings, including padding and leading zeroes.
-export async function fetch(context) {
-  const row = context.input
-  const keys = row && typeof row === 'object' && !Array.isArray(row) ? Object.keys(row) : []
-  if (keys.length !== 1 || !['request_identifier', 'parcel_id'].includes(keys[0]) ||
-      typeof row[keys[0]] !== 'string' || !row[keys[0]].trim()) {
-    throw Error('INVALID_PARCEL_SELECTOR')
-  }
-  return acquireParcel({ ...context, input: { parcel_id: row[keys[0]] } })
 }

@@ -1,11 +1,17 @@
-// UGRC Utah County LIR 2026 (CC BY 4.0). Select one parcel and normalize its situs and geometry.
+// UGRC SGID, Utah County LIR 2026 via Esri, item 69477c1143924bc9990cdb930b033fb5.
+// https://gis.utah.gov/documentation/policy/license/ (CC BY 4.0).
 const url =
   'https://services1.arcgis.com/99lidPhWCzftIe9K/ArcGIS/rest/services/Parcels_Utah_LIR/FeatureServer/0/query';
-const title = 'UGRC Utah County LIR 2026 (CC BY 4.0)';
+const fields = [
+  'OBJECTID', 'COUNTY_NAME', 'COUNTY_ID', 'PARCEL_ID', 'PARCEL_ADD', 'PARCEL_CITY',
+  'PARCEL_ACRES', 'PROP_CLASS', 'HOUSE_CNT', 'SUBDIV_NAME', 'BLDG_SQFT', 'FLOORS_CNT',
+  'BUILT_YR', 'EFFBUILT_YR', 'CURRENT_ASOF', 'TOTAL_MKT_VALUE', 'LAND_MKT_VALUE',
+];
 const valid = (id) => typeof id === 'string' && /^(?!000000000)\d{9}$/.test(id);
 const query = (id) => ({
   where: ["PARCEL_ID='" + id + "'"],
-  outFields: ['*'],
+  outFields: [fields.join(',')],
+  resultRecordCount: ['4'],
   returnGeometry: ['true'],
   returnCentroid: ['true'],
   outSR: ['4326'],
@@ -177,38 +183,39 @@ function point(x, y) {
 function unpack(data, id) {
   if (
     !valid(id) ||
+    !data ||
+    !Array.isArray(data.fields) ||
+    data.fields.length !== fields.length ||
+    !fields.every((k) => data.fields.some((field) => field?.name === k)) ||
+    Object.keys(data.fieldAliases || {}).some((k) => !fields.includes(k)) ||
     data.error ||
     data.exceededTransferLimit ||
     !Array.isArray(data.features) ||
     !data.features.length ||
+    data.features.length > 4 ||
     data.spatialReference?.wkid !== 4326 ||
     data.geometryType !== 'esriGeometryPolygon'
   )
     throw invalidSourceRecord;
   const first = data.features[0],
-    a = first.attributes;
-  if (!point(first.centroid?.x, first.centroid?.y))
-    throw Error('Invalid parcel centroid');
+    a = first?.attributes;
+  if (!a || !point(first.centroid?.x, first.centroid?.y))
+    throw invalidSourceRecord;
 
   // A parcel may repeat for each polygon. All non-geometric attributes
   // must agree. Do not add the same valuation or acreage twice.
-  const spatialFields = new Set(['OBJECTID', 'Shape__Length', 'Shape__Area']);
   const centers = new Set();
   const objectIds = new Set();
   for (const row of data.features) {
-    const b = row.attributes;
+    const b = row?.attributes;
     if (
+      !b ||
+      Object.keys(b).length !== fields.length ||
+      !fields.every((k) => Object.hasOwn(b, k)) ||
       !Number.isSafeInteger(b.OBJECTID) ||
       objectIds.has(b.OBJECTID) ||
-      Object.keys(a).length !== Object.keys(b).length ||
-      Object.keys(a).some(
-        (k) => !Object.hasOwn(b, k) || (!spatialFields.has(k) && b[k] !== a[k]),
-      ) ||
-      !point(row.centroid?.x, row.centroid?.y) ||
-      !Number.isFinite(b.Shape__Area) ||
-      b.Shape__Area <= 0 ||
-      !Number.isFinite(b.Shape__Length) ||
-      b.Shape__Length <= 0
+      fields.some((k) => k !== 'OBJECTID' && b[k] !== a[k]) ||
+      !point(row.centroid?.x, row.centroid?.y)
     )
       throw invalidSourceRecord;
     objectIds.add(b.OBJECTID);
@@ -225,10 +232,10 @@ function unpack(data, id) {
   // listed at https://gis.utah.gov/products/sgid/cadastre/parcels/ .
   // An arbitrary CURRENT_ASOF is not sufficient to date a new assessment.
   if (a.CURRENT_ASOF !== 1790748000000)
-    throw Error('Unverified Utah LIR release');
+    throw invalidSourceRecord;
   const values = a.TOTAL_MKT_VALUE == null && a.LAND_MKT_VALUE == null
     ? [] : [[2026, a.TOTAL_MKT_VALUE, a.LAND_MKT_VALUE]];
-  if (!values.length) throw Error('No annual roll value');
+  if (!values.length) throw invalidSourceRecord;
   const year = a.BUILT_YR,
     area = a.BLDG_SQFT,
     usage = a.PROP_CLASS,
@@ -258,12 +265,12 @@ function unpack(data, id) {
       a.EFFBUILT_YR < 1800 ||
       a.EFFBUILT_YR > 2026
     )
-      throw Error('Invalid effective year');
+      throw invalidSourceRecord;
     property.property_effective_built_year = a.EFFBUILT_YR;
   }
   if (/^[1-9]\d{0,5}$/.test(a.HOUSE_CNT))
     property.number_of_units = Number(a.HOUSE_CNT);
-  if (clean(a.SUBDIV_NAME) && !invalid.test(clean(a.SUBDIV_NAME)))
+  if (typeof a.SUBDIV_NAME === 'string' && clean(a.SUBDIV_NAME) && !invalid.test(clean(a.SUBDIV_NAME)))
     property.subdivision = a.SUBDIV_NAME.trim();
 
   for (const [, market, land] of values)
@@ -272,7 +279,7 @@ function unpack(data, id) {
       market < 0 ||
       (land != null && (!Number.isFinite(land) || land < 0 || land > market))
     )
-      throw Error('Missing or conflicting valuation');
+      throw invalidSourceRecord;
   // A polygon centroid is not a parcel centroid for a split parcel.
   const center = centers.size === 1 ? first.centroid : null;
   return {
@@ -294,6 +301,8 @@ async function mapPreparedRecord(ctx) {
   const expected = query(id);
   if (
     extra.length ||
+    (ctx.input.captures.request_identifier != null &&
+      ctx.input.captures.request_identifier !== id) ||
     !valid(id) ||
     c.name !== 'parcel' ||
     c.type !== 'json' ||
@@ -308,10 +317,14 @@ async function mapPreparedRecord(ctx) {
     )
   )
     throw invalidSourceRecord;
-  const { features, center, property, site, values, acres, county } = unpack(
-    JSON.parse(await ctx.readCapture(c.name)),
-    id,
-  );
+  const raw = await ctx.readCapture(c.name);
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    throw invalidSourceRecord;
+  }
+  const { features, center, property, site, values, acres, county } = unpack(data, id);
   const source = 'source_http_request';
   const link = (type, from, to) =>
     ctx.writeRelationship({ type, from, to, name: [type, from, to].join('_') });
@@ -323,7 +336,7 @@ async function mapPreparedRecord(ctx) {
   }
   await ctx.writeJson(source, req);
   const doc = ctx.input.capture_documents?.[c.name];
-  if (!doc) throw Error('Missing embedded GIS document');
+  if (!doc) throw invalidSourceRecord;
   await link('source_http_request_has_source_document', source, doc);
   await entity('property', property);
   await link(
@@ -360,7 +373,7 @@ async function mapPreparedRecord(ctx) {
   await link(
     'property_has_file',
     'property',
-    await entity('file', { name: title + ' ' + id, original_url }),
+    await entity('file', { name: 'UGRC SGID Utah County LIR 2026 via Esri, selected, deduplicated and normalized under https://creativecommons.org/licenses/by/4.0/', original_url }),
   );
 
   await entity('tax_authority', {
