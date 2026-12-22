@@ -1,54 +1,15 @@
 version: 1
 sources:
-  datasets_server:
-    mode: direct
-    host: datasets-server.huggingface.co
-  imslake:
-    mode: direct
-    host: imslake.org
   services3:
     mode: direct
     host: services3.arcgis.com
-  lakecountyil_energovpub:
-    mode: list
-    host: lakecountyil-energovpub.tylerhost.net
 datasets:
-  datasets_server:
-    sources:
-    - datasets_server
-  imslake:
-    sources:
-    - imslake
   services3:
     sources:
     - services3
-  lakecountyil_energovpub:
-    sources:
-    - lakecountyil_energovpub
 transforms:
-  county_datasets_server:
-    dataset: datasets_server
-  sales_history_datasets_server:
-    dataset: datasets_server
-  county_imslake:
-    dataset: imslake
-  sales_history_imslake:
-    dataset: imslake
-  tax_imslake:
-    dataset: imslake
   county_services3:
     dataset: services3
-  property_improvement_lakecountyil_energovpub:
-    dataset: lakecountyil_energovpub
 publications:
   County:
-  - county_datasets_server
-  - county_imslake
   - county_services3
-  Sales History:
-  - sales_history_datasets_server
-  - sales_history_imslake
-  Tax:
-  - tax_imslake
-  Property Improvement:
-  - property_improvement_lakecountyil_energovpub

@@ -1,0 +1,16 @@
+version: 1
+sources:
+  parcels: {mode: direct, host: maps.nnva.gov}
+  sites: {mode: direct, host: maps.nnva.gov}
+datasets:
+  parcel:
+    sources: [parcels, sites]
+    assemble: by_parcel
+transforms:
+  property: {dataset: parcel}
+  tax: {dataset: parcel}
+  sales: {dataset: parcel}
+publications:
+  County: [property]
+  Tax: [tax]
+  Sales History: [sales]
