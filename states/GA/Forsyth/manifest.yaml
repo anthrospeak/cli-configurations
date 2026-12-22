@@ -1,0 +1,15 @@
+version: 1
+sources:
+  forsythproperty:
+    mode: direct
+    host: forsythproperty.assurancegov.com
+datasets:
+  forsythproperty:
+    sources:
+    - forsythproperty
+transforms:
+  tax_forsythproperty:
+    dataset: forsythproperty
+publications:
+  Tax:
+  - tax_forsythproperty
