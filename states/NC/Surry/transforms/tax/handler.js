@@ -1,0 +1,327 @@
+// NC OneMap. Surry County Assessor supplies twelve-digit parcel numbers.
+// Request only identification, situs, cadastral, and assessment evidence.
+const fields =
+  'parno,nparno,stcntyfips,cntyname,sstate,siteadd,sunit,scity,szip,saddno,saddpref,saddstname,saddstr,saddsttyp,saddstsuf,struct,parusedesc,gisacres,parvaltype,parval,landval,improvval'.split(
+    ',',
+  );
+const pin = (id) => typeof id === 'string' && /^(?!0{12}$)\d{12}$/.test(id);
+function query(id) {
+  return {
+    method: 'GET',
+    url: 'https://services.nconemap.gov/secure/rest/services/NC1Map_Parcels/FeatureServer/1/query',
+    multiValueQueryString: {
+      where: ["nparno='37171_" + id + "'"],
+      outFields: [fields.join(',')],
+      returnGeometry: ['true'],
+      returnCentroid: ['true'],
+      outSR: ['4326'],
+      resultRecordCount: ['2'],
+      f: ['json'],
+    },
+  };
+}
+function exact(data, id) {
+  const a = data?.features?.[0]?.attributes;
+  return (
+    !data?.error &&
+    !data?.exceededTransferLimit &&
+    Array.isArray(data?.features) &&
+    data.features.length === 1 &&
+    a?.parno === id &&
+    a.nparno === '37171_' + id &&
+    a.stcntyfips === '37171' &&
+    a.cntyname === 'Surry' &&
+    a.sstate === 'NC' &&
+    Object.keys(a).length === fields.length &&
+    fields.every((k) => Object.hasOwn(a, k))
+  );
+}
+const clean = (value) => value?.trim().replace(/\s+/g, ' ').toUpperCase() || '';
+const suffixes =
+  'Rd St Ln Dr Ct Trl Ave Way Cir Pl Blvd Loop Ter Hwy Path Run Trce Pkwy Sq Xing Pt Cv Aly Park Ext Bnd Walk Vw Crk Grv Holw Mnr Mtn Rdg Hl'.split(
+    ' ',
+  );
+const direction = /^(N|NE|E|SE|S|SW|W|NW)$/;
+const invalid =
+  /\b(?:BOX|UNKNOWN|UNNAMED|UNASSIGNED|TBD|NONE|NULL|NO NAME|NO ADDRESS|NO SITUS|UNAVAILABLE|VACANT|MULTIPLE|VARIOUS|MISSING|NOT AVAILABLE|REDACTED|NA|TBA|UNK|TEST)\b/;
+function address(a) {
+  const line = clean(a.siteadd);
+  const match =
+    /^(0*[1-9]\d*[A-Z]?) (.+?)(?: (?:APT |UNIT |STE |SUITE |#\s*)([A-Z0-9-]+))?$/.exec(
+      line,
+    );
+  if (!match || invalid.test(line)) return null;
+  const [, number, street, inline] = match;
+  const separate = clean(a.sunit).replace(
+    /^(?:APT |UNIT |STE |SUITE |#\s*)/,
+    '',
+  );
+  const unit = inline || separate;
+  if (
+    (clean(a.sunit) && !separate) ||
+    /^(?:UNIT|APT|STE|SUITE)$/.test(separate) ||
+    (inline && separate && inline !== separate) ||
+    (unit &&
+      (!/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/.test(unit) ||
+        invalid.test(unit) ||
+        /^0+$/.test(unit)))
+  )
+    return null;
+  const city = clean(a.scity),
+    zip = clean(a.szip);
+  if (
+    (city && (!/^[A-Z][A-Z '-]+$/.test(city) || invalid.test(city))) ||
+    (zip && !/^(?!00000|99999)\d{5}(?:-?\d{4})?$/.test(zip))
+  )
+    return null;
+  const parts = street.split(' ');
+  const pre = direction.test(parts[0]) ? parts.shift() : null;
+  const post = direction.test(parts.at(-1)) ? parts.pop() : null;
+  const suffix = suffixes.find((s) => s.toUpperCase() === parts.at(-1)) || null;
+  if (suffix) parts.pop();
+  const name = parts.join(' ');
+  // A historical highway name does not establish a current route.
+  const historical = /^OLD (?:(?:US|NC) (?:HWY )?|HWY )\d+[A-Z]?$/.test(name);
+  const route = /^(?:(?:US|NC) (?:HWY )?|HWY )(\d+[A-Z]?)$/.exec(name);
+  if (
+    !route &&
+    !historical &&
+    (!suffix ||
+      !/^(?:[A-Z][A-Z '-]*|\d+(?:ST|ND|RD|TH))$/.test(name) ||
+      /\b(?:APT|UNIT|LOT|STE|SUITE|BLDG|AND|OR|RD|LN|DR|CT|STREET|ROAD)\b/.test(
+        name,
+      ) ||
+      parts.some((p) => direction.test(p)))
+  )
+    return null;
+  for (const [field, val] of Object.entries({
+    saddno: number,
+    saddpref: pre,
+    saddstname: street,
+    saddstr: name,
+    saddsttyp: suffix,
+    saddstsuf: post,
+  })) {
+    if (clean(a[field]) && clean(a[field]) !== clean(val)) return null;
+  }
+  return {
+    country_code: 'US',
+    state_code: a.sstate,
+    county_name: a.cntyname,
+    street_number: number,
+    street_name: name,
+    street_pre_directional_text: pre,
+    street_post_directional_text: post,
+    street_suffix_type: suffix,
+    route_number: route?.[1] || null,
+    unit_identifier: unit || null,
+    city_name: city || null,
+    postal_code: zip.slice(0, 5) || null,
+    plus_four_postal_code: zip.replace('-', '').slice(5) || null,
+  };
+}
+function matches(req, id, url) {
+  const expected = query(id),
+    q = req?.multiValueQueryString;
+  if (
+    req?.url !== expected.url ||
+    req.method !== 'GET' ||
+    req.body != null ||
+    req.headers != null ||
+    req.json != null ||
+    !q ||
+    Object.keys(q).length !==
+      Object.keys(expected.multiValueQueryString).length ||
+    !Object.entries(expected.multiValueQueryString).every(
+      ([key, v]) =>
+        Array.isArray(q[key]) && q[key].length === 1 && q[key][0] === v[0],
+    )
+  )
+    return false;
+  return (
+    url ===
+    req.url +
+      '?' +
+      Object.entries(q)
+        .map(
+          ([key, v]) =>
+            key +
+            '=' +
+            encodeURIComponent(v[0]).replace(/%20/g, '+').replace(/'/g, '%27'),
+        )
+        .join('&')
+  );
+}
+const point = (p) =>
+  Number.isFinite(p?.x) &&
+  Number.isFinite(p?.y) &&
+  p.x > -81.1 &&
+  p.x < -80.3 &&
+  p.y > 36.15 &&
+  p.y < 36.6;
+export async function handler(ctx) {
+  const archive = ctx.input?.captures,
+    caps = archive?.captures;
+  if (!Array.isArray(caps) || !ctx.input.capture_documents?.parcel)
+    return ctx.block('UNSUPPORTED_ARCHIVE');
+  if (caps.length !== 1 || caps[0]?.name !== 'parcel')
+    return ctx.reject('INVALID_CAPTURE_SET');
+  const req = caps[0].request;
+  const id =
+    archive.request_identifier ??
+    /^nparno='37171_(\d{12})'$/.exec(
+      req?.multiValueQueryString?.where?.[0],
+    )?.[1];
+  if (
+    !pin(id) ||
+    !matches(req, id, archive.sourceUrl) ||
+    (ctx.input.parcel != null && ctx.input.parcel.parcel_identifier !== id)
+  )
+    return ctx.reject('PARCEL_REQUEST_MISMATCH');
+  const raw = await ctx.readCapture('parcel');
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return ctx.reject('MALFORMED_CAPTURE');
+  }
+  if ([429, 502, 503, 504].includes(data?.error?.code))
+    return ctx.retry('SERVICE_UNAVAILABLE');
+  if (!exact(data, id)) return ctx.reject('INVALID_PARCEL');
+  const { attributes: a, centroid, geometry } = data.features[0];
+  const numbers = ['gisacres', 'landval', 'improvval', 'parval'];
+  if (
+    fields.some(
+      (k) => !numbers.includes(k) && a[k] != null && typeof a[k] !== 'string',
+    )
+  )
+    return ctx.reject('INVALID_ATTRIBUTE_TYPE');
+  if (
+    !clean(a.siteadd) ||
+    (/^0+(?: |$)/.test(clean(a.siteadd)) &&
+      (!clean(a.saddno) || /^0+$/.test(clean(a.saddno))))
+  )
+    return ctx.skip('NO_SITUS');
+  const site = address(a);
+  if (!site) return ctx.reject('INVALID_SITUS');
+  if (data.spatialReference?.wkid !== 4326 || !point(centroid))
+    return ctx.reject('INVALID_CENTROID');
+
+  const property = {
+    parcel_identifier: id,
+    property_type: 'LandParcel',
+    property_legal_description_text: null,
+  };
+  // Some Surry parcels have contradictory use and structure flags.
+  // Retain the independent parcel and assessment facts in those cases.
+  const structure = clean(a.struct),
+    usage = clean(a.parusedesc);
+  if (!['Y', 'N', 'U', ''].includes(structure))
+    return ctx.reject('INVALID_STRUCTURE_FLAG');
+  if (structure === 'Y' && usage === 'IMPROVED')
+    property.build_status = 'Improved';
+  if (structure === 'N' && usage === 'VACANT')
+    property.build_status = 'VacantLand';
+  const location = {
+    longitude: centroid.x,
+    latitude: centroid.y,
+    section: null,
+    township: null,
+    range: null,
+    block: null,
+    lot: null,
+  };
+  // Revision and conversion dates do not establish an assessment year.
+  const amounts = [a.parval, a.landval, a.improvval];
+  if (amounts.every((n) => n == null)) return ctx.skip('NO_VALUES');
+  if (a.parvaltype !== 'Assessed') return ctx.reject('UNSUPPORTED_VALUE_BASIS');
+  if (amounts.some((n) => n != null && (!Number.isSafeInteger(n) || n < 0)))
+    return ctx.reject('INVALID_VALUE');
+  if (a.parval == null) return ctx.reject('MISSING_ASSESSMENT');
+  if (
+    a.landval > a.parval ||
+    a.improvval > a.parval ||
+    (a.landval != null &&
+      a.improvval != null &&
+      a.landval + a.improvval !== a.parval)
+  )
+    return ctx.reject('CONFLICTING_ASSESSMENT');
+  if (!a.parval) return ctx.skip('NO_POSITIVE_ASSESSMENT');
+  const tax = {
+    tax_year: null,
+    property_assessed_value_amount: a.parval,
+    property_building_amount: a.improvval,
+    monthly_tax_amount: null,
+    period_start_date: null,
+    period_end_date: null,
+  };
+  if (a.landval != null) tax.property_land_amount = a.landval;
+  const source = 'source_http_request_parcel';
+  let n = 0;
+  const link = (type, from, to) =>
+    ctx.writeRelationship({ type, from, to, name: 'rel_' + ++n });
+  const trace = (k, entity, field) =>
+    ctx.map('parcel', ['features', 0, 'attributes', k], { entity, field });
+  async function put(type, value, key = type) {
+    await ctx.writeJson(key, value);
+    await link(type + '_has_source_http_request', key, source);
+    return key;
+  }
+  await ctx.writeJson(source, req);
+  await link(
+    'source_http_request_has_source_document',
+    source,
+    ctx.input.capture_documents.parcel,
+  );
+  trace('parno', 'property', 'parcel_identifier');
+  if (property.build_status)
+    for (const k of ['struct', 'parusedesc'])
+      trace(k, 'property', 'build_status');
+  for (const [k, field] of [
+    ['x', 'longitude'],
+    ['y', 'latitude'],
+  ])
+    ctx.map('parcel', ['features', 0, 'centroid', k], {
+      entity: 'location',
+      field,
+    });
+  const siteKeys = {
+    state_code: 'sstate',
+    county_name: 'cntyname',
+    city_name: 'scity',
+    postal_code: 'szip',
+    plus_four_postal_code: 'szip',
+    unit_identifier: clean(a.sunit) ? 'sunit' : 'siteadd',
+  };
+  for (const [key, value] of Object.entries(site))
+    if (value && key !== 'country_code')
+      trace(siteKeys[key] || 'siteadd', 'normalized_address', key);
+  await put('property', property);
+  await link(
+    'property_has_address',
+    'property',
+    await put('normalized_address', site),
+  );
+  await link(
+    'property_has_location',
+    'property',
+    await put('location', location),
+  );
+  await link(
+    'property_has_file',
+    'property',
+    await put('file', {
+      name: 'Surry County NC OneMap parcel ' + id + '.json',
+      original_url: archive.sourceUrl,
+    }),
+  );
+  for (const [k, field] of Object.entries({
+    parval: 'property_assessed_value_amount',
+    landval: 'property_land_amount',
+    improvval: 'property_building_amount',
+  })) {
+    if (a[k] != null) trace(k, 'tax', field);
+  }
+  await link('property_has_tax', 'property', await put('tax', tax));
+  await link('tax_has_file', 'tax', 'file');
+}
