@@ -1,32 +1,15 @@
 version: 1
 sources:
-  propertyaccess:
-    mode: direct
-    host: propertyaccess.summitoh.net
   services3:
     mode: direct
     host: services3.arcgis.com
 datasets:
-  propertyaccess:
-    sources:
-    - propertyaccess
   services3:
     sources:
     - services3
 transforms:
-  county_propertyaccess:
-    dataset: propertyaccess
-  sales_history_propertyaccess:
-    dataset: propertyaccess
-  tax_propertyaccess:
-    dataset: propertyaccess
   county_services3:
     dataset: services3
 publications:
   County:
-  - county_propertyaccess
   - county_services3
-  Sales History:
-  - sales_history_propertyaccess
-  Tax:
-  - tax_propertyaccess
