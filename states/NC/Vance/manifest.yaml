@@ -1,0 +1,11 @@
+version: 1
+sources:
+  onemap: {mode: direct, host: services.nconemap.gov}
+datasets:
+  parcel: {sources: [onemap]}
+transforms:
+  county: {dataset: parcel}
+  tax: {dataset: parcel}
+publications:
+  County: [county]
+  Tax: [tax]
