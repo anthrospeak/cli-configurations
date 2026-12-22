@@ -1,0 +1,15 @@
+version: 1
+sources:
+  services6:
+    mode: direct
+    host: services6.arcgis.com
+datasets:
+  services6:
+    sources:
+    - services6
+transforms:
+  county_services6:
+    dataset: services6
+publications:
+  County:
+  - county_services6

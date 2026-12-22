@@ -1,0 +1,15 @@
+version: 1
+sources:
+  services2:
+    mode: list
+    host: services2.arcgis.com
+datasets:
+  services2:
+    sources:
+    - services2
+transforms:
+  property_improvement_services2:
+    dataset: services2
+publications:
+  Property Improvement:
+  - property_improvement_services2

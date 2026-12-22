@@ -3,53 +3,13 @@ sources:
   services3:
     mode: direct
     host: services3.arcgis.com
-  services3_sales_history:
-    mode: direct
-    host: services3.arcgis.com
-  lancasterscdeeds:
-    mode: list
-    host: lancasterscdeeds.com
-  lancastercountysc:
-    mode: list
-    host: www.lancastercountysc.gov
-  lancastersctax:
-    mode: direct
-    host: lancastersctax.qpaybill.com
 datasets:
   services3:
     sources:
     - services3
-  services3_sales_history:
-    sources:
-    - services3_sales_history
-  lancasterscdeeds:
-    sources:
-    - lancasterscdeeds
-  lancastercountysc:
-    sources:
-    - lancastercountysc
-  lancastersctax:
-    sources:
-    - lancastersctax
 transforms:
   county_services3:
     dataset: services3
-  sales_history_services3_sales_history:
-    dataset: services3_sales_history
-  mortgage_lancasterscdeeds:
-    dataset: lancasterscdeeds
-  property_improvement_lancastercountysc:
-    dataset: lancastercountysc
-  tax_lancastersctax:
-    dataset: lancastersctax
 publications:
   County:
   - county_services3
-  Sales History:
-  - sales_history_services3_sales_history
-  Mortgage:
-  - mortgage_lancasterscdeeds
-  Property Improvement:
-  - property_improvement_lancastercountysc
-  Tax:
-  - tax_lancastersctax

@@ -1,0 +1,15 @@
+version: 1
+sources:
+  permits:
+    mode: list
+    host: services1.arcgis.com
+datasets:
+  building:
+    sources:
+    - permits
+transforms:
+  permit:
+    dataset: building
+publications:
+  Property Improvement:
+  - permit

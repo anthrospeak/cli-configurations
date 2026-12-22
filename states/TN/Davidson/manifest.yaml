@@ -1,0 +1,33 @@
+version: 1
+sources:
+  maps:
+    mode: direct
+    host: maps.nashville.gov
+  services2:
+    mode: list
+    host: services2.arcgis.com
+datasets:
+  maps:
+    sources:
+    - maps
+  services2:
+    sources:
+    - services2
+transforms:
+  county_maps:
+    dataset: maps
+  tax_maps:
+    dataset: maps
+  sales_history_maps:
+    dataset: maps
+  property_improvement_services2:
+    dataset: services2
+publications:
+  County:
+  - county_maps
+  Tax:
+  - tax_maps
+  Sales History:
+  - sales_history_maps
+  Property Improvement:
+  - property_improvement_services2
