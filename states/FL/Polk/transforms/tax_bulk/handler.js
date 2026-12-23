@@ -1,14 +1,20 @@
 export async function handler({ input, readCapture, writeJson, writeRelationship, skip, reject }) {
   const request = input.captures.captures.find(c => c.name === 'parcel')?.request
-  const whereParcel = request?.multiValueQueryString?.where
+  const assembly = input.captures.assembly
   const parcel = JSON.parse(await readCapture('parcel'))
   if (parcel?.error || parcel?.exceededTransferLimit || !Array.isArray(parcel?.features) || parcel.features.length !== 1)
     return reject('INVALID_PARCEL_RESULT')
   const row = parcel.features[0]?.attributes
   const id = row?.PARCELID
+  const key = assembly?.record_key
+  const retained = typeof key === 'string' && /^(\d{18}):retained:([1-6])$/.exec(key)
   if (typeof id !== 'string' || /^0+$/.test(id) || !/^\d{18}$/.test(id) ||
-      !Array.isArray(whereParcel) || whereParcel.length !== 1 || whereParcel[0] !== "PARCELID = '" + id + "'")
+      assembly?.dataset !== 'parcel_history' || assembly.assembler !== 'group_parcels' ||
+      (retained ? retained[1] : key) !== id || input.captures.request_identifier !== key ||
+      request?.url !== 'https://map.polkflpa.gov/proxy.ashx' ||
+      request.multiValueQueryString?.['https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/0/query?f']?.[0] !== 'json')
     return reject('PARCEL_IDENTIFIER_MISMATCH')
+  if (retained && (Number(retained[2]) & 2)) return skip('ALREADY_PUBLISHED_OR_COMPLETED')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
   const site = /^(.+?)\s{2,}(.+?)\s+(\d{5})$/.exec(row.PROP_LOCATION?.trim())
   if (!site) return reject('INCOMPLETE_PROPERTY_ADDRESS')
@@ -17,30 +23,11 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   if ((row.SHORT_DESC != null && typeof row.SHORT_DESC !== 'string') ||
       (row.DOR_USECD != null && typeof row.DOR_USECD !== 'string')) return reject('INVALID_PARCEL_DETAILS')
   const legal = row.SHORT_DESC?.replace(/\s+/g, ' ').trim() || null
-  const salesRequest = input.captures.captures.find(c => c.name === 'sales')?.request
-  const where = salesRequest?.multiValueQueryString?.where
-  const result = JSON.parse(await readCapture('sales'))
-  if (result?.error || result?.exceededTransferLimit || !Array.isArray(result?.features) ||
-      !Array.isArray(where) || where.length !== 1 || where[0] !== "PARCEL_ID = '" + id + "'")
-    return reject('INVALID_SALES_RESULT')
-  const deeds = []
-  for (const feature of result.features) {
-    const sale = feature?.attributes
-    if (sale?.PARCEL_ID !== id) return reject('SALES_PARCEL_MISMATCH')
-    if (typeof sale.TRNS_DSCR !== 'string' || !sale.TRNS_DSCR.trim()) return reject('MISSING_TRANSFER_TYPE')
-    // A life estate, lien or miscellaneous instrument need not convey ownership.
-    if (!/^(?:[A-Z ]*\bDEED|QUIT CLAIM)$/i.test(sale.TRNS_DSCR.trim())) continue
-    if (!Number.isFinite(sale.PRICE) || sale.PRICE < 0) return reject('INVALID_SALE_PRICE')
-    if (sale.PRICE === 0) continue
-    if (!Number.isInteger(sale.SALEDT)) return reject('INVALID_SALE_DATE')
-    const date = new Date(sale.SALEDT)
-    if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 1800 || date.getUTCFullYear() > 2100)
-      return reject('INVALID_SALE_DATE')
-    deeds.push(sale)
-  }
-  if (!deeds.length) return skip('NO_QUALIFYING_SALE')
-  deeds.sort((a,b) => b.SALEDT - a.SALEDT)
-  if (deeds[0].SALEDT === deeds[1]?.SALEDT) return reject('AMBIGUOUS_LATEST_DEED')
+  if (typeof row.VLS_FRMTXRLL !== 'string') return reject('MISSING_TAX_ROLL')
+  const year = /^(\d{4}) Final$/i.exec(row.VLS_FRMTXRLL?.trim())
+  if (!year || +year[1] < 1800 || !Number.isFinite(row.ASSESSVAL) ||
+      [row.ASSESSVAL,row.TOT_BLD_VAL,row.TOT_LND_VAL,row.TOTALVAL,row.EX_VAL,row.TAXVAL]
+        .some(v => v != null && (!Number.isFinite(v) || v < 0))) return reject('INVALID_FINAL_ASSESSMENT')
   const link = (type, from, to) => writeRelationship({ type, name: 'rel_' + from + '_' + to, from, to })
   await writeJson('source_http_request', request)
   await link('source_http_request_has_source_document', 'source_http_request', input.capture_documents.parcel)
@@ -64,25 +51,26 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   })
   await link('property_has_address', 'property', 'address')
   await link('property_has_location', 'property', 'location')
-  await writeJson('file', { name: 'Polk Property Appraiser GIS parcel', original_url: input.captures.sourceUrl })
+  const query = request.multiValueQueryString
+  const url = request.url + '?https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/0/query?f=json' +
+    '&where=' + encodeURIComponent(query.where[0]).replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29') + '&returnGeometry=false&outFields=' +
+    query.outFields[0] + '&orderByFields=OBJECTID%20ASC&resultRecordCount=5000'
+  await writeJson('file', { name: 'Polk Property Appraiser GIS parcel', original_url: url })
   await link('property_has_file', 'property', 'file')
   await link('file_has_source_http_request', 'file', 'source_http_request')
-  await writeJson('source_http_request_sales', salesRequest)
-  await link('source_http_request_has_source_document', 'source_http_request_sales', input.capture_documents.sales)
-  const seen = new Set()
-  for (const transfer of deeds) {
-    const date = new Date(transfer.SALEDT).toISOString().slice(0, 10)
-    // The group has no deed relationship. Different instruments with the
-    // same date and consideration hash to one identical sales history.
-    const key = date + ':' + transfer.PRICE
-    if (seen.has(key)) continue
-    const sale = seen.size ? 'sales_history_' + (seen.size + 1) : 'sales_history'
-    seen.add(key)
-    await writeJson(sale, { ownership_transfer_date: date, purchase_price_amount: transfer.PRICE })
-    await link('sales_history_has_source_http_request', sale, 'source_http_request_sales')
-  }
-  await link('property_has_sales_history', 'property', 'sales_history')
-  await link('sales_history_has_file', 'sales_history', 'file')
+  await writeJson('tax', {
+    tax_year: Number(year[1]),
+    property_assessed_value_amount: row.ASSESSVAL,
+    property_building_amount: row.TOT_BLD_VAL,
+    property_land_amount: row.TOT_LND_VAL,
+    property_market_value_amount: row.TOTALVAL ?? undefined,
+    property_exemption_amount: row.EX_VAL,
+    property_taxable_value_amount: row.TAXVAL ?? undefined,
+    monthly_tax_amount: null, period_start_date: null, period_end_date: null,
+  })
+  await link('property_has_tax', 'property', 'tax')
+  await link('tax_has_source_http_request', 'tax', 'source_http_request')
+  await link('tax_has_file', 'tax', 'file')
 }
 
 // Each handler is shipped alone. Preserve street directionals and explicit unit identifiers.
