@@ -9,6 +9,9 @@ sources:
   permits:
     mode: list
     host: gis.lakecountyfl.gov
+  gis_pages:
+    mode: bulk
+    host: services9.arcgis.com
 datasets:
   parcels:
     sources: [appraiser]
@@ -16,6 +19,9 @@ datasets:
     sources: [clerk]
   issued_permits:
     sources: [permits]
+  roll_parcels:
+    sources: [gis_pages]
+    assemble: roll_by_parcel
 transforms:
   property:
     dataset: parcels
@@ -27,8 +33,10 @@ transforms:
     dataset: instruments
   permit:
     dataset: issued_permits
+  roll_property:
+    dataset: roll_parcels
 publications:
-  County: [property]
+  County: [property, roll_property]
   Tax: [taxes]
   Sales History: [sales]
   Mortgage: [mortgage]
@@ -38,3 +46,9 @@ publication_identities:
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
   Property Improvement: [parcel_identifier, permit_number, permit_issue_date]
+publication_priority:
+  County:
+    - transform: property
+      hosts: [www.lakecopropappr.com]
+    - transform: roll_property
+      hosts: [services9.arcgis.com]
