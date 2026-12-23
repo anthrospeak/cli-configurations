@@ -3,6 +3,9 @@ sources:
   appraiser:
     mode: direct
     host: search.property-appraiser.org
+  nal:
+    mode: bulk
+    host: files.property-appraiser.org
   clerk:
     mode: list
     host: officialrecords.osceolaclerk.org
@@ -12,6 +15,9 @@ sources:
 datasets:
   parcels:
     sources: [appraiser]
+  roll_parcels:
+    sources: [nal]
+    assemble: by_strap
   instruments:
     sources: [clerk]
   permits:
@@ -19,6 +25,8 @@ datasets:
 transforms:
   county:
     dataset: parcels
+  roll_county:
+    dataset: roll_parcels
   tax:
     dataset: parcels
   sales_history:
@@ -28,7 +36,7 @@ transforms:
   permits:
     dataset: permits
 publications:
-  County: [county]
+  County: [county, roll_county]
   Tax: [tax]
   Sales History: [sales_history]
   Mortgage: [mortgage]
@@ -38,3 +46,9 @@ publication_identities:
   Sales History: [parcel_identifier]
   Mortgage: [loan_identifier]
   Property Improvement: [permit_number]
+publication_priority:
+  County:
+    - transform: county
+      hosts: [search.property-appraiser.org]
+    - transform: roll_county
+      hosts: [files.property-appraiser.org]
