@@ -45,5 +45,4 @@ publications:
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
-  Property Improvement: [parcel_identifier, permit_number, permit_issue_date]
   Mortgage: [loan_identifier]
