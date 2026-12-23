@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -252,6 +253,43 @@ class PublicationIdentitiesTests(unittest.TestCase):
         for bad_selector in ("Nonexistent", "Sales__History", "County\n", "  County  "):
             with self.subTest(bad_selector=bad_selector), self.assertRaises(KeyError):
                 V1.prune_plan(manifest, [bad_selector])
+
+    def test_repository_manifests_declare_valid_emitted_identities(self) -> None:
+        # CT/Capitol emits town-scoped Parcel_ID ?? CAMA_Link (non-unique across towns/condos);
+        # NY/Nassau fans two independent sources into County with differing facts per parcel.
+        omitted_county_groups = {"CT/Capitol", "NY/Nassau"}
+
+        manifests = sorted((REPO_ROOT / "states").glob("*/*/manifest.yaml"))
+        self.assertGreater(len(manifests), 0)
+
+        for manifest_path in manifests:
+            county = f"{manifest_path.parent.parent.name}/{manifest_path.parent.name}"
+            parsed = V1.load_yaml_strict(manifest_path.read_text(encoding="utf-8"))
+            publications = parsed["publications"]
+            identities = parsed.get("publication_identities", {})
+
+            if "County" in publications:
+                expected = None if county in omitted_county_groups else ["parcel_identifier"]
+                self.assertEqual(identities.get("County"), expected, f"{county} [County]")
+
+            if "Mortgage" in publications:
+                # FL/Pinellas lists Legistar agenda attachments keyed by attachment ID, not
+                # instrument number, so one recorded mortgage can appear on multiple matters.
+                expected = None if county == "FL/Pinellas" else ["loan_identifier"]
+                self.assertEqual(identities.get("Mortgage"), expected, f"{county} [Mortgage]")
+
+            for group, fields in identities.items():
+                for tid in publications[group]:
+                    code = (manifest_path.parent / "transforms" / tid / "handler.js").read_text(
+                        encoding="utf-8"
+                    )
+                    code = re.sub(r"//[^\n]*", "", code)
+                    for field in fields:
+                        self.assertRegex(
+                            code,
+                            rf"(?<![.\w'\"]){re.escape(field)}\s*[:,}}]",
+                            f"{county} [{group}] transform '{tid}' does not emit '{field}'",
+                        )
 
 
 if __name__ == "__main__":

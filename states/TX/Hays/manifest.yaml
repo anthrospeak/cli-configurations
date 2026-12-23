@@ -21,3 +21,5 @@ publications:
   - tax_services6
   County:
   - county_services6
+publication_identities:
+  County: [parcel_identifier]

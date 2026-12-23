@@ -21,3 +21,6 @@ publications:
   - sales_history_jeffersonexpress
   Tax:
   - tax_jeffersonexpress_tax
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]

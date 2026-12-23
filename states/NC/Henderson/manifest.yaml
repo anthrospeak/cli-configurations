@@ -21,3 +21,5 @@ publications:
   - tax
   Sales History:
   - sales
+publication_identities:
+  County: [parcel_identifier]

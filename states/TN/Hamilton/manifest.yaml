@@ -17,3 +17,5 @@ publications:
   - county_services5
   Sales History:
   - sales_history_services5
+publication_identities:
+  County: [parcel_identifier]

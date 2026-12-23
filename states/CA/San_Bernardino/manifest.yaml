@@ -29,3 +29,4 @@ publications:
   Property Improvement: [permit]
 publication_identities:
   County: [parcel_identifier]
+  Sales History: [parcel_identifier]

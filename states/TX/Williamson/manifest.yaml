@@ -42,3 +42,7 @@ publications:
   - property_improvement_permits
   Mortgage:
   - mortgage_clerk
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Mortgage: [loan_identifier]

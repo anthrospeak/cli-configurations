@@ -31,3 +31,7 @@ publications:
   - tax_publicaccess_tax
   Property Improvement:
   - property_improvement_claytoncountyga_energovweb
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Property Improvement: [permit_number]

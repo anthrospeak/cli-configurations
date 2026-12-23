@@ -17,3 +17,5 @@ publications:
   - county_services9
   Tax:
   - tax_services9
+publication_identities:
+  County: [parcel_identifier]

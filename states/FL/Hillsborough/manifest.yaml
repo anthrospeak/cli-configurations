@@ -29,3 +29,6 @@ transforms:
 publications:
   County: [county]
   Mortgage: [mortgage]
+publication_identities:
+  County: [parcel_identifier]
+  Mortgage: [loan_identifier]

@@ -19,3 +19,7 @@ publications:
   Sales History: [sales_history_bulk]
   Mortgage: [mortgage]
   Property Improvement: [permit]
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Mortgage: [loan_identifier]

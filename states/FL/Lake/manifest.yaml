@@ -33,3 +33,8 @@ publications:
   Sales History: [sales]
   Mortgage: [mortgage]
   Property Improvement: [permit]
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]
+  Mortgage: [loan_identifier]
+  Property Improvement: [parcel_identifier, permit_number, permit_issue_date]

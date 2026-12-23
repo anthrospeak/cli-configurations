@@ -13,3 +13,5 @@ transforms:
 publications:
   County:
   - county_services
+publication_identities:
+  County: [parcel_identifier]

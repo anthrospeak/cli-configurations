@@ -39,3 +39,5 @@ publications:
   Tax: [tax]
   Sales History: [sales_history]
   Property Improvement: [permits_services1, permits_services5, permits_services5_current]
+publication_identities:
+  County: [parcel_identifier]

@@ -9,3 +9,5 @@ transforms:
 publications:
   County: [property]
   Sales History: [sales]
+publication_identities:
+  County: [parcel_identifier]

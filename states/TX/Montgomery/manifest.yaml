@@ -21,3 +21,6 @@ publications:
   - sales_history_prod_container
   Tax:
   - tax_prod_container
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]
