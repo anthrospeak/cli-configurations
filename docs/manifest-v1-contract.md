@@ -122,7 +122,7 @@ sources:
 
 - **Strict object**: Both keys are mandatory and no others are allowed. `required` MUST be `true` and `engine` MUST be `camoucat`. Paths, binaries, endpoints, ports, proxies and credentials belong to the runtime.
 - **Online prepare only**: It applies to `prepare list` and `prepare fetch`. The CLI launches one Camoucat session per invocation, provides it as `tools.page`, and closes it on success, failure or cancellation. Offline assembly and transforms never need a browser.
-- **No fallback**: The runtime MUST fail before source access when it cannot provide the exact engine. It never switches to plain HTTP, Chrome or Firefox.
+- **No fallback**: The runtime MUST fail before source access when it cannot provide the exact engine, including when `--cdp-url`, `--bidi-url` or `--target-id` is passed for such a source. It never switches to plain HTTP, Chrome or Firefox. `tools.http` and `tools.capture.download` are unavailable to these handlers.
 - **Omitted by default**: Sources without the field keep their existing behavior, including an operator-attached `--cdp-url` or `--bidi-url` browser. Do not add it to HTTP sources, or to handlers written for CDP (for example those using `waitForWebSocketFrame`), without testing that source on Camoucat.
 - **Plans**: `prepare --plan --json` returns the object unchanged on each selected source that declares it and omits the key elsewhere.
 - **Deploy runtime support first**: Older `elephant-cli` and `mining-node` releases reject unknown source fields. Add `browser` to a county only after every deployment that consumes the revision supports it.
