@@ -1,28 +1,31 @@
 version: 1
 sources:
-  gis:
-    mode: direct
+  gis_pages:
+    mode: bulk
     host: services.arcgis.com
   govpims:
     mode: direct
     host: arcportal.sbcounty.gov
   permits: {mode: list, host: services.arcgis.com}
 datasets:
-  parcels:
-    sources: [gis]
+  parcel_pages:
+    sources: [gis_pages]
+    assemble: by_apn
   reports:
     sources: [govpims]
   issued_permits: {sources: [permits]}
 transforms:
-  property:
-    dataset: parcels
+  property_bulk:
+    dataset: parcel_pages
   taxes:
     dataset: reports
   sales:
     dataset: reports
   permit: {dataset: issued_permits}
 publications:
-  County: [property]
+  County: [property_bulk]
   Tax: [taxes]
   Sales History: [sales]
   Property Improvement: [permit]
+publication_identities:
+  County: [parcel_identifier]

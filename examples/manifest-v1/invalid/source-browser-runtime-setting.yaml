@@ -1,0 +1,14 @@
+# expected-error: SCHEMA_NO_EXTRA_FIELDS
+# Paths, endpoints, ports, proxies and credentials belong to the runtime.
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.example.org
+    browser: {required: true, engine: camoucat, path: /opt/browser}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

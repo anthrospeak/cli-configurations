@@ -102,17 +102,25 @@ export async function handler({
     captures[0].name !== 'ownership' ||
     request?.method !== 'GET' ||
     request.url !== layer ||
-    Object.keys(q || {}).length !== 5 ||
+    Object.keys(q || {}).length !== 7 ||
+    captures[0].provenance?.source_id !== 'ownership_pages' ||
+    captures[0].provenance.kind !== 'extract' ||
     !Array.isArray(q.where) ||
     q.where.length !== 1 ||
-    Object.entries({ outFields: '*', returnGeometry: 'true', outSR: '4326', f: 'json' }).some(
-      ([k, v]) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== v,
-    )
+    Object.entries({
+      orderByFields: 'OBJECTID ASC',
+      resultRecordCount: '1000',
+      outFields: '*',
+      returnGeometry: 'true',
+      outSR: '4326',
+      f: 'json',
+    }).some(([k, v]) => !Array.isArray(q[k]) || q[k].length !== 1 || q[k][0] !== v)
   )
     return reject('UNEXPECTED_GIS_REQUEST')
-  const match = q.where[0].match(/^(?:ALT_ID='(\d{4}[A-Z0-9]{8})'|PARID='(\d{7})')$/)
-  if (!match) return reject('INVALID_PARCEL_QUERY')
-  const selected = match[1] || match[2]
+  const cursor = /^(?:1=1|OBJECTID > (\d+))$/.exec(q.where[0])
+  const subset = /^ALT_ID IN \('\d{4}[A-Z0-9]{8}'(?:,'\d{4}[A-Z0-9]{8}'){0,24}\)$/.test(q.where[0])
+  if (!cursor && !subset) return reject('INVALID_OWNERSHIP_PAGE')
+  const selected = input.captures.request_identifier
   const data = JSON.parse(await readCapture('ownership'))
   if (data.error || data.exceededTransferLimit || !Array.isArray(data.features))
     return block('INCOMPLETE_GIS_RESPONSE')
@@ -122,7 +130,10 @@ export async function handler({
   const r = feature.attributes
   if (
     !r ||
-    (match[1] ? r.ALT_ID : r.PARID) !== selected ||
+    r.ALT_ID !== selected ||
+    !Number.isSafeInteger(r.OBJECTID) ||
+    r.OBJECTID <= Number(cursor?.[1] || -1) ||
+    (subset && !q.where[0].includes("'" + selected + "'")) ||
     (r.PID && r.PID !== r.ALT_ID) ||
     String(r.ALTKEY) !== r.PARID
   )
@@ -146,8 +157,11 @@ export async function handler({
   const original_url =
     layer +
     '?where=' +
-    encodeURIComponent(q.where[0]).replaceAll("'", '%27') +
-    '&outFields=%2A&returnGeometry=true&outSR=4326&f=json'
+    encodeURIComponent(q.where[0])
+      .replaceAll("'", '%27')
+      .replaceAll('(', '%28')
+      .replaceAll(')', '%29') +
+    '&outFields=%2A&orderByFields=OBJECTID%20ASC&resultRecordCount=1000&returnGeometry=true&outSR=4326&f=json'
   if (!sale) return skip('NO_LAST_SALE')
   if (
     typeof r.ALT_ID !== 'string' ||

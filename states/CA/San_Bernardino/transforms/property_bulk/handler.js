@@ -79,16 +79,30 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const query = request.multiValueQueryString
   const matches = (key, value) =>
     Array.isArray(query?.[key]) && query[key].length === 1 && query[key][0] === value
+  // Verify the exact page selector and assembled APN. The offline split has
+  // already checked ordering and uniqueness across the entire county export.
+  const where = query?.where?.[0]
+  const oid = p.OBJECTID
+  const lower = typeof where === 'string' && /^OBJECTID > ([1-9]\d*)$/.exec(where)
+  const subset = typeof where === 'string' && /^APN IN \('\d{9}'(?:,'\d{9}'){0,99}\)$/.test(where)
   if (
     request.method !== 'GET' ||
     request.url !== parcels ||
-    !matches('where', "APN='" + apn + "'") ||
+    Object.keys(query ?? {}).length !== 9 ||
+    !matches('where', where) ||
+    !(where === '1=1' || (lower && oid > Number(lower[1])) || (subset && where.includes("'" + apn + "'"))) ||
+    !Number.isSafeInteger(oid) || oid < 1 ||
     !matches('outFields', '*') ||
+    !matches('orderByFields', 'OBJECTID ASC') ||
+    !matches('resultType', 'standard') ||
+    !matches('resultRecordCount', '10000') ||
     !matches('returnGeometry', 'false') ||
     !matches('returnCentroid', 'true') ||
     !matches('outSR', '4326') ||
     !matches('f', 'json') ||
-    (selector != null && selector !== apn && selector !== apn + '0000')
+    data.spatialReference?.wkid !== 4326 ||
+    selector !== apn ||
+    input.parcel?.parcel_identifier !== apn
   )
     return reject('PARCEL_CAPTURE_MISMATCH')
   const situs = address(
