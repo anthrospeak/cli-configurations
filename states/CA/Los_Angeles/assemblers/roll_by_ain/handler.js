@@ -29,19 +29,32 @@ const ROLLS = [
 
 // The node supplies only frozen Tax AINs already present in its published CAR.
 // These may carry pre-2006 history or later corrections absent from annual rolls.
+// Frozen AINs are sorted and delta-encoded as unsigned VLQs so county settings
+// stay compact. Count and final AIN guard against truncation. All 10 digits
+// fit exactly into a safe integer; join keys always remain padded strings.
 function retainedTax(value) {
   const kept = new Set();
   if (value === undefined) return kept;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid retained Tax AINs');
-  for (const [prefix, text] of Object.entries(value)) {
-    if (!/^\d{4}$/.test(prefix) || typeof text !== 'string' || !/^\d+$/.test(text) || text.length % 6)
-      throw Error('Invalid retained Tax AIN block');
-    for (let i = 0; i < text.length; i += 6) {
-      const ain = prefix + text.slice(i, i + 6);
-      if (kept.has(ain)) throw Error('Repeated retained Tax AIN');
-      kept.add(ain);
-    }
+  if (!Number.isSafeInteger(value?.count) || value.count < 1 || typeof value.last !== 'string' ||
+      typeof value.deltas !== 'string' || Object.keys(value).length !== 3)
+    throw Error('Invalid retained Tax list');
+  // Base64url digits, low five bits first, high bit means "more".
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let current = 0, gap = 0, place = 1;
+  for (const char of value.deltas) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0 || place > 32 ** 6) throw Error('Invalid retained Tax gap');
+    gap += (digit % 32) * place;
+    if (digit >= 32) { place *= 32; continue; }
+    current += gap;
+    if (!digit || current > 9999999999) throw Error('Invalid retained Tax AIN');
+    kept.add(String(current).padStart(10, '0'));
+    gap = 0;
+    place = 1;
   }
+  if (place !== 1) throw Error('Truncated retained Tax gap');
+  if (kept.size !== value.count || String(current).padStart(10, '0') !== value.last)
+    throw Error('Incomplete retained Tax list');
   return kept;
 }
 
@@ -81,7 +94,7 @@ export async function assemble({ sources, params, tools, emit }) {
   const [countCap, ...pages] = current[0].captures;
   const count = readPage(countCap, { where, returnCountOnly: 'true' }, tools).count;
   if (countCap.name !== 'count' || count !== (ids?.length ?? 2428433)) throw Error('Unexpected roll count');
-  const stats = { current: 0, retained: 0, emitted: 0, historicalOnly: 0, annual: {} };
+  const stats = { current: 0, retained: 0, emitted: 0, historicalOnly: 0, repeatedRows: 0, conflictingParcels: 0, annual: {} };
   // Rows are interleaved across years. Batch disk writes by the same AIN
   // suffix in all five sources, then materialize just one partition at a time.
   const store = tools.createSpillStore({ buckets: wanted ? 4 : 512 });
@@ -142,18 +155,32 @@ export async function assemble({ sources, params, tools, emit }) {
     for (const [key, batch] of buffers) store.put(key, batch);
     buffers.clear();
     for (let i = 0; i < store.bucketCount; i++) {
-      const parcels = new Map();
+      const parcels = new Map(), conflicts = new Set();
       for (const { value } of store.readBucket(i)) {
         for (const [ain, year, line, data, page] of value) {
           if (!parcels.has(ain)) parcels.set(ain, new Map());
           const records = parcels.get(ain);
-          if (records.has(year)) throw Error('Repeated AIN/year ' + ain + '/' + year);
+          // The 2007 edition repeats a parcel with identical assessments and
+          // consecutive OBJECTIDs. Compare all extracted cells except OBJECTID.
+          const prior = records.get(year);
+          if (prior) {
+            if (year === 2026) throw Error('Repeated current AIN ' + ain);
+            if (prior.data.slice(0, prior.data.lastIndexOf(',')) === data.slice(0, data.lastIndexOf(',')))
+              stats.repeatedRows++;
+            else conflicts.add(ain);
+            continue;
+          }
           records.set(year, { line, data, page });
         }
       }
       for (const [ain, records] of parcels) {
         const now = records.get(2026);
         if (!now) { stats.historicalOnly++; continue; }
+        if (conflicts.has(ain)) {
+          if (wanted) throw Error('Conflicting historical assessments for ' + ain);
+          stats.conflictingParcels++;
+          continue;
+        }
         const captures = [{ name: 'roll_2026', type: 'json', json: now.data,
           provenance: { from: pages[now.page], row: now.line, selector: 'AIN=' + ain } }];
         for (const { start } of ROLLS) {
@@ -172,7 +199,7 @@ export async function assemble({ sources, params, tools, emit }) {
         stats.emitted++;
       }
     }
-    if (!stats.emitted || stats.emitted + stats.retained !== count) throw Error('Incomplete roll assembly');
+    if (!stats.emitted || stats.emitted + stats.retained + stats.conflictingParcels !== count) throw Error('Incomplete roll assembly');
     console.log(JSON.stringify(stats));
   } finally { store.close(); }
 }

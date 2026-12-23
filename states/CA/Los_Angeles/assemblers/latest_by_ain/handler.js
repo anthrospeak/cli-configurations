@@ -8,19 +8,32 @@ const EXPECTED = [2412244, 2415879, 2419711, 2424770, 2427010];
 
 // The node supplies only frozen County AINs already present in its published CAR.
 // Preserve zoning, lot details and utilities already collected from the portal.
+// Frozen AINs are sorted and delta-encoded as unsigned VLQs so county settings
+// stay compact. Count and final AIN guard against truncation. All 10 digits
+// fit exactly into a safe integer; join keys always remain padded strings.
 function retainedCounty(value) {
   const kept = new Set();
   if (value === undefined) return kept;
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw Error('Invalid retained County AINs');
-  for (const [prefix, text] of Object.entries(value)) {
-    if (!/^\d{4}$/.test(prefix) || typeof text !== 'string' || !/^\d+$/.test(text) || text.length % 6)
-      throw Error('Invalid retained County AIN block');
-    for (let i = 0; i < text.length; i += 6) {
-      const ain = prefix + text.slice(i, i + 6);
-      if (kept.has(ain)) throw Error('Repeated retained County AIN');
-      kept.add(ain);
-    }
+  if (!Number.isSafeInteger(value?.count) || value.count < 1 || typeof value.last !== 'string' ||
+      typeof value.deltas !== 'string' || Object.keys(value).length !== 3)
+    throw Error('Invalid retained County list');
+  // Base64url digits, low five bits first, high bit means "more".
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+  let current = 0, gap = 0, place = 1;
+  for (const char of value.deltas) {
+    const digit = alphabet.indexOf(char);
+    if (digit < 0 || place > 32 ** 6) throw Error('Invalid retained County gap');
+    gap += (digit % 32) * place;
+    if (digit >= 32) { place *= 32; continue; }
+    current += gap;
+    if (!digit || current > 9999999999) throw Error('Invalid retained County AIN');
+    kept.add(String(current).padStart(10, '0'));
+    gap = 0;
+    place = 1;
   }
+  if (place !== 1) throw Error('Truncated retained County gap');
+  if (kept.size !== value.count || String(current).padStart(10, '0') !== value.last)
+    throw Error('Incomplete retained County list');
   return kept;
 }
 
