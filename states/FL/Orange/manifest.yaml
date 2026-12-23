@@ -6,11 +6,17 @@ sources:
   permits:
     mode: list
     host: data.cityoforlando.net
+  sales_pages:
+    mode: bulk
+    host: vgispublic.ocpafl.org
 datasets:
   parcels:
     sources: [appraiser]
   permits:
     sources: [permits]
+  parcel_sales:
+    sources: [sales_pages]
+    assemble: split_sales
 transforms:
   property:
     dataset: parcels
@@ -20,12 +26,20 @@ transforms:
     dataset: parcels
   permits:
     dataset: permits
+  sales_bulk:
+    dataset: parcel_sales
 publications:
   County: [property]
   Tax: [taxes]
-  Sales History: [sales]
+  Sales History: [sales, sales_bulk]
   Property Improvement: [permits]
 publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+publication_priority:
+  Sales History:
+    - transform: sales
+      hosts: [prc.ocpafl.org]
+    - transform: sales_bulk
+      hosts: [vgispublic.ocpafl.org]
