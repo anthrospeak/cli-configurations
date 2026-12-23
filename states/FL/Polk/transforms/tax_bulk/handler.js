@@ -63,9 +63,9 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     property_assessed_value_amount: row.ASSESSVAL,
     property_building_amount: row.TOT_BLD_VAL,
     property_land_amount: row.TOT_LND_VAL,
-    property_market_value_amount: row.TOTALVAL,
+    property_market_value_amount: row.TOTALVAL ?? undefined,
     property_exemption_amount: row.EX_VAL,
-    property_taxable_value_amount: row.TAXVAL,
+    property_taxable_value_amount: row.TAXVAL ?? undefined,
     monthly_tax_amount: null, period_start_date: null, period_end_date: null,
   })
   await link('property_has_tax', 'property', 'tax')
