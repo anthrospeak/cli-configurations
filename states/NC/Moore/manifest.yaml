@@ -7,3 +7,5 @@ transforms:
   county_services: {dataset: services}
 publications:
   County: [county_services]
+publication_identities:
+  County: [parcel_identifier]

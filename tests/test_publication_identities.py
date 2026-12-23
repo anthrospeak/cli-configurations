@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -252,6 +253,191 @@ class PublicationIdentitiesTests(unittest.TestCase):
         for bad_selector in ("Nonexistent", "Sales__History", "County\n", "  County  "):
             with self.subTest(bad_selector=bad_selector), self.assertRaises(KeyError):
                 V1.prune_plan(manifest, [bad_selector])
+
+    def test_repository_county_and_mortgage_publications_declare_identities(self) -> None:
+        states_dir = REPO_ROOT / "states"
+        # NY/Nassau fans two independent sources (data.ny.gov rolls + nysgeohub centroids)
+        # into County for the same parcel_identifier with differing facts, so it cannot key
+        # County on parcel_identifier.
+        overlapping_county_groups = {"NY/Nassau"}
+
+        manifests = sorted(states_dir.glob("*/*/manifest.yaml"))
+        self.assertGreater(len(manifests), 0)
+
+        for manifest_path in manifests:
+            county = f"{manifest_path.parent.parent.name}/{manifest_path.parent.name}"
+            parsed, errs = V1.validate_manifest_text(
+                manifest_path.read_text(encoding="utf-8"), self.validator
+            )
+            self.assertEqual(errs, [], f"{county}: unexpected manifest errors: {errs}")
+            assert parsed is not None
+            publications = parsed["publications"]
+            identities = parsed.get("publication_identities", {})
+
+            if "County" in publications:
+                if county in overlapping_county_groups:
+                    self.assertNotIn("County", identities, f"{county}: overlapping County must omit identity")
+                else:
+                    self.assertEqual(
+                        identities.get("County"),
+                        ["parcel_identifier"],
+                        f"{county}: County must declare [parcel_identifier]",
+                    )
+
+            if "Mortgage" in publications:
+                self.assertEqual(
+                    identities.get("Mortgage"),
+                    ["loan_identifier"],
+                    f"{county}: Mortgage must declare [loan_identifier]",
+                )
+
+    def test_repository_publication_identities_match_transform_outputs_and_plans(self) -> None:
+        states_dir = REPO_ROOT / "states"
+        manifests = sorted(states_dir.glob("*/*/manifest.yaml"))
+        self.assertGreater(len(manifests), 0)
+
+        # Full multi-year historical Tax sources verified safe for parcel_identifier replacement
+        # per docs/manifest-v1-contract.md section 5.5 (excludes single-year, rolling-window,
+        # and overlapping multi-transform Tax groups).
+        historical_tax_counties = {
+            "AL/Jefferson",
+            "AZ/Pima",
+            "CA/Los_Angeles",
+            "CA/Riverside",
+            "CA/San_Bernardino",
+            "FL/Orange",
+            "FL/Osceola",
+            "FL/Pasco",
+            "FL/Pinellas",
+            "GA/Clayton",
+            "GA/Forsyth",
+            "NM/Dona_Ana",
+            "NY/Dutchess",
+            "NY/Erie",
+            "NY/Onondaga",
+            "NY/Orange",
+            "NY/Rockland",
+            "NY/Westchester",
+            "PA/Berks",
+            "TN/Davidson",
+            "TX/Montgomery",
+        }
+
+        # Full multi-sale parcel transfer histories verified safe for parcel_identifier replacement
+        # (excludes latest-sale-only and fixed-slot rolling-window Sales History sources).
+        historical_sales_counties = {
+            "AL/Jefferson",
+            "CA/Los_Angeles",
+            "CA/Riverside",
+            "CA/San_Bernardino",
+            "CO/Adams",
+            "CO/El_Paso",
+            "FL/Lake",
+            "FL/Orange",
+            "FL/Osceola",
+            "FL/Pasco",
+            "FL/Pinellas",
+            "FL/Polk",
+            "GA/Clayton",
+            "NC/Guilford",
+            "SC/Richland",
+            "SC/York",
+            "TN/Davidson",
+            "TX/Montgomery",
+            "TX/Williamson",
+        }
+
+        # Property Improvement counties whose sources cannot safely guarantee unique/non-null
+        # entity identities (duplicate permit numbers, FID/GLOBALID-keyed without permit uniqueness,
+        # or optional parcel on multi-parcel permits).
+        omitted_permit_counties = {
+            "CA/Alameda",
+            "CA/San_Bernardino",
+            "FL/Polk",
+            "TN/Davidson",
+        }
+
+        for manifest_path in manifests:
+            county = f"{manifest_path.parent.parent.name}/{manifest_path.parent.name}"
+            parsed, errs = V1.validate_manifest_text(
+                manifest_path.read_text(encoding="utf-8"), self.validator
+            )
+            self.assertEqual(errs, [], f"{county}: unexpected manifest errors: {errs}")
+            assert parsed is not None
+            publications = parsed["publications"]
+            identities = parsed.get("publication_identities", {})
+
+            if "Tax" in publications:
+                if county in historical_tax_counties:
+                    self.assertEqual(
+                        identities.get("Tax"),
+                        ["parcel_identifier"],
+                        f"{county}: historical Tax must declare [parcel_identifier]",
+                    )
+                else:
+                    self.assertNotIn(
+                        "Tax",
+                        identities,
+                        f"{county}: single-year/rolling-window/overlapping Tax must omit identity",
+                    )
+
+            if "Sales History" in publications:
+                if county in historical_sales_counties:
+                    self.assertEqual(
+                        identities.get("Sales History"),
+                        ["parcel_identifier"],
+                        f"{county}: historical Sales History must declare [parcel_identifier]",
+                    )
+                else:
+                    self.assertNotIn(
+                        "Sales History",
+                        identities,
+                        f"{county}: latest-sale-only/rolling-window Sales History must omit identity",
+                    )
+
+            if "Property Improvement" in publications:
+                if county in omitted_permit_counties:
+                    self.assertNotIn(
+                        "Property Improvement",
+                        identities,
+                        f"{county}: ambiguous Property Improvement must omit identity",
+                    )
+                else:
+                    fields = identities.get("Property Improvement")
+                    self.assertIsInstance(
+                        fields,
+                        list,
+                        f"{county}: Property Improvement must declare publication_identities",
+                    )
+                    self.assertIn(
+                        "permit_number",
+                        fields,
+                        f"{county}: Property Improvement identity must include permit_number",
+                    )
+
+            # Verify every declared identity field is actually emitted as an object property
+            # in every transform feeding that publication group, and every pruned per-group plan
+            # validates cleanly.
+            for group, transform_ids in publications.items():
+                plan = V1.prune_plan(parsed, [group])
+                _, plan_errs = V1.validate_manifest_data(plan, self.validator)
+                self.assertEqual(plan_errs, [], f"{county} [{group}]: invalid pruned plan: {plan_errs}")
+                if group in identities:
+                    self.assertEqual(plan.get("publication_identities"), {group: identities[group]})
+                    for tid in transform_ids:
+                        handler = manifest_path.parent / "transforms" / tid / "handler.js"
+                        code = handler.read_text(encoding="utf-8")
+                        for field in identities[group]:
+                            emitted = re.search(
+                                rf"\b{re.escape(field)}\s*(?::|,|\}})",
+                                code,
+                            )
+                            self.assertIsNotNone(
+                                emitted,
+                                f"{county} [{group}] transform '{tid}' does not emit identity field '{field}'",
+                            )
+                else:
+                    self.assertNotIn("publication_identities", plan)
 
 
 if __name__ == "__main__":

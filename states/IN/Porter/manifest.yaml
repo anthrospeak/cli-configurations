@@ -9,3 +9,5 @@ transforms:
 publications:
   County: [property]
   Tax: [tax]
+publication_identities:
+  County: [parcel_identifier]

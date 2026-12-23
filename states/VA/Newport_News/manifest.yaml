@@ -14,3 +14,5 @@ publications:
   County: [property]
   Tax: [tax]
   Sales History: [sales]
+publication_identities:
+  County: [parcel_identifier]

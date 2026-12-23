@@ -13,3 +13,5 @@ transforms:
 publications:
   Tax:
   - tax_forsythproperty
+publication_identities:
+  Tax: [parcel_identifier]

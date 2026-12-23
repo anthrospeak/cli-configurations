@@ -17,3 +17,6 @@ publications:
   - county_richlandmaps
   Sales History:
   - sales_history_richlandmaps
+publication_identities:
+  County: [parcel_identifier]
+  Sales History: [parcel_identifier]

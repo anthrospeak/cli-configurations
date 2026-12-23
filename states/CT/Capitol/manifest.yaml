@@ -14,3 +14,5 @@ transforms:
 publications:
   County: [county_services3]
   Sales History: [sales_history_services3]
+publication_identities:
+  County: [parcel_identifier]

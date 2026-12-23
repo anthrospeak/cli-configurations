@@ -15,3 +15,6 @@ publications:
   County: [county]
   Tax: [tax]
   Property Improvement: [permits]
+publication_identities:
+  County: [parcel_identifier]
+  Property Improvement: [permit_number]

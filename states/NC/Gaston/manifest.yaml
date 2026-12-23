@@ -32,3 +32,6 @@ publications:
   - sales_history_gis
   Property Improvement:
   - property_improvement_services6
+publication_identities:
+  County: [parcel_identifier]
+  Property Improvement: [permit_number]

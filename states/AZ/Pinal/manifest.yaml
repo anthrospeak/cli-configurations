@@ -27,3 +27,6 @@ publications:
   County: [property]
   Tax: [taxes]
   Sales History: [sales]
+publication_identities:
+  Property Improvement: [permit_number, permit_issue_date]
+  County: [parcel_identifier]

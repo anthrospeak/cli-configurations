@@ -7,3 +7,5 @@ transforms:
   parcel: {dataset: boundaries}
 publications:
   County: [parcel]
+publication_identities:
+  County: [parcel_identifier]

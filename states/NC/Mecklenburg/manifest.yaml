@@ -11,3 +11,5 @@ transforms:
     dataset: instruments
 publications:
   Mortgage: [mortgage]
+publication_identities:
+  Mortgage: [loan_identifier]

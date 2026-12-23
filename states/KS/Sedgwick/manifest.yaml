@@ -17,3 +17,5 @@ publications:
   - parcel
   Tax:
   - tax
+publication_identities:
+  County: [parcel_identifier]

@@ -13,3 +13,5 @@ transforms:
 publications:
   Property Improvement:
   - property_improvement_services2
+publication_identities:
+  Property Improvement: [parcel_identifier, permit_number]

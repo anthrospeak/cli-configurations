@@ -22,3 +22,6 @@ publications:
   County: [property]
   Sales History: [sales]
   Tax: [taxes]
+publication_identities:
+  County: [parcel_identifier]
+  Tax: [parcel_identifier]

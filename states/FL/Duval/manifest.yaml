@@ -32,3 +32,6 @@ publications:
   Tax: [tax]
   Sales History: [sales_history]
   Mortgage: [mortgage]
+publication_identities:
+  County: [parcel_identifier]
+  Mortgage: [loan_identifier]
