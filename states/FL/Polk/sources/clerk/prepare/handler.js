@@ -1,10 +1,13 @@
 const clerk = 'https://apps.polkcountyclerk.net/browserviewor/';
 
-// BrowserView requires the clerk's own public form encoder. Use the attached session.
+// BrowserView requires the clerk's own public form encoder. Reuse the CLI-managed session for every query in this invocation.
 async function clerkRequest(tools, endpoint, fields) {
   const { page } = tools;
-  if (!page) throw Error('Attach a browser to access Polk Official Records');
-  if (!page.url().startsWith(clerk)) await page.goto(clerk);
+  if (!page) throw Error('Polk Official Records requires a managed Camoucat session');
+  if (!page.url().startsWith(clerk)) {
+    const landing = await page.goto(clerk);
+    if (landing?.status !== 200) throw Error('Polk BrowserView HTTP ' + (landing?.status ?? 'unavailable'));
+  }
   if (!page.url().startsWith(clerk)) throw Error('Expected the Polk BrowserView search page');
   const json = await page.evaluate(async (fields) => {
     for (let i = 0; i < 40; i++) {
@@ -26,7 +29,7 @@ async function clerkRequest(tools, endpoint, fields) {
     }
     return null;
   }, fields);
-  if (!json) throw Error('Review the Polk Official Records search page in the attached browser');
+  if (!json) throw Error('Polk Official Records search unavailable or requires operator review');
   const response = await page.fetch(clerk + 'api/' + endpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/json;charset=UTF-8' },
