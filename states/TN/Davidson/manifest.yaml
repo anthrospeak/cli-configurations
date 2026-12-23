@@ -33,5 +33,4 @@ publications:
   - property_improvement_services2
 publication_identities:
   County: [parcel_identifier]
-  Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
