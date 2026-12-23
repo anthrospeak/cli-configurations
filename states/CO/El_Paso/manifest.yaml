@@ -3,6 +3,9 @@ sources:
   assessor:
     mode: direct
     host: property.spatialest.com
+  epc_roll:
+    mode: bulk
+    host: assessor.elpasoco.com
   sales:
     mode: direct
     host: api.spatialest.com
@@ -12,6 +15,9 @@ sources:
 datasets:
   parcels:
     sources: [assessor]
+  roll_parcels:
+    sources: [epc_roll]
+    assemble: epc_by_schedule
   transfers:
     sources: [assessor, sales]
     assemble: by_parcel
@@ -20,6 +26,8 @@ datasets:
 transforms:
   county:
     dataset: parcels
+  roll_county:
+    dataset: roll_parcels
   tax:
     dataset: parcels
   sales_history:
@@ -27,7 +35,7 @@ transforms:
   permits:
     dataset: permits
 publications:
-  County: [county]
+  County: [county, roll_county]
   Tax: [tax]
   Sales History: [sales_history]
   Property Improvement: [permits]
@@ -35,3 +43,9 @@ publication_identities:
   County: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+publication_priority:
+  County:
+    - transform: county
+      hosts: [property.spatialest.com]
+    - transform: roll_county
+      hosts: [epc-assets.elpasoco.com]
