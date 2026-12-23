@@ -6,26 +6,63 @@ sources:
   permits:
     mode: list
     host: data.lacity.org
+  roll_2006_2010:
+    mode: bulk
+    host: apps.gis.lacounty.gov
+  roll_2011_2015:
+    mode: bulk
+    host: apps.gis.lacounty.gov
+  roll_2016_2020:
+    mode: bulk
+    host: apps.gis.lacounty.gov
+  roll_2021_2025:
+    mode: bulk
+    host: apps.gis.lacounty.gov
+  roll_2026:
+    mode: bulk
+    host: services.arcgis.com
 datasets:
   parcels:
     sources: [assessor]
   permits:
     sources: [permits]
+  current_parcels:
+    sources: [roll_2021_2025]
+    assemble: latest_by_ain
+  parcel_rolls:
+    sources: [roll_2006_2010, roll_2011_2015, roll_2016_2020, roll_2021_2025, roll_2026]
+    assemble: roll_by_ain
 transforms:
   county:
     dataset: parcels
   tax:
     dataset: parcels
+  county_roll:
+    dataset: current_parcels
+  tax_roll:
+    dataset: parcel_rolls
   sales_history:
     dataset: parcels
   permits:
     dataset: permits
 publications:
-  County: [county]
-  Tax: [tax]
+  County: [county, county_roll]
+  Tax: [tax, tax_roll]
   Sales History: [sales_history]
   Property Improvement: [permits]
 publication_identities:
   County: [parcel_identifier]
+  Tax: [parcel_identifier]
   Sales History: [parcel_identifier]
   Property Improvement: [permit_number]
+publication_priority:
+  County:
+    - transform: county
+      hosts: [portal.assessor.lacounty.gov]
+    - transform: county_roll
+      hosts: [apps.gis.lacounty.gov]
+  Tax:
+    - transform: tax
+      hosts: [portal.assessor.lacounty.gov]
+    - transform: tax_roll
+      hosts: [apps.gis.lacounty.gov, services.arcgis.com]

@@ -42,7 +42,16 @@ function assessor(input, parcel) {
       (input.parcel && (typeof input.parcel.parcel_identifier !== 'string' ||
         input.parcel.parcel_identifier.replace(/-/g, '') !== ain)))
     return { reason: 'PARCEL_IDENTIFIER_MISMATCH' };
-  const situs = address(parcel.SitusStreet, parcel.SitusCity, parcel.SitusZipCode);
+  // Some condo cards print the unit after a comma with no unit marker.
+  // Require one matching UNIT in the legal description on this same card.
+  let street = parcel.SitusStreet;
+  if (parcel.UseType === 'Condominium' && typeof street === 'string' && typeof parcel.LegalDescription === 'string') {
+    const tail = /^([^,#]+),\s*(?:NO\s+)?(\d+)\s*$/i.exec(street);
+    const units = [...parcel.LegalDescription.matchAll(/\bUNIT\s+([A-Z0-9-]+)/gi)];
+    if (tail && units.length === 1 && units[0][1] === tail[2])
+      street = tail[1] + ' UNIT ' + tail[2];
+  }
+  const situs = address(street, parcel.SitusCity, parcel.SitusZipCode);
   if (!situs?.street_number || /^0+(?:-|$)/.test(situs.street_number) || !situs.street_name ||
       !/[A-Z]/.test(situs.street_name) || /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
       !situs.city_name || !/\sCA$/i.test(parcel.SitusCity.trim()) ||
