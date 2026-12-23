@@ -4,16 +4,17 @@ sources:
   clerk:
     mode: list
     host: app02.clerk.org
-  ownership:
-    mode: direct
+  ownership_pages:
+    mode: bulk
     host: maps5.vcgov.org
   vcpa:
     mode: direct
     host: vcpa.vcgov.org
 datasets:
   coastal_permits: {sources: [coastal]}
-  parcels:
-    sources: [ownership]
+  ownership_records:
+    sources: [ownership_pages]
+    assemble: split_ownership
   working_roll:
     sources: [vcpa]
   instruments:
@@ -22,15 +23,17 @@ transforms:
   permit: {dataset: coastal_permits}
   mortgage:
     dataset: instruments
-  county:
-    dataset: parcels
-  sales:
-    dataset: parcels
+  property_roll:
+    dataset: ownership_records
+  transfers_roll:
+    dataset: ownership_records
   tax:
     dataset: working_roll
 publications:
   Property Improvement: [permit]
-  County: [county]
-  Sales History: [sales]
+  County: [property_roll]
+  Sales History: [transfers_roll]
   Tax: [tax]
   Mortgage: [mortgage]
+publication_identities:
+  County: [parcel_identifier]
