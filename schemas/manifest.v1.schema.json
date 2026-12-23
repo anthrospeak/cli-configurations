@@ -74,7 +74,7 @@
       }
     },
     "publication_priority": {
-      "description": "Opt-in priority for keyed publications. Each list ranks every producer once, preferred first, by the exact hosts in its linked source HTTP requests.",
+      "description": "Opt-in priority for keyed publications. Each list ranks every producer once, preferred first, by the exact hosts in its linked or embedded source HTTP requests.",
       "type": "object",
       "minProperties": 1,
       "propertyNames": {
