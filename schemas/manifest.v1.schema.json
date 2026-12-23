@@ -117,6 +117,27 @@
         },
         "host": {
           "$ref": "#/$defs/hostname"
+        },
+        "browser": {
+          "$ref": "#/$defs/sourceBrowser"
+        }
+      }
+    },
+    "sourceBrowser": {
+      "description": "Managed browser session required by this source's online prepare handlers. Omit to keep existing runtime defaults.",
+      "type": "object",
+      "required": [
+        "required",
+        "engine"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "description": "Prepare must fail before source access when the exact engine is unavailable.",
+          "const": true
+        },
+        "engine": {
+          "const": "camoucat"
         }
       }
     },

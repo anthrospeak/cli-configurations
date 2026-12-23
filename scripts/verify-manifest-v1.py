@@ -171,6 +171,8 @@ def classify_schema_error(err: JsonSchemaValidationError) -> str:
         return "SCHEMA_SOURCE_MODE"
     if path[0] == "sources" and path[2] == "host":
         return "SCHEMA_SOURCE_HOST"
+    if path[0] == "sources" and path[2] == "browser":
+        return "SCHEMA_NO_EXTRA_FIELDS" if keyword == "additionalProperties" else "SCHEMA_SOURCE_BROWSER"
     if path[0] == "datasets" and len(path) == 3 and path[2] == "sources":
         return "SCHEMA_UNIQUE_LISTS"
     if path[0] == "publication_identities":
@@ -455,6 +457,11 @@ def run_edge_case_tests(validator: Draft202012Validator) -> list[str]:
     base = (VALID_DIR / "minimal-direct.yaml").read_text(encoding="utf-8")
 
     cases = [
+        (
+            "browser-required-integer",
+            base.replace("host: assessor.example.org", "host: assessor.example.org, browser: {required: 1, engine: camoucat}"),
+            "SCHEMA_SOURCE_BROWSER",
+        ),
         ("float-version", base.replace("version: 1", "version: 1.0", 1), "SCHEMA_VERSION"),
         ("hex-version", base.replace("version: 1", "version: 0x1", 1), "SCHEMA_VERSION"),
         ("explicit-tag", base.replace("County:", "!!str County:"), "YAML_SYNTAX"),
@@ -652,6 +659,18 @@ def main() -> int:
             _, sub_errs = validate_manifest_data(pruned, validator)
             if sub_errs:
                 failures.append(f"[plan-identities:{selection}] invalid pruned plan: {sub_errs}")
+
+    browser_manifest, browser_errs = validate_manifest_text(
+        (VALID_DIR / "source-browser.yaml").read_text(encoding="utf-8"), validator
+    )
+    if browser_manifest and not browser_errs:
+        for group, expected_source in (
+            ("Property Improvement", {"mode": "list", "host": "reports.example.org", "browser": {"required": True, "engine": "camoucat"}}),
+            ("County", {"mode": "direct", "host": "assessor.example.org"}),
+        ):
+            planned = list(prune_plan(browser_manifest, [group])["sources"].values())
+            if planned != [expected_source]:
+                failures.append(f"[plan-browser:{group}] expected {expected_source!r}, got {planned!r}")
 
     invalid_files = sorted(INVALID_DIR.glob("*.yaml"))
     if not invalid_files:
