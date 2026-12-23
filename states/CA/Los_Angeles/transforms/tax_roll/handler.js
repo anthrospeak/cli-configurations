@@ -1,35 +1,13 @@
-// County of Los Angeles, Assessor Parcel Data (Rolls 2021 - 2025).
-// Ordered columns are significant. "Zip Code" occurs at positions 0 and 46.
-const ROLL = 'https://apps.gis.lacounty.gov/static/hub/Assessor/Assessor_Parcel_Roll_2021_2025.zip';
-const HEADER = 'Zip Code,City Tax Rate Area,AIN,Roll Year,Tax Rate Area Code,Assessor ID,Property Location,Property Use Type,Property Use Code,Use Code 1st Digit,Use Code 2nd Digit,Use Code 3rd Digit,Use Code 4th Digit,Number of Buildings,Year Built,Effective Year,Square Footage,Number of Bedrooms,Number of Bathrooms,Number of Units,Recording Date,Land Value,Land Base Year,Improvement Value,Improvement Base Year,Total Value Land Improvement,Home Owners Exemption,Real Estate Exemption,Fixture Value,Fixture Exemption,Personal Property Value,Personal Property Exemption,Property taxable?,Total Value,Total Exemption,Taxable Value,Classification,Region Number,Cluster Code,Parcel Legal Description,Address House Number,Address House Number Fraction,Direction,Street,Unit Number,City,Zip Code,Row ID,Location Latitude,Location Longitude,OBJECTID';
+// Los Angeles County Assessor, https://www.arcgis.com/home/item.html?id=0d3ac33a76e1495bb7fc522a8085729c
+const LAYER = 'https://services.arcgis.com/RmCCgQtiZLDCtblq/arcgis/rest/services/Assessor%20Parcel%20Data%20Roll%202026/FeatureServer/0';
+const FIELDS = 'SitusZIP,AIN,RollYear,AssessorID,UseType,UseCodeDescChar1,UseCodeDescChar2,YearBuilt,SQFTmain,Units,Roll_LandValue,Roll_ImpValue,Roll_totLandImp,Roll_HomeOwnersExemp,Roll_RealEstateExemp,Roll_FixtureValue,Roll_FixtureExemp,Roll_PersPropValue,Roll_PersPropExemp,Roll_TotalValue,Roll_TotalExemption,netTaxableValue,ParcelBoundaryDescription,SitusHouseNo,SitusFraction,SitusDirection,SitusStreet,SitusUnit,SitusCity,SitusZIP5,rowID,CENTER_LAT,CENTER_LON,OBJECTID';
+const PAGE = 8000;
 
-function fields(line) {
-  // The archive has one physical line per parcel-year. Reject malformed quotes.
-  const values = [];
-  const cell = /(?:"((?:""|[^"])*)"|([^",]*))(?:,|$)/y;
-  let i = 0;
-  while (i < line.length) {
-    cell.lastIndex = i;
-    const match = cell.exec(line);
-    if (!match || cell.lastIndex <= i) return null;
-    values.push((match[1] === undefined ? match[2] : match[1].replace(/""/g, '"')).trim());
-    i = cell.lastIndex;
-  }
-  return values.length === 51 && !line.endsWith(',') ? values : null;
+function pageQuery(base, last) {
+  return { where: last ? base + ' AND OBJECTID > ' + last : base, outFields: FIELDS,
+    returnGeometry: 'false', orderByFields: 'OBJECTID ASC', resultType: 'standard', resultRecordCount: String(PAGE) };
 }
-
-function checkRoll(raw, ain) {
-  const lines = raw.split(/\r?\n/);
-  if (lines.pop() !== '' || lines.shift() !== HEADER || !lines.length || lines.length > 5) return null;
-  const rows = lines.map(fields);
-  for (const [i, r] of rows.entries()) {
-    if (!r || r[2] !== ain || !/^202[1-5]$/.test(r[3]) ||
-        (!i ? r[3] !== '2025' : r[3] >= rows[i - 1][3]) ||
-        r[5] !== ain.slice(0, 4) + '-' + ain.slice(4, 7) + '-' + ain.slice(7) ||
-        r[47] !== r[3] + ain || !/^\d+$/.test(r[50])) return null;
-  }
-  return rows;
-}
+const TAX_HEADER = 'AIN,Roll Year,Land Value,Improvement Value,Total Value Land Improvement,Home Owners Exemption,Real Estate Exemption,Fixture Value,Fixture Exemption,Personal Property Value,Personal Property Exemption,Total Value,Total Exemption,Taxable Value,Row ID,OBJECTID';
 
 function address(street, city, zip) {
   if (typeof street !== 'string' || (city != null && typeof city !== 'string')) return null;
@@ -62,33 +40,35 @@ function address(street, city, zip) {
     postal_code: postal?.[1] || null, plus_four_postal_code: postal?.[2] || null,
   };
 }
-function parcelDetail(r) {
-  const postal = /^(\d{5})(?:-\d{4})?$/.exec(r[0] || r[46]);
-  if (!/^[1-9]\d*$/.test(r[40]) || r[41] || !/^(?:N|NE|NW|S|SE|SW|W|E)?$/.test(r[42]) ||
-      !r[43] || !/^.+ CA$/.test(r[45]) || !postal || (r[46] && r[46] !== postal[1])) return null;
-  const unit = r[44].replace(/^(?:(?:UNIT|APT|APARTMENT|STE|SUITE|NO\.?)\s+|#\s*)/i, '').trim();
-  if (r[44] && !/^[A-Z0-9][A-Z0-9-]*$/i.test(unit)) return null;
-  const situs = address([r[40], r[42], r[43], unit && '#' + unit].filter(Boolean).join(' '), r[45], r[0] || r[46]);
+
+function parcelDetail(a) {
+  const text = value => typeof value === 'string' || Number.isSafeInteger(value) ? String(value).trim() : '';
+  const postal = /^(\d{5})(?:-\d{4})?$/.exec(text(a.SitusZIP) || text(a.SitusZIP5));
+  if (!/^[1-9]\d*$/.test(text(a.SitusHouseNo)) || text(a.SitusFraction) || !/^(?:N|NE|NW|S|SE|SW|W|E)?$/.test(text(a.SitusDirection)) ||
+      !text(a.SitusStreet) || !/^.+ CA$/.test(text(a.SitusCity)) || !postal || (text(a.SitusZIP5) && text(a.SitusZIP5) !== postal[1])) return null;
+  const unit = text(a.SitusUnit).replace(/^(?:(?:UNIT|APT|APARTMENT|STE|SUITE|NO\.?)\s+|#\s*)/i, '').trim();
+  if (text(a.SitusUnit) && !/^[A-Z0-9][A-Z0-9-]*$/i.test(unit)) return null;
+  const situs = address([text(a.SitusHouseNo), text(a.SitusDirection), text(a.SitusStreet), unit && '#' + unit].filter(Boolean).join(' '), text(a.SitusCity), text(a.SitusZIP) || text(a.SitusZIP5));
   if (!situs?.street_name || !/[A-Z]/.test(situs.street_name) ||
       /^(?:UNKNOWN|NONE|NULL|N\/A|UNASSIGNED|VACANT|NO (?:SITUS|ADDRESS))$/.test(situs.street_name) ||
       !situs.city_name || (situs.unit_identifier || '') !== unit.toUpperCase()) return null;
   const positive = v => /^\d+$/.test(v) && Number.isSafeInteger(+v) && +v > 0 ? +v : null;
-  const building = positive(r[16]);
-  if (!building && r[7] !== 'VAC') return null;
-  const legal = r[39] || null;
+  const building = positive(text(a.SQFTmain));
+  if (!building && text(a.UseType) !== 'VAC') return null;
+  const legal = text(a.ParcelBoundaryDescription) || null;
   const property = {
-    parcel_identifier: r[2], property_legal_description_text: legal,
+    parcel_identifier: text(a.AIN), property_legal_description_text: legal,
     property_type: building ? 'Building' : 'LandParcel',
-    property_structure_built_year: positive(r[14]), number_of_units: positive(r[19]), zoning: null,
+    property_structure_built_year: positive(text(a.YearBuilt)), number_of_units: positive(text(a.Units)), zoning: null,
   };
-  if (r[9] === 'Residential' || /family residence|apartment/i.test(r[10])) property.property_usage_type = 'Residential';
+  if (text(a.UseCodeDescChar1) === 'Residential' || /family residence|apartment/i.test(text(a.UseCodeDescChar2))) property.property_usage_type = 'Residential';
   if (property.property_structure_built_year && building) property.build_status = 'Improved';
   const tract = /^(TRACT\s+(?:NO\.?|#)\s*\d+)\b/i.exec(legal) ||
     /^([A-Z][A-Z .'-]+?)\s+LOT\s+\w+\s+BLK\b/i.exec(legal);
   if (tract) property.subdivision = tract[1];
   const location = {
-    latitude: +r[48] > 0 && +r[48] <= 90 ? +r[48] : null,
-    longitude: +r[49] < 0 && +r[49] >= -180 ? +r[49] : null,
+    latitude: +a.CENTER_LAT > 0 && +a.CENTER_LAT <= 90 ? +a.CENTER_LAT : null,
+    longitude: +a.CENTER_LON < 0 && +a.CENTER_LON >= -180 ? +a.CENTER_LON : null,
     township: null, range: null, section: null,
     block: /\b(?:BLK|BLOCK)\s+([A-Z0-9-]+)\b/i.exec(legal)?.[1] || null,
     lot: /\bLOT\s+([A-Z0-9-]+)\b/i.exec(legal)?.[1] || null,
@@ -96,59 +76,98 @@ function parcelDetail(r) {
   return { property, situs, location };
 }
 
-function assessment(r) {
-  const amounts = [21, 23, 25, 26, 27, 28, 29, 30, 31, 33, 34, 35];
-  if (amounts.some(i => !/^\d+$/.test(r[i]) || !Number.isSafeInteger(+r[i])) ||
-      +r[21] + +r[23] !== +r[25] || +r[25] + +r[28] + +r[30] !== +r[33] ||
-      +r[26] + +r[27] + +r[29] + +r[31] !== +r[34] || +r[33] - +r[34] !== +r[35]) return null;
-  const tax = {
-    tax_year: Number(r[3]), property_land_amount: +r[21], property_building_amount: +r[23],
-    monthly_tax_amount: null, period_start_date: null, period_end_date: null,
-  };
-  // As in the direct path, keep personal property and fixture amounts out of real-property totals.
-  if (!+r[28] && !+r[30]) {
-    tax.property_assessed_value_amount = +r[25];
-    if (!+r[29] && !+r[31]) {
-      tax.property_exemption_amount = +r[34];
-      tax.property_taxable_value_amount = +r[35];
+function assessment(year, values) {
+  if (values.length !== 12 || values.some(v => !Number.isSafeInteger(v) || v < 0)) return null;
+  const [land, building, real, homeowner, realExempt, fixtures, fixtureExempt, personal, personalExempt,
+    total, exempt, taxable] = values;
+  if (land + building !== real || real + fixtures + personal !== total ||
+      homeowner + realExempt + fixtureExempt + personalExempt !== exempt || total - exempt !== taxable) return null;
+  const tax = { tax_year: year, property_land_amount: land, property_building_amount: building,
+    monthly_tax_amount: null, period_start_date: null, period_end_date: null };
+  if (!fixtures && !personal) {
+    tax.property_assessed_value_amount = real;
+    if (!fixtureExempt && !personalExempt) {
+      tax.property_exemption_amount = exempt;
+      tax.property_taxable_value_amount = taxable;
     }
   }
   return tax;
 }
 
+function currentRequest(request, a) {
+  const q = request.multiValueQueryString;
+  if (request.url !== LAYER + '/query' || !q || Object.values(q).some(v => !Array.isArray(v) || v.length !== 1 || typeof v[0] !== 'string'))
+    return false;
+  const shape = /^RollYear='2026'(?: AND AIN IN \(('\d{10}'(?:,'\d{10}'){0,99})\))?(?: AND OBJECTID > ([1-9]\d*))?$/.exec(q.where?.[0]);
+  if (!shape || (shape[1] && !shape[1].split(',').includes("'" + a.AIN + "'")) ||
+      (shape[2] && Number(shape[2]) >= a.OBJECTID)) return false;
+  const expected = { f: 'json', ...pageQuery(q.where[0], 0) };
+  return Object.keys(q).length === Object.keys(expected).length &&
+    Object.entries(expected).every(([k, v]) => q[k]?.[0] === v);
+}
+
 export async function handler({ input, readCapture, writeJson, writeRelationship, reject }) {
-  const caps = input.captures?.captures;
-  const request = caps?.[0]?.request;
-  const ain = input.parcel?.parcel_identifier;
-  if (caps?.length !== 1 || caps[0].name !== 'annual_roll' || request?.method !== 'GET' ||
-      request.url !== ROLL || request.multiValueQueryString || typeof ain !== 'string' || !/^\d{10}$/.test(ain))
-    return reject('INVALID_SOURCE_EVIDENCE');
-  const provenance = caps[0].provenance;
-  const assembly = input.captures.assembly;
-  if (input.captures.request_identifier !== ain || assembly?.record_key !== ain ||
+  const caps = input.captures?.captures, ain = input.parcel?.parcel_identifier;
+  const assembly = input.captures?.assembly;
+  if (!Array.isArray(caps) || !caps.length || caps.length > 5 || typeof ain !== 'string' || !/^\d{10}$/.test(ain) ||
+      input.captures.request_identifier !== ain || assembly?.record_key !== ain ||
       assembly.dataset !== 'parcel_rolls' || assembly.assembler !== 'roll_by_ain' ||
-      provenance?.kind !== 'extract' || provenance.source_id !== 'roll_2021_2025' ||
-      provenance.original_name !== 'roll' || provenance.member !== 'Parcel_Data_0.csv' ||
-      provenance.selector !== 'AIN=' + ain || provenance.original_request?.url !== ROLL ||
-      provenance.original_request?.method !== 'GET')
-    return reject('INVALID_SOURCE_EVIDENCE');
-  const rows = checkRoll(await readCapture('annual_roll'), ain);
-  const lines = provenance.lines;
-  if (!rows || !Array.isArray(lines) || lines[0] !== 1 || lines.length !== rows.length + 1 ||
-      lines.some(line => !Number.isSafeInteger(line) || line < 1) || new Set(lines).size !== lines.length)
-    return reject('INVALID_SOURCE_EVIDENCE');
-  const detail = parcelDetail(rows[0]);
+      new Set(caps.map(c => c.name)).size !== caps.length) return reject('INVALID_SOURCE_EVIDENCE');
+  const formatted = ain.slice(0, 4) + '-' + ain.slice(4, 7) + '-' + ain.slice(7);
+  const years = new Map();
+  let detail;
+  for (const { name, request, provenance: p } of caps) {
+    if (p?.kind !== 'extract' || p.source_id !== name || p.selector !== 'AIN=' + ain ||
+        request?.method !== 'GET' || p.original_request?.method !== 'GET' || p.original_request.url !== request.url)
+      return reject('INVALID_SOURCE_EVIDENCE');
+    const raw = await readCapture(name);
+    if (name === 'roll_2026') {
+      let a;
+      try { a = JSON.parse(raw); } catch { return reject('INVALID_SOURCE_EVIDENCE'); }
+      if (a?.AIN !== ain || a.AssessorID !== formatted || a.RollYear !== '2026' || a.rowID !== '2026' + ain ||
+          !Number.isSafeInteger(a.OBJECTID) || a.OBJECTID < 1 || !currentRequest(request, a) ||
+          !currentRequest(p.original_request, a) || p.original_request.multiValueQueryString.where[0] !== request.multiValueQueryString.where[0] ||
+          !/^page-\d{4}$/.test(p.original_name) || !Number.isSafeInteger(p.row) || p.row < 0 || p.row >= PAGE)
+        return reject('INVALID_SOURCE_EVIDENCE');
+      detail = parcelDetail(a);
+      years.set(2026, { name, tax: assessment(2026, [
+        a.Roll_LandValue, a.Roll_ImpValue, a.Roll_totLandImp, a.Roll_HomeOwnersExemp, a.Roll_RealEstateExemp,
+        a.Roll_FixtureValue, a.Roll_FixtureExemp, a.Roll_PersPropValue, a.Roll_PersPropExemp,
+        a.Roll_TotalValue, a.Roll_TotalExemption, a.netTaxableValue,
+      ]) });
+      continue;
+    }
+    const start = [2006, 2011, 2016, 2021].find(y => name === 'roll_' + y + '_' + (y + 4));
+    const url = 'https://apps.gis.lacounty.gov/static/hub/Assessor/Assessor_Parcel_Roll_' + start + '_' + (start + 4) + '.zip';
+    const lines = raw.split(/\r?\n/);
+    if (!start || request.url !== url || request.multiValueQueryString || p.original_request.multiValueQueryString ||
+        p.member !== 'Parcel_Data_0.csv' || p.original_name !== 'roll' ||
+        lines.pop() !== '' || lines.length < 2 || lines.length > 6 || !Array.isArray(p.lines) ||
+        p.lines.length !== lines.length || p.lines[0] !== 1 || new Set(p.lines).size !== lines.length ||
+        p.lines.some(n => !Number.isSafeInteger(n) || n < 1) || lines.shift() !== TAX_HEADER)
+      return reject('INVALID_SOURCE_EVIDENCE');
+    for (const line of lines) {
+      const r = line.split(','), year = Number(r[1]);
+      if (r.length !== 16 || r[0] !== ain || !/^\d{4}$/.test(r[1]) || year < start || year >= start + 5 ||
+          r[14] !== r[1] + ain || !/^[1-9]\d*$/.test(r[15]) || years.has(year) ||
+          r.slice(2, 14).some(v => !/^\d+$/.test(v))) return reject('INVALID_SOURCE_EVIDENCE');
+      years.set(year, { name, tax: assessment(year, r.slice(2, 14).map(Number)) });
+    }
+  }
   if (!detail) return reject('MISSING_OR_AMBIGUOUS_PARCEL_DETAIL');
-  const taxes = rows.map(assessment);
-  if (taxes.some(t => !t)) return reject('INCONSISTENT_ANNUAL_ROLL');
-  const source = 'source_http_request_annual_roll';
+  if ([...years.values()].some(r => !r.tax)) return reject('INCONSISTENT_ANNUAL_ROLL');
+
   async function link(type, from, to) {
     await writeRelationship({ type, name: 'rel_' + from + '_to_' + to, from, to });
   }
-  const evidence = (entity, name) => link(entity + '_has_source_http_request', name, source);
-  await writeJson(source, request);
-  if (input.capture_documents?.annual_roll)
-    await link('source_http_request_has_source_document', source, input.capture_documents.annual_roll);
+  const evidence = (entity, key, name = 'roll_2026') =>
+    link(entity + '_has_source_http_request', key, 'source_http_request_' + name);
+  for (const { name, request } of caps) {
+    const source = 'source_http_request_' + name;
+    await writeJson(source, request);
+    if (input.capture_documents?.[name])
+      await link('source_http_request_has_source_document', source, input.capture_documents[name]);
+  }
   await writeJson('property', detail.property);
   await evidence('property', 'property');
   await writeJson('normalized_address', detail.situs);
@@ -157,14 +176,19 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   await writeJson('location', detail.location);
   await link('property_has_location', 'property', 'location');
   await evidence('location', 'location');
-  await writeJson('file', { name: ROLL.split('/').pop(), original_url: ROLL });
-  await link('property_has_file', 'property', 'file');
-  await evidence('file', 'file');
-  for (const tax of taxes) {
-    const name = 'tax_' + tax.tax_year;
-    await writeJson(name, tax);
-    await link('property_has_tax', 'property', name);
-    await link('tax_has_file', name, 'file');
-    await evidence('tax', name);
+  for (const { name, request } of caps) {
+    const file = 'file_' + name;
+    const current = name === 'roll_2026';
+    const url = current ? LAYER : request.url;
+    await writeJson(file, { name: current ? 'Parcel_Data_2026.json' : url.split('/').pop(), original_url: url });
+    await link('property_has_file', 'property', file);
+    await evidence('file', file, name);
+  }
+  for (const { name, tax } of years.values()) {
+    const key = 'tax_' + tax.tax_year;
+    await writeJson(key, tax);
+    await link('property_has_tax', 'property', key);
+    await link('tax_has_file', key, 'file_' + name);
+    await evidence('tax', key, name);
   }
 }

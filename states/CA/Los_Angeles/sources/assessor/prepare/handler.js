@@ -16,16 +16,11 @@ export async function fetch({ input, tools }) {
     throw Error('Missing or mismatched assessor parcel');
   await tools.capture.save('detail', detail);
 
-  // A verified empty history is evidence for the corresponding transform.
-  for (const [name, endpoint, field] of [
-    ['assessment', 'parcel_assessmenthistory', 'Parcel_AssessmentHistory'],
-    ['ownership', 'parcel_ownershiphistory', 'Parcel_OwnershipHistory'],
-  ]) {
-    const response = await tools.http.get(api + endpoint + '?ain=' + ain);
-    if (response.status !== 200) throw Error(endpoint + ' HTTP ' + response.status);
-    const data = response.json();
-    if (data?.AIN !== ain || !Array.isArray(data[field]))
-      throw Error('Missing or mismatched assessor history');
-    await tools.capture.save(name, response);
-  }
+  // County and Sales History share the parcel detail. Tax uses the annual rolls.
+  const ownership = await tools.http.get(api + 'parcel_ownershiphistory?ain=' + ain);
+  if (ownership.status !== 200) throw Error('parcel_ownershiphistory HTTP ' + ownership.status);
+  const data = ownership.json();
+  if (data?.AIN !== ain || !Array.isArray(data.Parcel_OwnershipHistory))
+    throw Error('Missing or mismatched assessor history');
+  await tools.capture.save('ownership', ownership);
 }

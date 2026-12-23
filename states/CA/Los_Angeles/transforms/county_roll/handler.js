@@ -20,7 +20,7 @@ function fields(line) {
 
 function checkRoll(raw, ain) {
   const lines = raw.split(/\r?\n/);
-  if (lines.pop() !== '' || lines.shift() !== HEADER || !lines.length || lines.length > 5) return null;
+  if (lines.pop() !== '' || lines.shift() !== HEADER || !lines.length || lines.length !== 1) return null;
   const rows = lines.map(fields);
   for (const [i, r] of rows.entries()) {
     if (!r || r[2] !== ain || !/^202[1-5]$/.test(r[3]) ||
@@ -106,7 +106,7 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
   const provenance = caps[0].provenance;
   const assembly = input.captures.assembly;
   if (input.captures.request_identifier !== ain || assembly?.record_key !== ain ||
-      assembly.dataset !== 'parcel_rolls' || assembly.assembler !== 'roll_by_ain' ||
+      assembly.dataset !== 'current_parcels' || assembly.assembler !== 'latest_by_ain' ||
       provenance?.kind !== 'extract' || provenance.source_id !== 'roll_2021_2025' ||
       provenance.original_name !== 'roll' || provenance.member !== 'Parcel_Data_0.csv' ||
       provenance.selector !== 'AIN=' + ain || provenance.original_request?.url !== ROLL ||
