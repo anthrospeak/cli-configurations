@@ -22,6 +22,7 @@ Scope (slice 1.1):
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 import subprocess
@@ -148,6 +149,10 @@ def classify_schema_error(err: JsonSchemaValidationError) -> str:
         return "SCHEMA_VERSION"
     if path == ():
         return "SCHEMA_NO_EXTRA_FIELDS" if keyword == "additionalProperties" else "SCHEMA_REQUIRED_SECTIONS"
+    if path[0] == "publication_priority":
+        if len(path) == 1 and "propertyNames" in err.absolute_schema_path:
+            return "SCHEMA_PUBLICATION_GROUP"
+        return "SCHEMA_PUBLICATION_PRIORITY"
     if len(path) == 1:
         if "propertyNames" in err.absolute_schema_path:
             return "SCHEMA_PUBLICATION_GROUP" if path[0] in {"publications", "publication_identities"} else "SCHEMA_LOGICAL_ID"
@@ -255,6 +260,29 @@ def validate_semantics(manifest: dict[str, Any]) -> list[ValidationError]:
                     detail,
                 )
             )
+
+    for group, producers in manifest.get("publication_priority", {}).items():
+        path = f"$.publication_priority.{group}"
+        if group not in publications:
+            errors.append(ValidationError("SEMANTIC_UNKNOWN_PUBLICATION_GROUP", path, f"unknown publication group '{group}'"))
+            continue
+        if group not in manifest.get("publication_identities", {}):
+            errors.append(ValidationError("SEMANTIC_PRIORITY_IDENTITY", path, "priority requires a publication identity"))
+        ranked = [producer["transform"] for producer in producers]
+        if sorted(ranked) != sorted(publications[group]):
+            errors.append(ValidationError(
+                "SEMANTIC_PRIORITY_TRANSFORMS", path,
+                f"rank each transform in {publications[group]} exactly once, found {ranked}",
+            ))
+        owners: dict[str, str] = {}
+        for index, producer in enumerate(producers):
+            for host in producer["hosts"]:
+                if host in owners:
+                    errors.append(ValidationError(
+                        "SEMANTIC_PRIORITY_HOST", f"{path}[{index}].hosts",
+                        f"host '{host}' already assigned to '{owners[host]}' in this publication",
+                    ))
+                owners[host] = producer["transform"]
     return errors
 
 
@@ -396,9 +424,11 @@ def prune_plan(manifest: dict[str, Any], selected_groups: list[str]) -> dict[str
         "transforms": selected_transforms,
         "publications": selected_publications,
     }
-    if identities := manifest.get("publication_identities"):
-        if selected_identities := {g: list(identities[g]) for g in identities if g in selected_publications}:
-            plan["publication_identities"] = selected_identities
+    for section in ("publication_identities", "publication_priority"):
+        entries = manifest.get(section, {})
+        selected = {group: copy.deepcopy(value) for group, value in entries.items() if group in selected_publications}
+        if selected:
+            plan[section] = selected
     return plan
 
 

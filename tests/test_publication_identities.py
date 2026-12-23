@@ -292,5 +292,65 @@ class PublicationIdentitiesTests(unittest.TestCase):
                         )
 
 
+class PublicationPriorityTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.validator = _make_validator()
+        cls.example = (V1.VALID_DIR / "publication-priority.yaml").read_text(encoding="utf-8")
+
+    def test_plan_keeps_selected_priority_independent_of_publication_order(self) -> None:
+        manifest, errors = V1.validate_manifest_text(self.example, self.validator)
+        self.assertEqual(errors, [])
+        plan = V1.prune_plan(manifest, ["county"])
+        self.assertEqual(plan["publications"]["County"], ["summary", "detail"])
+        ranked = plan["publication_priority"]["County"]
+        self.assertEqual([row["transform"] for row in ranked], ["detail", "summary"])
+        self.assertEqual(V1.validate_manifest_data(plan, self.validator)[1], [])
+        ranked[0]["hosts"].clear()
+        self.assertEqual(manifest["publication_priority"]["County"][0]["hosts"], ["search.example.org"])
+        self.assertNotIn("publication_priority", V1.prune_plan(manifest, ["sales_history"]))
+
+    def test_priority_requires_exact_group_and_complete_ranking(self) -> None:
+        for group in ("county", "Tax", "Sales_History", "Seed"):
+            with self.subTest(group=group):
+                text = self.example.replace("  County:\n", f"  {group}:\n")
+                _, errors = V1.validate_manifest_text(text, self.validator)
+                self.assertIn(errors[0].rule_id, {"SEMANTIC_UNKNOWN_PUBLICATION_GROUP", "SCHEMA_PUBLICATION_GROUP"})
+        for producer in ("summary", "sales", "unknown"):
+            with self.subTest(producer=producer):
+                text = self.example.replace("transform: detail", f"transform: {producer}")
+                _, errors = V1.validate_manifest_text(text, self.validator)
+                self.assertEqual([err.rule_id for err in errors], ["SEMANTIC_PRIORITY_TRANSFORMS"])
+
+    def test_priority_is_optional_and_scoped_to_each_group(self) -> None:
+        body, rules = self.example.split("publication_priority:\n")
+        manifest, errors = V1.validate_manifest_text(body, self.validator)
+        self.assertEqual(errors, [])
+        self.assertNotIn("publication_priority", V1.prune_plan(manifest, ["County"]))
+        # The same hosts can distinguish the two flows for another group.
+        body = body.replace("  sales: {dataset: parcels}", "  sales: {dataset: parcels}\n  transfers: {dataset: roll}")
+        body = body.replace("Sales History: [sales]", "Sales History: [sales, transfers]")
+        more = rules.replace("County:", "Sales History:").replace("detail", "sales").replace("summary", "transfers")
+        text = body + "  Sales History: [parcel_identifier]\npublication_priority:\n" + rules + more
+        manifest, errors = V1.validate_manifest_text(text, self.validator)
+        self.assertEqual(errors, [])
+        selected = V1.prune_plan(manifest, ["sales_history"])
+        self.assertEqual(list(selected["publication_priority"]), ["Sales History"])
+        self.assertEqual(V1.validate_manifest_data(selected, self.validator)[1], [])
+
+    def test_rejects_invalid_priority_shapes_and_hosts(self) -> None:
+        body = self.example.split("publication_priority:\n")[0]
+        for value in ("{}", "null", "[]", "{County: []}", "{County: [{transform: detail, hosts: [a.org]}]}"):
+            with self.subTest(value=value):
+                _, errors = V1.validate_manifest_text(body + "publication_priority: " + value, self.validator)
+                self.assertEqual(errors[0].rule_id, "SCHEMA_PUBLICATION_PRIORITY")
+        for hosts in ("[]", "[a.org, a.org]", "[a.org:443]", "[A.org]", "[https://a.org]", "[a.org/path]",
+                      "[a.org]\n      rank: 1", '["a.org\\n"]', "search.example.org"):
+            with self.subTest(hosts=hosts):
+                text = self.example.replace("[search.example.org]", hosts)
+                _, errors = V1.validate_manifest_text(text, self.validator)
+                self.assertEqual(errors[0].rule_id, "SCHEMA_PUBLICATION_PRIORITY")
+
+
 if __name__ == "__main__":
     unittest.main()

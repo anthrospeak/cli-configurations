@@ -1,0 +1,22 @@
+version: 1
+sources:
+  assessor: {mode: direct, host: search.example.org}
+  export: {mode: bulk, host: downloads.example.org}
+datasets:
+  parcels: {sources: [assessor]}
+  roll: {sources: [export], assemble: by_parcel}
+transforms:
+  detail: {dataset: parcels}
+  summary: {dataset: roll}
+  sales: {dataset: parcels}
+publications:
+  County: [summary, detail]
+  Sales History: [sales]
+publication_identities:
+  County: [parcel_identifier]
+publication_priority:
+  County:
+    - transform: detail
+      hosts: [search.example.org]
+    - transform: summary
+      hosts: [downloads.example.org, assets.example.org]
