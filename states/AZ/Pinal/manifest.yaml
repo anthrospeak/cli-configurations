@@ -3,6 +3,7 @@ sources:
   monthly_reports:
     mode: list
     host: www.pinal.gov
+    browser: {required: true, engine: camoucat}
   assessor:
     mode: direct
     host: app1.pinal.gov
