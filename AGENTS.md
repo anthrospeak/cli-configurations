@@ -1,10 +1,19 @@
 # County handlers
 
 - Assign one subagent per county and reuse its findings. Prefer official APIs. Use NETR Online, Oracle and legacy scripts as leads. Flag blockers and large CSVs early.
-- For geoblocks use the approved Mac Studio proxy. Use the user's real Helium window for browser checks. Ask for CAPTCHA help and approval before accepting terms or enabling temporary debugging. Restore settings afterward.
 - Supported county layouts (both keep identifiers as strings):
   - **Legacy layout (preserved)**: `states/<ST>/<County_Name>/<group>/<hostname>/{prepare,transform}/handler.js`.
   - **Opt-in Manifest v1 layout** (see [docs/manifest-v1-contract.md](docs/manifest-v1-contract.md)): `states/<ST>/<County_Name>/manifest.yaml` with `sources/<source_id>/prepare/handler.js`, `transforms/<transform_id>/handler.js`, and optional `assemblers/<assembler_id>/handler.js`. Legacy group folders may coexist during migration.
+
+## Acquisition order
+
+Use this order for every new source and when revisiting an existing handler. Check listing, pagination, record retrieval and file downloads separately. Manifest modes (`direct`, `list`, `bulk`) describe record selection. All three should use HTTP whenever possible.
+
+1. **Direct HTTP first.** Look for official exports, APIs, GIS queries and public forms. Inspect the site's links, scripts and requests for the underlying GET or POST, including required headers, form fields, session cookies and pagination. Test each viable route without a browser. Verify the expected records or file contents, completeness and evidence. A successful status alone can hide an error page. Prefer a working HTTP route even if a browser helped discover it.
+2. **Lightpanda next.** If the operation still needs a browser, such as for DOM interaction or page JavaScript, try Lightpanda first. Check the actual operation through to usable output. Document why HTTP alone was insufficient.
+3. **Camoucat last.** If Lightpanda fails for any reason, including unavailability, incompatibility, a timeout or incomplete output, try Camoucat. Record what failed at each earlier step and what worked in the county PR. If neither works, report the blocker.
+
+This order guides discovery. Configure the verified transport using [supported browser settings](docs/manifest-v1-contract.md#optional-sourcessource_idbrowser). Keep the source fixed at runtime. Diagnose network failures separately from browser requirements. For geoblocks use only the approved Mac Studio proxy when available. Respect access restrictions, ask for CAPTCHA help and get approval before accepting terms or enabling temporary debugging. Restore settings afterward.
 
 ## Evidence rules
 
