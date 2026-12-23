@@ -1,0 +1,19 @@
+# One list source requires a managed Camoucat session; the assessor keeps runtime defaults.
+version: 1
+sources:
+  monthly_reports:
+    mode: list
+    host: reports.example.org
+    browser: {required: true, engine: camoucat}
+  assessor:
+    mode: direct
+    host: assessor.example.org
+datasets:
+  permits: {sources: [monthly_reports], assemble: split_permits}
+  parcels: {sources: [assessor]}
+transforms:
+  permit: {dataset: permits}
+  property: {dataset: parcels}
+publications:
+  Property Improvement: [permit]
+  County: [property]

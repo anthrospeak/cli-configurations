@@ -1,0 +1,14 @@
+# expected-error: SCHEMA_SOURCE_BROWSER
+# browser is an object, not an engine name.
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.example.org
+    browser: camoucat
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

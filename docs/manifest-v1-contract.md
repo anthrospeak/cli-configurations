@@ -108,6 +108,25 @@ publication_identities:
 - **Exact declared publication group keys**: Every key MUST match an **exact** declared key in `publications` (for example, `County` or `Sales History`). Orphan groups, case/spelling drift (such as `county` when `publications` declares `County`), legacy underscore spellings, `Seed`, and duplicate YAML keys are rejected. A manifest may define identities for a subset of its declared publications; omitted groups remain valid.
 - **Ordered, distinct, case-sensitive ASCII field names**: Each value MUST be a non-empty array of unique strings matching `^[A-Za-z0-9_]{1,128}$` with no line breaks (`[\r\n]`). Order is significant (it defines the composite identity tuple order) and matching is case-sensitive (so `parcel_id` and `Parcel_ID` are distinct field names, while repeated identical names are rejected).
 
+### Optional `sources.<id>.browser`
+
+A source whose site needs a managed browser declares it next to `mode` and `host`:
+
+```yaml
+sources:
+  monthly_reports:
+    mode: list
+    host: reports.example.org
+    browser: {required: true, engine: camoucat}
+```
+
+- **Strict object**: Both keys are mandatory and no others are allowed. `required` MUST be `true` and `engine` MUST be `camoucat`. Paths, binaries, endpoints, ports, proxies and credentials belong to the runtime.
+- **Online prepare only**: It applies to `prepare list` and `prepare fetch`. The CLI launches one Camoucat session per invocation, provides it as `tools.page`, and closes it on success, failure or cancellation. Offline assembly and transforms never need a browser.
+- **No fallback**: The runtime MUST fail before source access when it cannot provide the exact engine. It never switches to plain HTTP, Chrome or Firefox.
+- **Omitted by default**: Sources without the field keep their existing behavior, including an operator-attached `--cdp-url` or `--bidi-url` browser. Do not add it to HTTP sources, or to handlers written for CDP (for example those using `waitForWebSocketFrame`), without testing that source on Camoucat.
+- **Plans**: `prepare --plan --json` returns the object unchanged on each selected source that declares it and omits the key elsewhere.
+- **Deploy runtime support first**: Older `elephant-cli` and `mining-node` releases reject unknown source fields. Add `browser` to a county only after every deployment that consumes the revision supports it.
+
 ### Validation Rules Reference
 
 | Rule ID | Layer | Requirement |
@@ -115,10 +134,11 @@ publication_identities:
 | `YAML_SYNTAX` | Parse | Valid UTF-8 single-document YAML 1.2 mapping without duplicate keys, anchors, aliases or explicit tags. Quote strings that spell true, false or null in any case. |
 | `SCHEMA_VERSION` | Schema | Top-level `version` is required and MUST be decimal integer `1` (not `"1"`, `2`, or boolean). |
 | `SCHEMA_REQUIRED_SECTIONS` | Schema | Top-level `sources`, `datasets`, `transforms`, and `publications` are all required non-empty objects. |
-| `SCHEMA_NO_EXTRA_FIELDS` | Schema | Unknown fields are forbidden on root, source, dataset, and transform objects (e.g., no `state`, `county`, `fallback`, `alternates`). |
+| `SCHEMA_NO_EXTRA_FIELDS` | Schema | Unknown fields are forbidden on root, source, source `browser`, dataset, and transform objects (e.g., no `state`, `county`, `fallback`, `alternates`). |
 | `SCHEMA_LOGICAL_ID` | Schema | Every `source_id`, `dataset_id`, `transform_id`, and `assemble` ID MUST match `^[a-z][a-z0-9_-]{0,63}$` with no line breaks (`[\r\n]`). |
 | `SCHEMA_SOURCE_MODE` | Schema | `sources.<id>.mode` is required and MUST be one of `direct`, `list`, or `bulk`. |
 | `SCHEMA_SOURCE_HOST` | Schema | `sources.<id>.host` is required and MUST be a lowercase ASCII FQDN hostname (`4..253` chars, at least two DNS labels, no scheme/port/path/underscores/line breaks; never a logical ID). |
+| `SCHEMA_SOURCE_BROWSER` | Schema | Optional `sources.<id>.browser`, when present, MUST be an object with exactly `required: true` and `engine: camoucat`. |
 | `SCHEMA_MULTI_SOURCE_ASSEMBLER` | Schema | Any dataset with 2 or more entries in `sources` MUST declare `assemble`. |
 | `SCHEMA_UNIQUE_LISTS` | Schema | `datasets.<id>.sources`, `publications.<group>`, and `publication_identities.<group>` MUST be non-empty arrays with unique items. |
 | `SCHEMA_PUBLICATION_GROUP` | Schema | Every key in `publications` (and `publication_identities`, when present) MUST match `^[A-Za-z][A-Za-z0-9]*( [A-Za-z0-9]+)*$` (`1..64` chars), contain no line breaks (`[\r\n]`), and not equal reserved `Seed` (case-insensitive). |
@@ -255,6 +275,7 @@ For a Tax publication with one history per parcel, use `Tax: [parcel_identifier]
   - `multi-source-assembly.yaml`: Multi-source dataset requiring an offline `assemble` handler (modeled on FL/Hillsborough / FL/Duval).
   - `bulk-split-assembly.yaml`: Single-source `bulk` dataset using an optional offline splitting assembler.
   - `publication-identities.yaml`: Optional top-level `publication_identities` with single-field and ordered composite identity definitions alongside an omitted group.
+  - `source-browser.yaml`: One source requiring Camoucat alongside a source that keeps the runtime defaults.
 - **Invalid examples**: [`examples/manifest-v1/invalid/`](../examples/manifest-v1/invalid/) — one focused failure fixture per schema and semantic rule, annotated with `# expected-error: <RULE_ID>`.
 - **Focused verification**:
 
