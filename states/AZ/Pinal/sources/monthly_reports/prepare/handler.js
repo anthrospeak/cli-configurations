@@ -13,9 +13,12 @@ function date(s) {
 
 async function directory(tools) {
   if (!tools.page) throw Error('Pinal monthly reports require a browser session')
-  const res = await tools.page.goto(index)
-  if (res.status !== 200) throw Error('Monthly reports HTTP ' + res.status)
-  const $ = tools.cheerio.load(res.body.toString())
+  // A list and its fetches can share the open directory in one browser session.
+  if (await tools.page.url() !== index) {
+    const res = await tools.page.goto(index)
+    if (res.status !== 200 || res.url !== index) throw Error('Monthly reports HTTP ' + res.status)
+  }
+  const $ = tools.cheerio.load(await tools.page.content())
   return (end) => {
     const year = end.slice(0, 4)
     const month = months[Number(end.slice(5, 7)) - 1]
