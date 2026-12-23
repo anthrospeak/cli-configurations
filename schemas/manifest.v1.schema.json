@@ -72,6 +72,21 @@
       "additionalProperties": {
         "$ref": "#/$defs/publicationIdentityFields"
       }
+    },
+    "publication_priority": {
+      "description": "Opt-in priority for keyed publications. Each list ranks every producer once, preferred first, by the exact hosts in its linked or embedded source HTTP requests.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {
+        "$ref": "#/$defs/publicationGroup"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "minItems": 2,
+        "items": {
+          "$ref": "#/$defs/publicationProducer"
+        }
+      }
     }
   },
   "$defs": {
@@ -239,6 +254,36 @@
       "uniqueItems": true,
       "items": {
         "$ref": "#/$defs/identityField"
+      }
+    },
+    "publicationProducer": {
+      "type": "object",
+      "required": [
+        "transform",
+        "hosts"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "transform": {
+          "$ref": "#/$defs/logicalId"
+        },
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/hostname"
+          }
+        },
+        "path": {
+          "description": "Optional case-sensitive URL path shared by the listed hosts. Excludes query strings and fragments.",
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$",
+          "not": {
+            "pattern": "[\\r\\n]"
+          }
+        }
       }
     }
   }
