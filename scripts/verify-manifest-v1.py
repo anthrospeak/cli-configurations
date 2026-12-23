@@ -274,15 +274,17 @@ def validate_semantics(manifest: dict[str, Any]) -> list[ValidationError]:
                 "SEMANTIC_PRIORITY_TRANSFORMS", path,
                 f"rank each transform in {publications[group]} exactly once, found {ranked}",
             ))
-        owners: dict[str, str] = {}
+        owners: dict[str, set[str | None]] = {}
         for index, producer in enumerate(producers):
+            route = producer.get("path")
             for host in producer["hosts"]:
-                if host in owners:
+                paths = owners.setdefault(host, set())
+                if paths and (route is None or None in paths or route in paths):
                     errors.append(ValidationError(
                         "SEMANTIC_PRIORITY_HOST", f"{path}[{index}].hosts",
-                        f"host '{host}' already assigned to '{owners[host]}' in this publication",
+                        f"overlapping request rules for host '{host}' in this publication",
                     ))
-                owners[host] = producer["transform"]
+                paths.add(route)
     return errors
 
 

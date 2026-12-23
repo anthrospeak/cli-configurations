@@ -274,6 +274,15 @@
           "items": {
             "$ref": "#/$defs/hostname"
           }
+        },
+        "path": {
+          "description": "Optional case-sensitive URL path shared by the listed hosts. Excludes query strings and fragments.",
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "^(/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*)+$",
+          "not": {
+            "pattern": "[\\r\\n]"
+          }
         }
       }
     }

@@ -298,6 +298,17 @@ class PublicationPriorityTests(unittest.TestCase):
         cls.validator = _make_validator()
         cls.example = (V1.VALID_DIR / "publication-priority.yaml").read_text(encoding="utf-8")
 
+    def test_shared_host_requires_disjoint_exact_request_paths(self) -> None:
+        body = self.example.replace("hosts: [search.example.org]", "hosts: [search.example.org]\n      path: /detail")
+        body = body.replace("hosts: [downloads.example.org, assets.example.org]", "hosts: [search.example.org]\n      path: /dal/download")
+        manifest, errors = V1.validate_manifest_text(body, self.validator)
+        self.assertEqual(errors, [])
+        self.assertEqual(V1.prune_plan(manifest, ["County"])["publication_priority"]["County"][0]["path"], "/detail")
+        for alt in ["", "path: /dal/download", "path: /../detail", "path: /detail?x", "path: //detail"]:
+            with self.subTest(alt=alt):
+                _, errors = V1.validate_manifest_text(body.replace("path: /detail", alt), self.validator)
+                self.assertTrue(errors)
+
     def test_plan_keeps_selected_priority_independent_of_publication_order(self) -> None:
         manifest, errors = V1.validate_manifest_text(self.example, self.validator)
         self.assertEqual(errors, [])
