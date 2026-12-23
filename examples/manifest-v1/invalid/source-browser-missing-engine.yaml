@@ -1,0 +1,14 @@
+# expected-error: SCHEMA_SOURCE_BROWSER
+# There is no default engine.
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.example.org
+    browser: {required: true}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

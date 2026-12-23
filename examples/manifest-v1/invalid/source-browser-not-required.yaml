@@ -1,0 +1,14 @@
+# expected-error: SCHEMA_SOURCE_BROWSER
+# An optional browser is not supported. Omit browser instead.
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.example.org
+    browser: {required: false, engine: camoucat}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]

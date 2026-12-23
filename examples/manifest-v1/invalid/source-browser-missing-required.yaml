@@ -1,0 +1,14 @@
+# expected-error: SCHEMA_SOURCE_BROWSER
+# required must be explicit.
+version: 1
+sources:
+  assessor:
+    mode: direct
+    host: assessor.example.org
+    browser: {engine: camoucat}
+datasets:
+  parcels: {sources: [assessor]}
+transforms:
+  property: {dataset: parcels}
+publications:
+  County: [property]
