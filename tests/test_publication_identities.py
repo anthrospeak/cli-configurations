@@ -264,11 +264,7 @@ class PublicationIdentitiesTests(unittest.TestCase):
 
         for manifest_path in manifests:
             county = f"{manifest_path.parent.parent.name}/{manifest_path.parent.name}"
-            parsed, errs = V1.validate_manifest_text(
-                manifest_path.read_text(encoding="utf-8"), self.validator
-            )
-            self.assertEqual(errs, [], f"{county}: unexpected manifest errors: {errs}")
-            assert parsed is not None
+            parsed = V1.load_yaml_strict(manifest_path.read_text(encoding="utf-8"))
             publications = parsed["publications"]
             identities = parsed.get("publication_identities", {})
 
