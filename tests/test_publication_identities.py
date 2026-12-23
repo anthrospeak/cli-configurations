@@ -277,7 +277,10 @@ class PublicationIdentitiesTests(unittest.TestCase):
                 self.assertEqual(identities.get("County"), expected, f"{county} [County]")
 
             if "Mortgage" in publications:
-                self.assertEqual(identities.get("Mortgage"), ["loan_identifier"], f"{county} [Mortgage]")
+                # FL/Pinellas lists Legistar agenda attachments keyed by attachment ID, not
+                # instrument number, so one recorded mortgage can appear on multiple matters.
+                expected = None if county == "FL/Pinellas" else ["loan_identifier"]
+                self.assertEqual(identities.get("Mortgage"), expected, f"{county} [Mortgage]")
 
             for group, fields in identities.items():
                 for tid in publications[group]:
