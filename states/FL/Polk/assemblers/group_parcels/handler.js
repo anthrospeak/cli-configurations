@@ -1,6 +1,32 @@
 // Split both GIS layers by the exact Polk parcel identifier. A sales history
 // can cross page boundaries. Keep each portion linked to its actual request.
+// A running miner can keep its completed direct records. Freeze this map
+// once at cutover. Each 12-digit prefix has sorted 6-digit suffixes, each
+// followed by the groups already present (County 1, Tax 2, Sales History 4).
+// IDs stay strings. Never mark an unfinished, rejected or skipped group.
+function retainedGroups(value) {
+  const retained = new Map()
+  if (value === undefined) return retained
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Object.keys(value).length)
+    throw Error('Expected retained Polk parcel prefixes')
+  for (const [prefix, rows] of Object.entries(value)) {
+    if (!/^\d{12}$/.test(prefix) || typeof rows !== 'string' || !rows.length || rows.length % 7)
+      throw Error('Invalid retained Polk prefix or rows')
+    let previous = ''
+    for (let i = 0; i < rows.length; i += 7) {
+      const suffix = rows.slice(i, i + 6)
+      const mask = rows[i + 6]
+      if (!/^\d{6}$/.test(suffix) || suffix <= previous || !/^[1-7]$/.test(mask) || /^0+$/.test(prefix + suffix))
+        throw Error('Invalid or unordered retained Polk parcel')
+      retained.set(prefix + suffix, Number(mask))
+      previous = suffix
+    }
+  }
+  return retained
+}
+
 export async function assemble({ sources, params, tools, emit }) {
+  const retained = retainedGroups(params?.retained_parcels)
   const inputs = sources.gis_pages
   const pages = inputs?.[0]?.captures
   if (inputs?.length !== 1 || !pages?.length) throw Error('Expected one Polk GIS archive')
@@ -62,6 +88,8 @@ export async function assemble({ sources, params, tools, emit }) {
           for (const rows of sales.values()) stats.unmatched_sales += rows.length
           continue
         }
+        const mask = retained.get(id) || 0
+        if (mask === 7) continue
         const parcel = parcels[0]
         const captures = [{
           name: 'parcel', type: 'json', json: { features: [{ attributes: parcel.attributes }] },
@@ -75,11 +103,12 @@ export async function assemble({ sources, params, tools, emit }) {
             provenance: { from: pages[index], selector: 'PARCEL_ID=' + id },
           })
         }
-        await emit({ record_key: id, parcel: { parcel_identifier: id }, captures })
+        const recordKey = mask ? id + ':retained:' + mask : id
+        await emit({ record_key: recordKey, parcel: { parcel_identifier: id }, captures })
         stats.records++
       }
     }
-    if (!stats.records || (ids && stats.records !== ids.length)) throw Error('Expected unique Polk parcels')
+    if (!stats.records || (ids && stats.records !== ids.filter(id => retained.get(id) !== 7).length)) throw Error('Expected unique Polk parcels')
     console.log(JSON.stringify(stats))
   } finally { store.close() }
 }

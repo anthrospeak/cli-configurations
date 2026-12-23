@@ -6,12 +6,15 @@ export async function handler({ input, readCapture, writeJson, writeRelationship
     return reject('INVALID_PARCEL_RESULT')
   const row = parcel.features[0]?.attributes
   const id = row?.PARCELID
+  const key = assembly?.record_key
+  const retained = typeof key === 'string' && /^(\d{18}):retained:([1-6])$/.exec(key)
   if (typeof id !== 'string' || /^0+$/.test(id) || !/^\d{18}$/.test(id) ||
       assembly?.dataset !== 'parcel_history' || assembly.assembler !== 'group_parcels' ||
-      assembly.record_key !== id || input.captures.request_identifier !== id ||
+      (retained ? retained[1] : key) !== id || input.captures.request_identifier !== key ||
       request?.url !== 'https://map.polkflpa.gov/proxy.ashx' ||
       request.multiValueQueryString?.['https://gissrvr/arcgis/rest/services/WebSite/WebSiteQueryNew/MapServer/0/query?f']?.[0] !== 'json')
     return reject('PARCEL_IDENTIFIER_MISMATCH')
+  if (retained && (Number(retained[2]) & 4)) return skip('ALREADY_PUBLISHED_OR_COMPLETED')
   if (typeof row.PROP_LOCATION !== 'string') return reject('MISSING_PROPERTY_ADDRESS')
   const site = /^(.+?)\s{2,}(.+?)\s+(\d{5})$/.exec(row.PROP_LOCATION?.trim())
   if (!site) return reject('INCOMPLETE_PROPERTY_ADDRESS')
