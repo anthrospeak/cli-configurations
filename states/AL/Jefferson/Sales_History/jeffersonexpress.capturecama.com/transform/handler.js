@@ -227,7 +227,10 @@ async function transfers(c) {
       'deeds',
     )
     if (i === 0) await c.link('property_has_sales_history', 'property', sale)
-    const instrument = tidy(d.InstrNum).replace(/^0+$/, '')
+    // Older deeds are typed as book-page or book/page; the recorder's own link drops the separator.
+    const instrument = tidy(d.InstrNum)
+      .replace(/^(\d+)[-/](\d+)$/, '$1$2')
+      .replace(/^0+$/, '')
     if (
       instrument &&
       ((tidy(d.DBook) && tidy(d.DPage) && tidy(d.DBook) + tidy(d.DPage) !== instrument) ||
